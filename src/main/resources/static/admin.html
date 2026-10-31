@@ -167,14 +167,12 @@
   </section>
 
   <section>
-    <h2>运维脚本（重置 / 归档）</h2>
-    <table>
-      <thead><tr><th>要做的事</th><th>命令</th><th>说明</th></tr></thead>
-      <tbody id="ops"><tr><td colspan="3" class="empty">加载中…</td></tr></tbody>
-    </table>
+    <h2>运维（重置 / 归档）</h2>
+    <div class="grid" id="ops"></div>
     <div class="hint">
-      这些操作**会改她的记忆/剧情进度**，所以先做成脚本、每条都要手工确认。
-      改成页面按钮之前，需要后端补上对应端点（现在只有 <code>/reset</code> 是服务端现成的）。
+      这些操作**会改她的记忆或剧情进度**，每个按钮都会先弹确认。写入一律
+      「先备份到 <code>_bak/&lt;时间戳&gt;/</code> → 写 tmp → 原子替换 → 回读校验」，校验不过就保留原文件。
+      命令行等价物：<code>tools\nori-admin.bat &lt;action&gt;</code>。
     </div>
   </section>
 
@@ -388,27 +386,72 @@ async function loadPeek() {
   $('peek-contract').textContent = p.contract || '（未取到：需要路径可读的 n_llm.js）';
 }
 
-// ── 运维脚本清单（动作本身交给 bat，页面只负责告诉你敲什么）───────────────
+// ── 运维动作（后端 /api/admin/ops）──────────────────────────────────────
 
-const OPS = [
-  ['查看现状', 'tools\\nori-admin.bat peek',
-    '只读：人格槽位 / 状态 / 记忆 / 事实 / 注入预算'],
-  ['归档记忆', 'tools\\nori-admin.bat archive',
-    '把当前 state 与记忆 md 复制到 _bak/<时间戳>/，不删任何东西'],
-  ['重置记忆', 'tools\\nori-admin.bat reset-memory',
-    'POST /reset：清空记忆、重新装载档初记忆（**不可撤销**，会先自动归档）'],
-  ['重置 fact', 'tools\\nori-admin.bat reset-facts',
-    '只清长期事实列表，保留记忆卡（先备份、写后校验条数不减少）'],
-  ['重置 coldopen', 'tools\\nori-admin.bat reset-coldopen',
-    '把剧情幕切回 1 + 清台词闸门，让她按冷开场重新说话'],
-];
+async function postJson(url, body) {
+  const r = await fetch(url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body || {}),
+  });
+  const text = await r.text();
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch (_) { data = { message: text }; }
+  if (!r.ok) throw new Error('HTTP ' + r.status + ' ' + (data && data.message ? data.message : ''));
+  return data;
+}
 
-function loadOps() {
-  $('ops').innerHTML = OPS.map(([name, cmd, desc]) => `<tr>
-    <td>${esc(name)}</td>
-    <td><code>${esc(cmd)}</code></td>
-    <td class="meta">${esc(desc)}</td>
-  </tr>`).join('');
+async function loadOps() {
+  let list = [];
+  try {
+    list = await getJson('/api/admin/ops');
+  } catch (e) {
+    $('ops').innerHTML = `<div class="card"><div class="val"><span class="dot bad"></span>取不到动作清单</div>
+      <div class="sub">${esc(e.message)}</div></div>`;
+    return;
+  }
+  $('ops').innerHTML = list.map((op) => `
+    <div class="card">
+      <div class="name">${esc(op.label)}${op.destructive ? ' <span class="imp-hi">· 不可撤销</span>' : ''}</div>
+      <div class="sub" style="margin:6px 0 10px">${esc(op.hint)}</div>
+      <button data-op="${esc(op.action)}" data-label="${esc(op.label)}"
+              data-danger="${op.destructive ? '1' : '0'}">${esc(op.label)}</button>
+      <div class="sub" id="op-result-${esc(op.action)}"></div>
+    </div>`).join('');
+
+  $('ops').querySelectorAll('button[data-op]').forEach((btn) => {
+    btn.onclick = () => runOp(btn.dataset.op, btn.dataset.label, btn.dataset.danger === '1', btn);
+  });
+}
+
+async function runOp(action, label, danger, btn) {
+  // 危险动作要求手输 YES（和后端同一道刹车）；归档只是复制，点一下即可
+  if (danger) {
+    const typed = prompt(`「${label}」会改她的记忆或剧情进度，这个操作不可撤销。\n` +
+      `（会先自动归档到 _bak/）\n\n确认请输入 YES：`);
+    if (typed !== 'YES') { setOpResult(action, '已取消', false); return; }
+  }
+  const box = document.getElementById('op-result-' + action);
+  if (box) box.textContent = '执行中…';
+  if (btn) btn.disabled = true;
+  try {
+    const r = await postJson('/api/admin/ops/' + action, { confirm: 'YES' });
+    setOpResult(action, (r.ok ? '✓ ' : '✗ ') + (r.message || '') +
+      ((r.details && r.details.length) ? '\n' + r.details.join('\n') : ''), r.ok);
+    if (r.ok) { loadPeek(); }   // 动作会改状态，顺手刷一下现状面板
+  } catch (e) {
+    setOpResult(action, '✗ ' + e.message, false);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function setOpResult(action, text, ok) {
+  const box = document.getElementById('op-result-' + action);
+  if (!box) return;
+  box.textContent = text;
+  box.style.whiteSpace = 'pre-wrap';
+  box.style.color = ok ? 'var(--ok)' : 'var(--bad)';
 }
 
 $('refresh').onclick = refreshAll;
