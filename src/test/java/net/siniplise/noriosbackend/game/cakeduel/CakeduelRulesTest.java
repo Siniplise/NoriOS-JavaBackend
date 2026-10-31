@@ -373,4 +373,32 @@ class CakeduelRulesTest {
         assertThat(notHer.isAgentTurn()).isFalse();
     }
 
+    @Test
+    @DisplayName("⛔ special 一组整块剔除：不可宣称、不可格挡（官方没开这套，且原表带 bug）")
+    void specialCardsAreExcluded() {
+        // 依据 80_bug_registry B-006/7/8 + 91_roadmap「special/promo 全套不做」。
+        // 关键判据：它们**不能**因为 attack 写成 0 就变成"可宣称的 0 伤牌"。
+        for (String name : List.of("summoner", "quartermaster", "oracle", "priest",
+                "angel", "baacrates", "agent_u", "pierrot", "robot")) {
+            assertThat(CakeduelRules.meta(name).claimable())
+                    .as("%s 属于 special 一组，必须不可宣称", name).isFalse();
+            assertThat(CakeduelRules.meta(name).blockType())
+                    .as("%s 也不能格挡", name).isNull();
+            assertThat(CakeduelRules.meta(name).attack())
+                    .as("%s 不应带攻击力", name).isNull();
+        }
+    }
+
+    @Test
+    @DisplayName("对照组：普通攻击牌与格挡牌不受剔除影响")
+    void normalCardsUntouched() {
+        assertThat(CakeduelRules.meta("soldier").claimable()).isTrue();
+        assertThat(CakeduelRules.meta("soldier").attack()).isEqualTo(1);
+        assertThat(CakeduelRules.meta("wizard").type()).isEqualTo("magical");
+        assertThat(CakeduelRules.meta("defender").blockType()).isEqualTo("physical");
+        assertThat(CakeduelRules.meta("scientist").blockType()).isEqualTo("magical");
+        assertThat(CakeduelRules.meta("wolfy").claimable()).isFalse();
+        // 未知牌也一律不可宣称（宁可它不可选，也不要瞎猜它能攻击）
+        assertThat(CakeduelRules.meta("not_a_card").claimable()).isFalse();
+    }
 }

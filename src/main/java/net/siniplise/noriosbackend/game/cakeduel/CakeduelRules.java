@@ -63,18 +63,33 @@ public final class CakeduelRules {
             Map.entry("wizard", new CardMeta("magical", 2, null)),
             Map.entry("defender", new CardMeta("blocker", null, "physical")),
             Map.entry("scientist", new CardMeta("blocker", null, "magical")),
-            // wolfy 是"不可宣称"的那张：它有攻击力但也明确不能打出（ARG 剧情节点就挂在它身上）
+            // wolfy 是"不可宣称"的那张：参考实现里它的 type 就叫 unclaimable、且**没有 attack 字段**
+            // （ARG 剧情节点就挂在它身上：它一出场就说明"这局有戏"）
             Map.entry("wolfy", new CardMeta("unclaimable", null, null)),
             Map.entry("assassin", new CardMeta("physical", 5, null)),
             Map.entry("scout", new CardMeta("physical", 1, null)),
-            Map.entry("summoner", new CardMeta("magical", 0, null)),
-            Map.entry("quartermaster", new CardMeta("special", 0, null)),
-            Map.entry("oracle", new CardMeta("special", 0, null)),
-            Map.entry("priest", new CardMeta("special", 0, null)),
-            Map.entry("angel", new CardMeta("special", 0, null)),
-            Map.entry("baacrates", new CardMeta("special", 0, null)),
-            Map.entry("agent_u", new CardMeta("special", 0, null)),
-            Map.entry("pierrot", new CardMeta("special", 0, null)),
+            // ⛔ special 一组：**整块剔除**（不可宣称、不可格挡）。
+            //   依据不是"我猜的"，是两条：
+            //     ① 官方自己没开这套（exe 里 sleep 掉了）⇒ 实战根本不会出现，
+            //        所以"剔掉"不会让她少打一张本该能打的牌；
+            //     ② 我们抄 JS 表时把 B-006/7/8 三条 bug 一起抄了过来
+            //        （`80_bug_registry.md`：格挡类型写成 `atkType === 'all_types'`、
+            //         priest/angel 应是 blocker、baacrates 应 unclaimable、漏 claimBlacklist）。
+            //   其中一条的直接后果就是当年这张表里它们写成 `attack: 0`（而不是 `null`），
+            //   而参考实现的可宣称判据是 `meta.attack != null` ⇒ 它们变成**真能打出去的 0 伤牌**。
+            //   ⚠ 换句话说：`nori_game.js` 里那份表**本身就是带 bug 的**，不能拿它当"意图"。
+            //     按计划（`91_roadmap` ⛔ / `96`「special 整块剔除」）不实现，而不是逐条修。
+            //   对照组（这两张不是 special，语义正确，必须保留原样）：
+            //     · `robot`：参考实现里根本没写 attack ⇒ 不可宣称
+            //     · `wolfy`：type 就叫 unclaimable，ARG 剧情节点
+            Map.entry("summoner", new CardMeta("special", null, null)),
+            Map.entry("quartermaster", new CardMeta("special", null, null)),
+            Map.entry("oracle", new CardMeta("special", null, null)),
+            Map.entry("priest", new CardMeta("special", null, null)),
+            Map.entry("angel", new CardMeta("special", null, null)),
+            Map.entry("baacrates", new CardMeta("special", null, null)),
+            Map.entry("agent_u", new CardMeta("special", null, null)),
+            Map.entry("pierrot", new CardMeta("special", null, null)),
             Map.entry("robot", new CardMeta("special", null, null)));
 
     private static final CardMeta UNKNOWN = new CardMeta(null, null, null);
