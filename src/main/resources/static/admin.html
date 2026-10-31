@@ -74,6 +74,18 @@
   .kv dd { margin: 0; font-family: "Cascadia Code", Consolas, monospace; color: #c9d1e0; }
   .hint { font-size: 12px; color: var(--muted); margin-top: 8px; }
   code { background: var(--panel-2); padding: 1px 6px; border-radius: 4px; font-size: 12px; }
+  /* 两列：窄屏自动堆叠。记忆/事实面板经常一起看，并排能少滚好几次 */
+  .cols { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(330px, 1fr)); }
+  .list { max-height: 320px; overflow: auto; font-size: 13px; margin-top: 6px; }
+  .list .row { padding: 5px 0; border-bottom: 1px solid var(--line); }
+  .list .row:last-child { border-bottom: 0; }
+  .list .meta { color: var(--muted); font-size: 11.5px; }
+  .list .facts { color: var(--muted); font-size: 12px; padding-left: 10px; }
+  .imp-hi { color: var(--bad); }
+  .imp-mid { color: var(--warn); }
+  .imp-lo { color: var(--muted); }
+  summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+  .num { font-variant-numeric: tabular-nums; }
 </style>
 </head>
 <body>
@@ -111,6 +123,59 @@
       <thead><tr><th>槽位</th><th>保存时间</th><th>阶段</th><th>大小</th></tr></thead>
       <tbody id="saves"><tr><td colspan="4" class="empty">加载中…</td></tr></tbody>
     </table>
+  </section>
+
+  <section>
+    <h2>Nori 现状（她在读哪份人格 / 此刻记得什么）</h2>
+    <div class="hint" id="peek-note" style="margin:0 0 10px"></div>
+
+    <div class="grid" id="peek-cards"></div>
+
+    <div class="card" style="margin-top:10px">
+      <div class="name">自我认知卡 card（她对"我们是什么关系"的一句话总结）</div>
+      <div id="peek-card" style="white-space:pre-wrap">—</div>
+    </div>
+
+    <div class="card" style="margin-top:10px">
+      <div class="name">人在读的东西（这些每轮都会进 prompt）</div>
+      <dl class="kv" id="peek-layers"></dl>
+    </div>
+
+    <div class="cols" style="margin-top:10px">
+      <div class="card">
+        <div class="name">长期记忆卡 <b id="peek-mem-count">0</b> 条（按时间正序，只列最近 40）</div>
+        <div class="list" id="peek-memories"></div>
+      </div>
+      <div class="card">
+        <div class="name">长期事实 <b id="peek-fact-count">0</b> 条 · 联想 <b id="peek-link-count">0</b> 条</div>
+        <div class="list" id="peek-facts"></div>
+        <div class="name" style="margin-top:12px">最近上下文（她"此刻手上"的对话窗口）</div>
+        <div class="list" id="peek-working"></div>
+      </div>
+    </div>
+
+    <details class="card" style="margin-top:10px">
+      <summary>常驻约束 CONTRACT（每轮都注入，<b id="peek-contract-items">0</b> 条）</summary>
+      <pre id="peek-contract" style="margin-top:10px;max-height:320px">—</pre>
+    </details>
+
+    <div class="hint">
+      线上数据来自 <code>25503/state</code> 与 <code>25503/health</code>；
+      「在读哪份人格 / 标准记忆多少字」需要配 <code>paths.personaDir</code>（或环境变量
+      <code>NORI_PERSONA_DIR</code>）指向人格服务的工作目录。只读，不改任何状态。
+    </div>
+  </section>
+
+  <section>
+    <h2>运维脚本（重置 / 归档）</h2>
+    <table>
+      <thead><tr><th>要做的事</th><th>命令</th><th>说明</th></tr></thead>
+      <tbody id="ops"><tr><td colspan="3" class="empty">加载中…</td></tr></tbody>
+    </table>
+    <div class="hint">
+      这些操作**会改她的记忆/剧情进度**，所以先做成脚本、每条都要手工确认。
+      改成页面按钮之前，需要后端补上对应端点（现在只有 <code>/reset</code> 是服务端现成的）。
+    </div>
   </section>
 
   <section>
@@ -210,7 +275,140 @@ function refreshAll() {
   loadRuntime();
   loadConfig();
   loadSaves();
+  loadPeek();
+  loadOps();
   $('updated').textContent = '更新于 ' + new Date().toLocaleTimeString();
+}
+
+// ── Nori 现状（nori_peek.bat 的网页版）──────────────────────────────────
+
+/** 时间戳 → MM-DD HH:mm（和 nori_peek 的显示习惯一致，省掉年份那一截）。 */
+function ts(ms) {
+  if (!ms) return '';
+  const d = new Date(ms);
+  const p = (x) => String(x).padStart(2, '0');
+  return (d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+}
+
+function rel(ms) {
+  if (!ms) return '';
+  const s = Math.round((Date.now() - ms) / 1000);
+  if (s < 60) return s + ' 秒前';
+  if (s < 3600) return Math.round(s / 60) + ' 分钟前';
+  if (s < 86400) return Math.round(s / 3600) + ' 小时前';
+  return Math.round(s / 86400) + ' 天前';
+}
+
+const esc = (s) => String(s == null ? '' : s)
+  .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+function num(n) { return Number(n || 0).toLocaleString('en-US'); }
+
+function metric(name, val, sub) {
+  return `<div class="card"><div class="name">${esc(name)}</div>
+    <div class="val num">${esc(val)}</div>
+    ${sub ? `<div class="sub">${esc(sub)}</div>` : ''}</div>`;
+}
+
+async function loadPeek() {
+  let p;
+  try {
+    p = await getJson('/api/admin/peek');
+  } catch (e) {
+    $('peek-cards').innerHTML = metric('读取失败', e.message);
+    return;
+  }
+  $('peek-note').innerHTML = p.note ? esc(p.note) : '';
+  $('peek-note').style.display = p.note ? 'block' : 'none';
+
+  const h = p.health || {};
+  const st = p.state || {};
+  const pf = (st.persona) || {};
+
+  const cards = [];
+  cards.push(metric('人格服务', p.personaUp ? '在线' : '连不上',
+    p.personaUp ? ('model=' + (h.model || '-')) : '25503 没起？'));
+  cards.push(metric('回合 turns', num(st.turns), 'act=' + (st.act ?? '-')));
+  cards.push(metric('心情 mood', pf.mood || '-', 'goal：' + (pf.goal || '-')));
+  cards.push(metric('信任 / 亲密', Number(pf.trust || 0).toFixed(2) + ' / ' + Number(pf.intimacy || 0).toFixed(2),
+    '好奇 ' + Number(pf.curiosity || 0).toFixed(2) + ' · 恐惧 ' + Number(pf.fear || 0).toFixed(2)
+    + ' · 怀疑 ' + Number(pf.suspicion || 0).toFixed(2)));
+  cards.push(metric('情绪价 valence', String(st.valence ?? '-'), 'arousal ' + (st.arousal ?? '-')));
+  cards.push(metric('最后活动', rel(st.lastAt) || '-', ts(st.lastAt)));
+  cards.push(metric('记忆 / 事实', num(st.memoriesCount) + ' / ' + num(st.factsCount),
+    '联想 ' + num(st.linksCount) + ' 条'));
+  $('peek-cards').innerHTML = cards.join('');
+
+  $('peek-card').textContent = st.card || '（空）';
+
+  // 每轮注入预算：只有配上人格目录才拿得到人格/标准记忆的字符数
+  const layers = [];
+  layers.push(['人格 PERSONA', p.personaFile
+    ? `${num(p.personaChars)} 字符 · ${p.personaFile}`
+    : (p.personaDir ? '（日志里没找到 persona loaded）' : '未配置 paths.personaDir')]);
+  layers.push(['常驻 CONTRACT', p.contract ? `${num(p.contract.length)} 字符 · ${p.contractItems} 条` : '未取到']);
+  layers.push(['标准记忆', p.standardFile
+    ? `${num(p.standardChars)} 字符 · ${p.standardFile}（已按注入规则剥离）`
+    : '（线上 /health 没有 stdFile）']);
+  $('peek-layers').innerHTML = layers.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('');
+
+  $('peek-mem-count').textContent = num(st.memoriesCount);
+  $('peek-fact-count').textContent = num(st.factsCount);
+  $('peek-link-count').textContent = num(st.linksCount);
+
+  const mems = (st.memories || []).slice().reverse();   // 新的在上面更好扫
+  $('peek-memories').innerHTML = mems.length ? mems.map((m) => {
+    const imp = Number(m.importance || 0);
+    const cls = imp >= 0.8 ? 'imp-hi' : (imp >= 0.6 ? 'imp-mid' : 'imp-lo');
+    const facts = (m.facts || []).slice(0, 3)
+      .map((f) => `<div class="facts">· ${esc(f)}</div>`).join('');
+    return `<div class="row">
+      <span class="${cls}">#</span> turn${String(m.turn ?? '?').padStart(3, ' ')}
+      <span class="${cls} num">imp=${imp.toFixed(1)}</span>
+      <span class="meta">${ts(m.at)}</span>
+      <div>${esc(m.summary)}</div>${facts}
+    </div>`;
+  }).join('') : '<div class="empty">还没有记忆卡</div>';
+
+  const facts = (st.facts || []).slice().reverse();
+  $('peek-facts').innerHTML = facts.length ? facts.map((f) => `<div class="row">
+    <span class="meta">turn${String(f.turn ?? '?').padStart(3, ' ')}</span> ${esc(f.text)}
+  </div>`).join('') : '<div class="empty">还没有长期事实</div>';
+
+  const work = (st.working || []).slice(-10);
+  $('peek-working').innerHTML = work.length ? work.map((w) => {
+    const who = w.u ? w.u : (w.src === 'mem' ? '【经历】' : '他');
+    return `<div class="row">
+      <span class="meta">${ts(w.at)} ${w.src ? '[' + esc(w.src) + ']' : ''}</span>
+      <div><b>${esc(who)}</b>：${esc(w.a)}</div>
+    </div>`;
+  }).join('') : '<div class="empty">上下文窗口是空的</div>';
+
+  $('peek-contract-items').textContent = p.contractItems || 0;
+  $('peek-contract').textContent = p.contract || '（未取到：需要路径可读的 n_llm.js）';
+}
+
+// ── 运维脚本清单（动作本身交给 bat，页面只负责告诉你敲什么）───────────────
+
+const OPS = [
+  ['查看现状', 'tools\\nori-admin.bat peek',
+    '只读：人格槽位 / 状态 / 记忆 / 事实 / 注入预算'],
+  ['归档记忆', 'tools\\nori-admin.bat archive',
+    '把当前 state 与记忆 md 复制到 _bak/<时间戳>/，不删任何东西'],
+  ['重置记忆', 'tools\\nori-admin.bat reset-memory',
+    'POST /reset：清空记忆、重新装载档初记忆（**不可撤销**，会先自动归档）'],
+  ['重置 fact', 'tools\\nori-admin.bat reset-facts',
+    '只清长期事实列表，保留记忆卡（先备份、写后校验条数不减少）'],
+  ['重置 coldopen', 'tools\\nori-admin.bat reset-coldopen',
+    '把剧情幕切回 1 + 清台词闸门，让她按冷开场重新说话'],
+];
+
+function loadOps() {
+  $('ops').innerHTML = OPS.map(([name, cmd, desc]) => `<tr>
+    <td>${esc(name)}</td>
+    <td><code>${esc(cmd)}</code></td>
+    <td class="meta">${esc(desc)}</td>
+  </tr>`).join('');
 }
 
 $('refresh').onclick = refreshAll;
