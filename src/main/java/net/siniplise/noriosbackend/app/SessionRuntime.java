@@ -136,6 +136,7 @@ public final class SessionRuntime implements AutoCloseable {
         this.speech = new SpeechQueue();
         // 手势注入器：没有上游通道时退化为"只判定、不注入"（日志会喊，方便发现装配漏了）
         UpstreamChannels.InjectorHolder holder = new UpstreamChannels.InjectorHolder(upstream);
+        this.injector = holder;
         this.gesture = new GestureRuntime(holder::inject,
                 fact -> lifecycle.snapshot().facts().contains(fact));
         this.driver = new net.siniplise.noriosbackend.game.driver.GameDriverService(
@@ -234,6 +235,37 @@ public final class SessionRuntime implements AutoCloseable {
 
     /** 到点检查的最小间隔。只影响"延迟台词"的精度，不影响正常台词（那些立即入队）。 */
     private static final long BEAT_TICK_MS = 250;
+
+    // ── 剧情钩子的另一半：替服务端补发 fact（StoryBeats）────────────────────
+
+    /** 派生规则的执行器。开关见 {@link #storyBeatsOn}。 */
+    private final net.siniplise.noriosbackend.story.StoryBeats storyBeats =
+            new net.siniplise.noriosbackend.story.StoryBeats();
+
+    /**
+     * 是否启用"补发服务端事实"。默认开（缺了它主线会卡死：第一封邮件永不出现、act3 永不开）。
+     * {@code -Dnori.story.beats=off} 关掉，用于"只想看原始帧"的排障。
+     */
+    private final boolean storyBeatsOn =
+            !"off".equalsIgnoreCase(System.getProperty("nori.story.beats", "on"));
+
+    /** fact → 首次入库时刻（{@code StoryBeats} 的延迟判据要它）。 */
+    private final java.util.Map<String, Long> factAt = new java.util.LinkedHashMap<>();
+
+    /** {@code variables.idle.maxCompute}：算力上限。-1 = 未知（与 JS 同语义，只升不降）。 */
+    private int maxCompute = -1;
+
+    /** 正在跑派生规则（防重入：规则里喂 fact 会再次走到这里）。 */
+    private boolean inStoryBeats;
+
+    /** 派生规则的定时器是否已在跑（有等待项才排，空了就停）。 */
+    private boolean storyTimerRunning;
+
+    /** 一次链式补发最多走几轮（防"表里写错成自环"把线程卡死）。 */
+    private static final int STORY_CHAIN_LIMIT = 32;
+
+    /** 上游注入口：补发服务端事实要用它。 */
+    private final UpstreamChannels.InjectorHolder injector;
 
     /**
      * 「这是一个新回合」的判据 fact：客户端在**过场播完**那一刻上报它。
@@ -379,6 +411,10 @@ public final class SessionRuntime implements AutoCloseable {
     private int onFactInLoop(String fact) {
         return FatalGuard.call("onFact（剧情钩子）", () -> {
             lifecycle.observeFact(fact);
+            if (fact != null) {
+                // 首次入库时间：StoryBeats 的 delayMs 就是相对它算的
+                factAt.putIfAbsent(fact, System.currentTimeMillis());
+            }
             // ① 开机 = 新的一局：先重开台词闸门，再判命中。
             //   顺序很重要 —— 先重置，同一次 boot.completed 才能把冷开场的 s1_desktop 放出来。
             //    否则第二局起她会一声不吭（那个 beat 上一局已经"说过"了）。
@@ -416,8 +452,105 @@ public final class SessionRuntime implements AutoCloseable {
                 // 只把快照交给 store：真正的磁盘 IO 在 store 的写线程里，会话线程不等
                 scriptStore.save(script.snapshot());
             }
+            // ④ 新事实到了 ⇒ 看看有没有"该由服务端发、但它没发"的下一条（见 StoryBeats）
+            if (!inStoryBeats) {
+                runStoryBeats();
+            }
             return queued;
         }, 0);
+    }
+
+    // ── 派生事实（StoryBeats）────────────────────────────────────────────
+
+    /**
+     * 判一遍"现在该补发哪些服务端事实"，发出去并**喂回本地**。
+     *
+     * <p>为什么要喂回本地：补发的 fact 是"世界上真的发生了这件事"，
+     * 所以它既要发上游（让客户端播过场/解锁邮件），也要进我们自己的 facts 与台词引擎
+     * （否则"补发了 system.repaired 却不说话"）。
+     *
+     * <p>为什么用循环而不是递归：一张表里可能有 A→B→C 的链，
+     * 递归会一层层加深且难看出边界；这里最多走 {@value #STORY_CHAIN_LIMIT} 轮，
+     * 表写成自环也只转 32 圈就停（不会把会话线程卡死）。
+     */
+    private void runStoryBeats() {
+        if (!storyBeatsOn) {
+            return;
+        }
+        inStoryBeats = true;
+        try {
+            for (int round = 0; round < STORY_CHAIN_LIMIT; round++) {
+                var due = storyBeats.tick(factsView(), this::factAtOf, System.currentTimeMillis());
+                if (due.isEmpty()) {
+                    break;
+                }
+                for (var f : due) {
+                    boolean sent = injector.inject(f.fact(), "剧情补发 — " + f.why());
+                    log.info("story: 补发 fact={} {} — {}", f.fact(), sent ? "已发上游" : "上游不可用", f.why());
+                    // 本地也记账：不然 ① 下一条规则看不到它 ② 台词引擎不会说话
+                    onFactInLoop(f.fact());
+                }
+            }
+        } finally {
+            inStoryBeats = false;
+        }
+        armStoryTimer();
+    }
+
+    /** 规则表要"src 什么时候入库"；查不到返回 0（= 当作刚到，不再等）。 */
+    private long factAtOf(String fact) {
+        Long at = factAt.get(fact);
+        return at == null ? 0L : at;
+    }
+
+    /** 给"还没到点的规则"排一次性定时器。没有待等项就**不排**（空闲时零开销）。 */
+    private void armStoryTimer() {
+        if (storyTimerRunning || !storyBeatsOn) {
+            return;
+        }
+        long due = storyBeats.nextDueInMs(factsView(), this::factAtOf, System.currentTimeMillis());
+        if (due <= 0) {
+            return;
+        }
+        storyTimerRunning = true;
+        // 上限 60s：更长的等待（如 30s 那条）到点后会重新排一次，行为一样但不会挂一个超长定时器
+        long wait = Math.min(due + 40, 60_000);
+        reactor.core.publisher.Mono.delay(java.time.Duration.ofMillis(wait))
+                .subscribe(t -> loop.submit(() -> {
+                    storyTimerRunning = false;
+                    runStoryBeats();
+                    return null;
+                }));
+    }
+
+    /** 事实集合视图（给 StoryBeats 用）。只在会话线程调用。 */
+    private net.siniplise.noriosbackend.story.StoryBeats.Facts factsView() {
+        var snapshot = lifecycle.snapshot();
+        return new net.siniplise.noriosbackend.story.StoryBeats.Facts() {
+            @Override
+            public boolean has(String fact) {
+                return fact != null && snapshot.facts().contains(fact);
+            }
+
+            @Override
+            public int maxCompute() {
+                return maxCompute;
+            }
+        };
+    }
+
+    /**
+     * 记下算力上限（{@code variables.idle.maxCompute}）。
+     *
+     * <p>**只升不降**：官方这个值只增，降下去通常是回灌了旧快照，
+     * 跟着降会让"算力已够解锁某封邮件"的判断来回翻。
+     */
+    private void noteMaxCompute(int value) {
+        if (value < 0 || value <= maxCompute) {
+            return;
+        }
+        maxCompute = value;
+        log.debug("story: maxCompute → {}", value);
     }
 
     /**
@@ -756,6 +889,19 @@ public final class SessionRuntime implements AutoCloseable {
         return picBoard;
     }
 
+    /** 从一帧里挖 {@code maxCompute}（世界状态回灌 / idle.sync 都带）。宽容：挖不到就算了。 */
+    private void noteWorldVars(JsonNode node) {
+        JsonNode vars = node.get("variables");
+        JsonNode idle = (vars != null && vars.isObject()) ? vars.get("idle") : node.get("idle");
+        if (idle == null || !idle.isObject()) {
+            return;
+        }
+        JsonNode mc = idle.get("maxCompute");
+        if (mc != null && mc.isNumber()) {
+            noteMaxCompute(mc.asInt());
+        }
+    }
+
     /**
      * 从一帧文本里挑出游戏相关消息，喂给手势判定。
      *
@@ -774,6 +920,9 @@ public final class SessionRuntime implements AutoCloseable {
         if (node == null || !node.isObject()) {
             return;
         }
+        // 算力上限藏在世界状态里（`variables.idle.maxCompute` 或顶层 `idle.maxCompute`），
+        // 第一封求助邮件的放行判据要用它。放在 switch 之前：它不是任何一种"type"。
+        noteWorldVars(node);
         String type = net.siniplise.noriosbackend.game.GameEvents.text(node, "type");
         if (type == null) {
             return;
@@ -857,6 +1006,11 @@ public final class SessionRuntime implements AutoCloseable {
             var session = game.session();
             lifecycle.restore(session.phase(), session.cartridge(), session.ended(),
                     session.seq(), session.facts());
+            // 存档里带着已经发生过的事实 ⇒ 派生规则不能把它们再补发一遍
+            storyBeats.adopt(new java.util.LinkedHashSet<>(session.facts()));
+            for (String fact : session.facts()) {
+                factAt.putIfAbsent(fact, System.currentTimeMillis());
+            }
             List<SpeechQueue.Line> pending = new ArrayList<>();
             if (game.speech() != null) {
                 for (var line : game.speech().pending()) {
