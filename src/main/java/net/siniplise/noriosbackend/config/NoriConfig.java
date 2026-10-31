@@ -16,6 +16,7 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 public record NoriConfig(
         Ports ports,
         Upstreams upstreams,
+        Paths paths,
         Secrets secrets,
         Llm llm,
         Tts tts,
@@ -36,6 +37,18 @@ public record NoriConfig(
     public record Upstreams(String gameExe, String legacyProxy, String tts, String persona) {
     }
 
+    /**
+     * 本机目录。
+     *
+     * @param personaDir 人格服务的工作目录（`n_llm.js` / `nori_llm_state.json` /
+     *                   `prompts/public/standard_memory.md` 都在这里）。
+     *                   管理页要显示"她在读哪份人格、被注入了多少字"就必须读它；
+     *                   留空 = 只显示线上 `/state`，不碰文件（默认如此：代码里绝不写死某个人的绝对路径）。
+     */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record Paths(String personaDir) {
+    }
+
     /** 密钥只存环境变量名，永不存值。 */
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record Secrets(String deepseekKeyEnv, String inworldKeyEnv) {
@@ -51,9 +64,15 @@ public record NoriConfig(
     public record Tts(int parallel, int gapMs, boolean prefetch, String voice) {
     }
 
-    /** 台词表与状态文件；resetOnNewRun 对应 NORI_RUN_RESET。 */
+    /**
+     * 台词表与状态文件；resetOnNewRun 对应 NORI_RUN_RESET。
+     *
+     * @param resetOnNewRun      开机（{@code boot.completed}）是否视作新一局 ⇒ 台词可重说（记忆仍只写一次）
+     * @param runResetCooldownMs 两次"开机重开闸门"之间的最小间隔；防页面重连把冷开场连说几遍
+     */
     @JsonIgnoreProperties(ignoreUnknown = true)
-    public record Script(String linesFile, String stateFile, boolean resetOnNewRun) {
+    public record Script(String linesFile, String stateFile, boolean resetOnNewRun,
+                         long runResetCooldownMs) {
     }
 
     /** 语音队列：9s 兜底、内容级去重窗口。 */

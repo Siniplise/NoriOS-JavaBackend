@@ -69,6 +69,21 @@ public class HttpPersonaClient implements PersonaClient {
     }
 
     @Override
+    public Mono<Void> switchAct(int act) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("act", act);
+        return client.post()
+                .uri(base + "/act")
+                .contentType(MediaType.APPLICATION_JSON)
+                .bodyValue(body)
+                .retrieve()
+                .toBodilessEntity()
+                .timeout(TIMEOUT)
+                .doOnError(error -> log.warn("persona: 切 act={} 失败（旁路）: {}", act, error.toString()))
+                .then();
+    }
+
+    @Override
     public Mono<Void> gameNote(String game, int dropped) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("game", game == null ? "" : game);

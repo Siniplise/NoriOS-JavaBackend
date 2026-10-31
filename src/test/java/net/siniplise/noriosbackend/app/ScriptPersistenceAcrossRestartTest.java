@@ -29,15 +29,20 @@ class ScriptPersistenceAcrossRestartTest {
     }
 
     @Test
-    @DisplayName("第一次运行说过 boot.completed；重启后它不该再说")
-    void onceBeatSurvivesRestart(@TempDir Path dir) throws Exception {
+    @DisplayName("★ 重启 = 新一局：冷开场台词**会**重说（这是有意的），但记忆卡绝不重写")
+    void coldOpenReplaysButMemoryDoesNot(@TempDir Path dir) throws Exception {
         Path db = dir.resolve("state.db");
 
-        // 第一次运行
+        // 第一次运行：开机说一次冷开场；封印解除写一张记忆卡
         SqliteScriptStateStore store1 = new SqliteScriptStateStore(db);
-        SessionRuntime first = new SessionRuntime("s1", null, null, fixture(), null, store1);
+        RecordingPersona persona1 = new RecordingPersona();
+        SessionRuntime first = new SessionRuntime("s1", null, null, fixture(), persona1, store1);
         try {
-            assertThat(first.onFact("boot.completed").get(5, TimeUnit.SECONDS)).isEqualTo(1);
+            first.onFact("boot.completed").get(5, TimeUnit.SECONDS);
+            assertThat(SessionFactMemoryTest.drainWithin(first, 4000))
+                    .as("冷开场要说话（且按 delayMs 延后到过场播完）").hasSize(1);
+            assertThat(first.onFact("arg.seal_released").get(5, TimeUnit.SECONDS)).isZero();
+            assertThat(persona1.writes).as("只记不说：写一张卡").hasSize(1);
         } finally {
             first.close();
             store1.close();
@@ -45,13 +50,49 @@ class ScriptPersistenceAcrossRestartTest {
 
         // 模拟重启：新 store + 新会话，同一个库
         SqliteScriptStateStore store2 = new SqliteScriptStateStore(db);
-        SessionRuntime second = new SessionRuntime("s2", null, null, fixture(), null, store2);
+        RecordingPersona persona2 = new RecordingPersona();
+        SessionRuntime second = new SessionRuntime("s2", null, null, fixture(), persona2, store2);
         try {
-            assertThat(second.onFact("boot.completed").get(5, TimeUnit.SECONDS))
-                    .as("重启后一次性 beat 不能重说").isZero();
+            second.onFact("boot.completed").get(5, TimeUnit.SECONDS);
+            assertThat(SessionFactMemoryTest.drainWithin(second, 4000))
+                    .as("重开一局时冷开场要能再说一遍（否则玩家重玩永远听不到第一句）").hasSize(1);
+
+            assertThat(second.onFact("arg.seal_released").get(5, TimeUnit.SECONDS))
+                    .as("一次性闸门是持久化的：这条已经放过，不该再放").isZero();
+            assertThat(persona2.writes)
+                    .as("记忆是一次性知识，不是播放记录 ⇒ 重启不该再建一张卡").isEmpty();
         } finally {
             second.close();
             store2.close();
+        }
+    }
+
+    /** 记录记忆写入（这里只关心"写没写"，不关心内容）。 */
+    private static final class RecordingPersona
+            implements net.siniplise.noriosbackend.persona.PersonaClient {
+        final java.util.List<net.siniplise.noriosbackend.persona.ScriptLineWrite> writes =
+                new java.util.concurrent.CopyOnWriteArrayList<>();
+
+        @Override
+        public reactor.core.publisher.Mono<Void> writeScriptLine(
+                net.siniplise.noriosbackend.persona.ScriptLineWrite write) {
+            writes.add(write);
+            return reactor.core.publisher.Mono.empty();
+        }
+
+        @Override
+        public reactor.core.publisher.Mono<Void> switchAct(int act) {
+            return reactor.core.publisher.Mono.empty();
+        }
+
+        @Override
+        public reactor.core.publisher.Mono<Void> gameNote(String game, int dropped) {
+            return reactor.core.publisher.Mono.empty();
+        }
+
+        @Override
+        public reactor.core.publisher.Mono<String> state() {
+            return reactor.core.publisher.Mono.just("{}");
         }
     }
 

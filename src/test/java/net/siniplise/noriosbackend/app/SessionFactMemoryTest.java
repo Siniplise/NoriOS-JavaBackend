@@ -38,12 +38,19 @@ class SessionFactMemoryTest {
     /** 记录所有写入；可选地让写入失败。 */
     private static final class RecordingPersona implements PersonaClient {
         final List<ScriptLineWrite> writes = new CopyOnWriteArrayList<>();
+        final List<Integer> acts = new CopyOnWriteArrayList<>();
         boolean failNext;
 
         @Override
         public Mono<Void> writeScriptLine(ScriptLineWrite write) {
             writes.add(write);
             return failNext ? Mono.error(new IllegalStateException("persona down")) : Mono.empty();
+        }
+
+        @Override
+        public Mono<Void> switchAct(int act) {
+            acts.add(act);
+            return Mono.empty();
         }
 
         @Override
@@ -55,6 +62,20 @@ class SessionFactMemoryTest {
         public Mono<String> state() {
             return Mono.just("{}");
         }
+    }
+
+    /** 等延时 beat 上屏：持续取，直到取到或超时。 */
+    static java.util.List<net.siniplise.noriosbackend.speech.SpeechQueue.Line> drainWithin(
+            SessionRuntime runtime, long budgetMs) throws Exception {
+        long deadline = System.currentTimeMillis() + budgetMs;
+        while (System.currentTimeMillis() < deadline) {
+            var lines = runtime.drainLines().get(2, TimeUnit.SECONDS);
+            if (!lines.isEmpty()) {
+                return lines;
+            }
+            Thread.sleep(60);
+        }
+        return java.util.List.of();
     }
 
     @Test
@@ -118,13 +139,16 @@ class SessionFactMemoryTest {
     }
 
     @Test
-    @DisplayName("没有 memory 的一次性 beat：不写记忆，只入队台词")
+    @DisplayName("没有 memory 的一次性 beat：只入队台词、不写记忆；且按 delayMs 延后才上屏")
     void beatWithoutMemoryWritesNothing() throws Exception {
         RecordingPersona persona = new RecordingPersona();
         SessionRuntime runtime = new SessionRuntime("test", null, null, fixture(), persona);
         try {
-            assertThat(runtime.onFact("boot.completed").get(5, TimeUnit.SECONDS)).isEqualTo(1);
-            assertThat(runtime.onFact("boot.completed").get(5, TimeUnit.SECONDS)).isZero();
+            // fixture 的 once_beat 带 delayMs=1200（对齐真实台词表 s1_desktop），
+            // 所以**不立即**入队 —— 这正是"过场播完再说"的语义。
+            assertThat(runtime.onFact("boot.completed").get(5, TimeUnit.SECONDS))
+                    .as("延迟 beat 不计入立即入队数").isZero();
+            assertThat(drainWithin(runtime, 4000)).as("延时到点后必须上屏").hasSize(1);
             assertThat(persona.writes).as("fixture 里 once_beat 没有 memory ⇒ 不该有写入").isEmpty();
         } finally {
             runtime.close();

@@ -57,7 +57,12 @@ public class SessionConfig {
     public SessionRuntime sessionRuntime(TtsClient tts, MediaHub media, ScriptTable table,
                                          PersonaClient persona, ScriptStateStore scriptStore,
                                          net.siniplise.noriosbackend.gateway.UpstreamChannels upstream,
-                                         net.siniplise.noriosbackend.game.GameBrain gameBrain) {
-        return new SessionRuntime("main", tts, media, table, persona, scriptStore, upstream, gameBrain);
+                                         net.siniplise.noriosbackend.game.GameBrain gameBrain,
+                                         ConfigLoader.Loaded loaded) {
+        SessionRuntime runtime = new SessionRuntime("main", tts, media, table, persona, scriptStore,
+                upstream, gameBrain);
+        var script = loaded.config().script();
+        runtime.configureScript(script.resetOnNewRun(), script.runResetCooldownMs());
+        return runtime;
     }
 }

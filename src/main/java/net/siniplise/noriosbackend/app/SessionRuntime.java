@@ -63,6 +63,34 @@ public final class SessionRuntime implements AutoCloseable {
     /** 当前 worldId（从 {@code world_joined} / 各消息里带下来），手势去重要用。 */
     private String worldId;
 
+    /**
+     * 已提前合成好的语音：{@code qid#qpart → 32k 采样}。
+     *
+     * <p><b>为什么要在入队时就合成</b>：整段合成的实测耗时是 p50 2.3s / 最长 3.7s，
+     * 而客户端大约每 706ms 就取走一次台词。如果等它取走才开始合成，观感是
+     * "字已经上屏了，声音两秒后才出来"——比不同步更难受。
+     * 入队就并行合成，取走时通常已经好了，出声是即时的。
+     *
+     * <p>这也是 JS 侧 `pf`（预取提示）想解决的问题，只是那边靠"把下一轮会说的两句
+     * 随台词一起下发"来做，这里直接按台词缓存，更简单也更准。
+     *
+     * <p>只在会话线程里改（入队 / 出队 / 回报都在 loop 内），所以用普通 Map 就够。
+     * 键在播完回报或换局时删掉，不会无限涨。
+     */
+    private final java.util.Map<String, java.util.concurrent.CompletableFuture<short[]>> ttsPrefetch =
+            new java.util.LinkedHashMap<>();
+
+    /** 预取缓存上限：正常只有几句在飞，超过这个数说明回报丢了，清掉重来。 */
+    private static final int TTS_CACHE_CAP = 64;
+
+    /**
+     * 是否自动念台词（{@code -Dnori.tts.auto=off} 关掉）。
+     *
+     * <p>关掉它只影响"推音频帧"，台词仍然照常入队、照常上屏——排障时要能分开看。
+     */
+    private final boolean ttsAuto =
+            !"off".equalsIgnoreCase(System.getProperty("nori.tts.auto", "on"));
+
     /** 一次回复内的帧序号发生器；换回复就换一个（chunkId 归零）。 */
     private SpeechFramer framer = new SpeechFramer(UUID.randomUUID(), UUID.randomUUID());
 
@@ -125,7 +153,7 @@ public final class SessionRuntime implements AutoCloseable {
             // qid 要唯一：ack（/nori-spoken）按它回报，重复会让上一句被提前标记成已播
             String qid = "game-" + UUID.randomUUID().toString().substring(0, 8);
             for (int i = 0; i < lines.size(); i++) {
-                speech.enqueue(new SpeechQueue.Line(qid, i, lines.size(), lines.get(i), reply.emotion()));
+                enqueueLine(new SpeechQueue.Line(qid, i, lines.size(), lines.get(i), reply.emotion()));
             }
             log.info("game: 她的台词入队 {} 句（emotion={}）", lines.size(), reply.emotion());
         });
@@ -181,68 +209,360 @@ public final class SessionRuntime implements AutoCloseable {
                 .toFuture();
     }
 
-    /** 一条 fact 在会话线程内的处理结果：入队句数 + 需要写给人格侧的记录。 */
-    private record FactResult(int queued, List<ScriptLineWrite> writes) {
+    /** 一条 fact 的即时处理结果：入队句数（延后触发的 beat 不计入）。 */
+    private record FactResult(int queued) {
+    }
+
+    /**
+     * 一个已命中、但还没到"该说"的 beat。
+     *
+     * @param fire   已由 {@link ScriptEngine} 判定过（台词/记忆/闸门都在里面），这里只管**什么时候**说
+     * @param dueAt  到点时间；0 表示在等 {@code sentinel}
+     * @param sentinel 等这枚 fact 出现才说（台词表的 {@code after.sentinel}）
+     */
+    private record PendingBeat(ScriptEngine.Fire fire, long dueAt, String sentinel) {
+    }
+
+    /** 等着的 beat。只在会话线程访问。 */
+    private final List<PendingBeat> pendingBeats = new ArrayList<>();
+
+    /** 已经切到的 act（避免每句都 POST 一次）。只在会话线程访问。 */
+    private int storyAct;
+
+    /** 台词到点检查器是否已经在跑（有 pending 才开，空了就停——不做无意义的常驻轮询）。 */
+    private boolean beatTickerRunning;
+
+    /** 到点检查的最小间隔。只影响"延迟台词"的精度，不影响正常台词（那些立即入队）。 */
+    private static final long BEAT_TICK_MS = 250;
+
+    /**
+     * 「这是一个新回合」的判据 fact：客户端在**过场播完**那一刻上报它。
+     *
+     * <p>它同时是冷开场的收尾标记（{@code petGate} 用它判断"过场还没播完"），
+     * 所以拿它当"新一局"的锚点最省事——不用另外发明一个信号。
+     * 用 {@code -Dnori.script.runReset=off} 可关掉"每局重说台词"回到"一次性永久只响一次"。
+     */
+    private static final String BOOT_FACT = "boot.completed";
+
+    /**
+     * 开机是否重开台词闸门。默认 true（单测与"没有配置"的装配路径都用它）；
+     * 生产装配在 {@code SessionConfig} 里用 {@code script.resetOnNewRun} 覆盖。
+     */
+    private boolean runResetOnBoot = true;
+
+    /** 两次"开机重开闸门"之间的最小间隔（{@code script.runResetCooldownMs}）。 */
+    private long runResetCooldownMs = 300_000L;
+
+    /** 上一次因开机而重开闸门的时刻。只在会话线程访问。 */
+    private long lastBootResetAt;
+
+    /**
+     * 装配层把 {@code script.*} 的两项配置灌进来。
+     *
+     * <p>为什么用 setter 而不是构造器参数：构造器已经有 8 个变体（测试一条条加上来的），
+     * 再加两个只会让"该传哪个"更难看清。这两项都有安全默认值，晚设不影响正确性。
+     */
+    public void configureScript(boolean resetOnNewRun, long runResetCooldownMs) {
+        this.runResetOnBoot = resetOnNewRun;
+        this.runResetCooldownMs = Math.max(0, runResetCooldownMs);
+    }
+
+    // ── TTS：入队即预取，取出即推帧 ────────────────────────────────────────
+
+    /** 预取键：客户端回报时带的就是这两个字段。 */
+    private static String ttsKey(String qid, int qpart) {
+        return qid + "#" + qpart;
+    }
+
+    /**
+     * 入队一句台词，并**立刻**开始合成（不阻塞）。
+     *
+     * <p>只在会话线程调用。合成失败不在这里报错——真正需要时报错的是
+     * {@link #speakLines}，那里能给出"哪一句没声音"。
+     */
+    private void enqueueLine(SpeechQueue.Line line) {
+        speech.enqueue(line);
+        if (tts == null || !ttsAuto || line.text() == null || line.text().isBlank()) {
+            return;
+        }
+        String key = ttsKey(line.qid(), line.qpart());
+        if (ttsPrefetch.size() > TTS_CACHE_CAP) {
+            // 回报丢了一堆才会走到这里：留着也没人会取，还占内存
+            log.warn("tts: 预取缓存 {} 条（回报可能丢了），清空重来", ttsPrefetch.size());
+            ttsPrefetch.clear();
+        }
+        ttsPrefetch.put(key, tts.synthesize32k(line.text(), null)
+                .doOnError(e -> log.warn("tts: 预取失败「{}」: {}", shorten(line.text()), e.toString()))
+                .onErrorReturn(new short[0])
+                .toFuture());
+    }
+
+    /**
+     * 把取走的这几句合成并推帧。
+     *
+     * <p><b>串行合成、串行推送</b>：媒体帧的 {@code seq} 必须单调、{@code chunkId} 必须按回复内顺序累计，
+     * 而客户端是按 blockId（= qpart）对齐"这句话说到哪了"的。并发推会把这两样都打乱
+     * （症状是"听着像卡带"，其实是两路交错——最难查的一类音频故障）。
+     *
+     * <p>合成在 reactor 线程，组帧+推送回会话线程：{@code seq/chunkId} 的唯一性必须同源（Q5）。
+     *
+     * @return 推出去的帧数（没有媒体连接时为 0，不影响台词）
+     */
+    public java.util.concurrent.CompletableFuture<Integer> speakLines(List<SpeechQueue.Line> lines) {
+        if (lines == null || lines.isEmpty() || tts == null || !ttsAuto) {
+            return java.util.concurrent.CompletableFuture.completedFuture(0);
+        }
+        java.util.concurrent.CompletableFuture<Integer> chain =
+                java.util.concurrent.CompletableFuture.completedFuture(0);
+        for (SpeechQueue.Line line : lines) {
+            chain = chain.thenCompose(sum -> speakOne(line).thenApply(sent -> sum + sent));
+        }
+        return chain;
+    }
+
+    /** 单句：拿预取结果（没有就现合成）→ 组帧 → 推给媒体通道。 */
+    private java.util.concurrent.CompletableFuture<Integer> speakOne(SpeechQueue.Line line) {
+        String key = ttsKey(line.qid(), line.qpart());
+        java.util.concurrent.CompletableFuture<short[]> ready = ttsPrefetch.get(key);
+        if (ready == null) {
+            ready = tts.synthesize32k(line.text(), null)
+                    .onErrorReturn(new short[0])
+                    .toFuture();
+            ttsPrefetch.put(key, ready);
+        }
+        return ready.thenCompose(pcm -> onLoop(() -> {
+            // 预取已消费，删掉（回报丢了也不会一直留着）
+            ttsPrefetch.remove(key);
+            List<ArcadeFrame> frames = framer.sentence(pcm,
+                    line.qpart(), SpeechFramer.DEFAULT_GAP_MS);
+            MediaSink sink = media == null ? null : media.current();
+            if (sink == null) {
+                log.debug("tts: 没有媒体连接，丢弃 {} 帧（qid={}）", frames.size(), line.qid());
+                return 0;
+            }
+            for (ArcadeFrame frame : frames) {
+                sink.send(frame);
+            }
+            log.debug("tts: 推送 {} 帧 qid={}#{} 「{}」", frames.size(), line.qid(), line.qpart(),
+                    shorten(line.text()));
+            return frames.size();
+        })).exceptionally(e -> {
+            log.warn("tts: 推送失败 qid={}#{}: {}", line.qid(), line.qpart(), e.toString());
+            return 0;
+        });
+    }
+
+    private static String shorten(String text) {
+        if (text == null) {
+            return "";
+        }
+        return text.length() > 16 ? text.substring(0, 16) + "…" : text;
     }
 
     /**
      * 一个 fact 到达：跑台词引擎，把命中的台词入队（供 `/nori-line` 取走）。
      *
      * <p>只入队不上屏：上屏是客户端轮询 `/nori-line` 后自己画的。
-     * 需要发声时由调用方再用 {@link #speak} 推帧——两件事分开，才不会出现"上屏了但没声音"时无从判断是谁的问题。
+     * 发声由 {@link #speakLines} 在客户端取走时推帧——两件事分开，
+     * 才不会出现"上屏了但没声音"时无从判断是谁的问题。
      *
-     * @return 本次入队的台词条数
+     * @return 本次**立即**入队的台词条数（延时/等哨兵的不计入）
      */
     public CompletableFuture<Integer> onFact(String fact) {
-        return onLoop(() -> {
+        return onLoop(() -> onFactInLoop(fact));
+    }
+
+    /**
+     * 一个 fact 的**会话线程内**处理。给已经站在 loop 上的调用方直接用
+     * （帧观察里注入的手势 fact 就走这里——再从 loop 里调 {@link #onFact} 会自己等自己，死锁）。
+     */
+    private int onFactInLoop(String fact) {
+        return FatalGuard.call("onFact（剧情钩子）", () -> {
             lifecycle.observeFact(fact);
+            // ① 开机 = 新的一局：先重开台词闸门，再判命中。
+            //   顺序很重要 —— 先重置，同一次 boot.completed 才能把冷开场的 s1_desktop 放出来。
+            //    否则第二局起她会一声不吭（那个 beat 上一局已经"说过"了）。
+            //    记忆仍只写第一次（resetStory 保留 memoryWritten），所以不会每局多一张卡。
+            if (runResetOnBoot && BOOT_FACT.equals(fact)) {
+                long nowMs = System.currentTimeMillis();
+                if (nowMs - lastBootResetAt < runResetCooldownMs) {
+                    // 页面重连会连发几条：冷却窗口内不重开，否则冷开场会被连说两三遍
+                    log.info("script: 开机事实在冷却窗口内（距上次 {}ms < {}ms），本轮不重开台词闸门",
+                            nowMs - lastBootResetAt, runResetCooldownMs);
+                } else {
+                    lastBootResetAt = nowMs;
+                    script.resetStory();
+                    log.info("script: 开机（{}）⇒ 视作新一局，台词可重说（记忆不重写）", fact);
+                }
+            }
+            // ② 放走"在等这枚 fact"的 beat（台词表的 after.sentinel，比如 S7 等 arg.cult_truth）
+            releaseSentinels(fact);
+            // ③ 再判这次命中的
             var fires = script.onFact(fact, System.currentTimeMillis());
             int queued = 0;
-            List<ScriptLineWrite> writes = new ArrayList<>();
             for (var fire : fires) {
-                for (int i = 0; i < fire.lines().size(); i++) {
-                    speech.enqueue(new SpeechQueue.Line(
-                            fire.beat().id(), i, fire.lines().size(),
-                            fire.lines().get(i), fire.beat().emotion()));
-                    queued++;
-                }
-                // 首次带 memory（建卡）；repeatable 的后续触发只上屏（transient）
-                if (fire.writeMemory()) {
-                    writes.add(ScriptLineWrite.firstTime(fire.beat().id(), fire.beat().emotion(),
-                            fire.lines(), fire.memory(), fire.memoryImportance()));
-                } else if (fire.beat().repeatable() && !fire.lines().isEmpty()) {
-                    writes.add(ScriptLineWrite.repeatOnly(fire.beat().id(), fire.beat().emotion(),
-                            fire.lines()));
+                if (fire.sentinel() != null || fire.delayMs() > 0) {
+                    hold(fire, System.currentTimeMillis());
+                } else {
+                    queued += deliver(fire);
                 }
             }
             if (queued > 0) {
-                log.debug("script: fact={} 命中 {} 条 beat，入队 {} 句", fact, fires.size(), queued);
+                log.debug("script: fact={} 命中 {} 条 beat，立即入队 {} 句", fact, fires.size(), queued);
+            } else if (!fires.isEmpty()) {
+                log.info("script: fact={} 命中 {} 条 beat，等延时/哨兵后再上屏", fact, fires.size());
             }
             if (!fires.isEmpty() && scriptStore != null) {
                 // 只把快照交给 store：真正的磁盘 IO 在 store 的写线程里，会话线程不等
                 scriptStore.save(script.snapshot());
             }
-            return new FactResult(queued, List.copyOf(writes));
-        }).thenApply(result -> {
-            // 记忆写入是旁路：失败只记日志，绝不影响已经入队的台词
-            if (persona != null) {
-                for (ScriptLineWrite write : result.writes()) {
-                    persona.writeScriptLine(write)
-                            .onErrorResume(e -> {
-                                log.warn("script: 记忆写入失败 beat={}（旁路）: {}", write.beat(), e.toString());
-                                return Mono.empty();
-                            })
-                            .subscribe();
-                }
+            return queued;
+        }, 0);
+    }
+
+    /**
+     * 真正把一条 beat 变成"切幕 + 台词入队 + 记忆写入"。
+     *
+     * @return 入队的句数
+     */
+    private int deliver(ScriptEngine.Fire fire) {
+        ensureAct(fire.beat().act());
+        int queued = 0;
+        for (int i = 0; i < fire.lines().size(); i++) {
+            enqueueLine(new SpeechQueue.Line(
+                    fire.beat().id(), i, fire.lines().size(),
+                    fire.lines().get(i), fire.beat().emotion()));
+            queued++;
+        }
+        if (persona == null) {
+            return queued;
+        }
+        // 首次带 memory（建卡）；repeatable 的后续触发只上屏（transient）
+        if (fire.writeMemory()) {
+            writeMemorySafe(ScriptLineWrite.firstTime(fire.beat().id(), fire.beat().emotion(),
+                    fire.lines(), fire.memory(), fire.memoryImportance()));
+        } else if (fire.beat().repeatable() && !fire.lines().isEmpty()) {
+            writeMemorySafe(ScriptLineWrite.repeatOnly(fire.beat().id(), fire.beat().emotion(),
+                    fire.lines()));
+        }
+        return queued;
+    }
+
+    /** 记忆写入是**旁路**：失败只记日志，绝不影响已经入队的台词。 */
+    private void writeMemorySafe(ScriptLineWrite write) {
+        persona.writeScriptLine(write)
+                .onErrorResume(e -> {
+                    log.warn("script: 记忆写入失败 beat={}（旁路）: {}", write.beat(), e.toString());
+                    return Mono.empty();
+                })
+                .subscribe();
+    }
+
+    /**
+     * 切幕：{@code beat.act > 0} 时才切，且同一幕只切一次。
+     *
+     * <p>JS 侧的顺序是"① 切 act → ② 注入记忆 → ③ 上屏"，反了会让人设/记忆错位。
+     * 这里同样先发 {@code /act}、再发 {@code /nori-scriptline}，两者进同一个 WebClient 管道，
+     * 到达顺序与发出顺序一致；台词上屏不依赖它们任何一方，所以不用等。
+     */
+    private void ensureAct(int act) {
+        if (act <= 0 || act == storyAct || persona == null) {
+            return;
+        }
+        int previous = storyAct;
+        storyAct = act;   // 先记账（本字段只在 loop 线程读写，不会和别人抢）
+        log.info("script: 切幕 {} → {}（她之后按这一幕的标准记忆说话）", previous, act);
+        persona.switchAct(act)
+                .onErrorResume(e -> {
+                    log.warn("script: 切幕 {} 失败（旁路，台词照说）: {}", act, e.toString());
+                    return Mono.empty();
+                })
+                .subscribe();
+    }
+
+    /** 把这条 beat 挂起来，等延时到 / 等哨兵 fact。 */
+    private void hold(ScriptEngine.Fire fire, long nowMs) {
+        long dueAt = fire.sentinel() == null ? nowMs + Math.max(0, fire.delayMs()) : 0;
+        pendingBeats.add(new PendingBeat(fire, dueAt, fire.sentinel()));
+        log.debug("script: beat={} 挂起（delay={}ms sentinel={}）",
+                fire.beat().id(), fire.delayMs(), fire.sentinel());
+        ensureBeatTicker();
+    }
+
+    /**
+     * 某枚 fact 出现 ⇒ 放走正在等它的 beat。
+     *
+     * <p>这是台词表 {@code after.sentinel} 的语义（"等某件事发生才继续"）：
+     * S7 的「全海之下解锁后」就是在等 {@code arg.cult_truth}——不等的话，
+     * 她会在还没读到真相时先说"好多深奥的语言和知识"，前后矛盾。
+     *
+     * <p>「邮件等待」也走这条路：邮件解锁本身是一枚 fact，等它到了才说下一句。
+     */
+    private void releaseSentinels(String fact) {
+        if (pendingBeats.isEmpty() || fact == null) {
+            return;
+        }
+        List<PendingBeat> ready = new ArrayList<>();
+        for (PendingBeat p : pendingBeats) {
+            if (fact.equals(p.sentinel())) {
+                ready.add(p);
             }
-            return result.queued();
-        });
+        }
+        for (PendingBeat p : ready) {
+            pendingBeats.remove(p);
+            log.info("script: 哨兵 {} 到达 → 放行 beat={}", fact, p.fire().beat().id());
+            deliver(p.fire());
+        }
+    }
+
+    /** 到点检查：把延时到期的 beat 放走。 */
+    private void tickBeats() {
+        if (pendingBeats.isEmpty()) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        List<PendingBeat> due = new ArrayList<>();
+        for (PendingBeat p : pendingBeats) {
+            if (p.sentinel() == null && now >= p.dueAt()) {
+                due.add(p);
+            }
+        }
+        for (PendingBeat p : due) {
+            pendingBeats.remove(p);
+            log.debug("script: 延时到 → 放行 beat={}", p.fire().beat().id());
+            deliver(p.fire());
+        }
+    }
+
+    /**
+     * 确保"到点检查"在跑。
+     *
+     * <p>**只在有挂起项时才排下一拍**，挂起清空了就自然停——不是常驻轮询。
+     * 用 {@code Mono.delay} 而不是 sleep：这里在会话线程上，睡一下就冻住整条会话。
+     */
+    private void ensureBeatTicker() {
+        if (beatTickerRunning || pendingBeats.isEmpty()) {
+            return;
+        }
+        beatTickerRunning = true;
+        reactor.core.publisher.Mono.delay(java.time.Duration.ofMillis(BEAT_TICK_MS))
+                .subscribe(t -> loop.submit(() -> {
+                    beatTickerRunning = false;
+                    tickBeats();
+                    ensureBeatTicker();
+                    return null;
+                }));
     }
 
     /** 新一局：清台词闸门（台词重说），保留记忆标记。 */
     public CompletableFuture<Void> resetStory() {
         return onLoop(() -> {
             script.resetStory();
+            // 挂起中的 beat 属于上一局，跟着一起清（否则新局会突然补说旧局的话）
+            if (!pendingBeats.isEmpty()) {
+                log.info("script: 换局，丢弃 {} 条挂起的 beat", pendingBeats.size());
+                pendingBeats.clear();
+            }
             // 换局也要落盘：否则重启后会把已经清掉的闸门又"恢复"回来
             if (scriptStore != null) {
                 scriptStore.save(script.snapshot());
@@ -293,6 +613,7 @@ public final class SessionRuntime implements AutoCloseable {
             // 换局：软清空（保留正在播的那句）
             String cart = lifecycle.snapshot().cartridge();
             int dropped = speech.softReset();
+            ttsPrefetch.clear();   // 丢掉的句子不会再被取走，预取音频一并清掉
             if (dropped > 0 && persona != null) {
                 persona.gameNote(cart, dropped)
                         .onErrorResume(e -> {
@@ -326,9 +647,12 @@ public final class SessionRuntime implements AutoCloseable {
         // 上行命令里有两类我们需要旁路记下：
         //   · submitStrokeBatch —— 你画我猜的笔画（服务端不回传"这张画长什么样"）
         //   · submitClue        —— 森林寻宝的提示词（gameState 里**没有**，history 开局又为空）
+        //   · client.emitFact   —— **剧情钩子的主入口**：客户端自己上报的事实
+        //                          （boot.completed / system.repaired / virus.cleared / touch.* …）
         boolean isStroke = rawText.contains("submitStrokeBatch");
         boolean isClue = rawText.contains("submitClue");
-        if (!isStroke && !isClue) {
+        boolean isFact = rawText.contains("client.emitFact");
+        if (!isStroke && !isClue && !isFact) {
             return;
         }
         onLoop(() -> FatalGuard.call("observeUpstreamFrame（上行帧处理）", () -> {
@@ -339,6 +663,19 @@ public final class SessionRuntime implements AutoCloseable {
                 log.warn("pic: 上行帧不是合法 JSON，丢弃: {}", rawText.length() > 120
                         ? rawText.substring(0, 120) + "…" : rawText);
                 return null;
+            }
+            if (isFact) {
+                // 形状（对齐 nori_proxy.js）：{type:"dispatch", cmd:{type:"client.emitFact", factId:"…"}}
+                JsonNode cmd = msg.get("cmd");
+                String fact = (cmd != null && cmd.isObject())
+                        ? net.siniplise.noriosbackend.game.GameEvents.text(cmd, "factId") : null;
+                if (fact == null && cmd != null && cmd.isObject()) {
+                    fact = net.siniplise.noriosbackend.game.GameEvents.text(cmd, "fact");
+                }
+                if (fact != null && !fact.isBlank()) {
+                    log.debug("script: 客户端上报 fact={}", fact);
+                    onFactInLoop(fact);
+                }
             }
             if (isStroke) {
                 JsonNode batch = strokeBatchOf(msg);
@@ -462,8 +799,12 @@ public final class SessionRuntime implements AutoCloseable {
                 }
                 GestureRuntime.Outcome out = gesture.onTransition(worldId, cart, tr);
                 for (GestureRuntime.Fired f : out.fired()) {
-                    // 台词驱动的接入点：将来在这里调 script.onFact(f.fact())
                     log.info("game: 手势命中 {} — {}", f.fact(), f.why());
+                    // ★ 剧情钩子的入口之一：手势 fact 进了引擎，她才会为"她的车吃掉了你的后"
+                    //   说那三句（台词表 gesture_chess）。原先这里只有一句注释、没有调用，
+                    //   所以四枚手势注入了 fact、台词表里也写着词，却**从来没有出过声**。
+                    //   这里已经在 loop 上，直接调同步版本（再套一层 onFact 会自己等自己）。
+                    onFactInLoop(f.fact());
                 }
                 if (out.started() || out.over()) {
                     log.debug("game: cart={} started={} over={} 手势 {}", cart, out.started(), out.over(),
@@ -583,10 +924,10 @@ public final class SessionRuntime implements AutoCloseable {
         return onLoop(speech::drainForClient);
     }
 
-    /** 入队一句台词。 */
+    /** 入队一句台词（对外：会一并触发语音预取）。 */
     public CompletableFuture<Void> enqueue(SpeechQueue.Line line) {
         return onLoop(() -> {
-            speech.enqueue(line);
+            enqueueLine(line);
             return null;
         });
     }
@@ -596,9 +937,12 @@ public final class SessionRuntime implements AutoCloseable {
         return onLoop(speech::startNext);
     }
 
-    /** 播放回报。 */
+    /** 播放回报。顺带把该句的语音预取缓存删掉（回报到了就再没人会取它）。 */
     public CompletableFuture<SpeechQueue.AckOutcome> ackSpoken(String qid, int qpart) {
-        return onLoop(() -> speech.ack(qid, qpart));
+        return onLoop(() -> {
+            ttsPrefetch.remove(ttsKey(qid, qpart));
+            return speech.ack(qid, qpart);
+        });
     }
 
     /** 兜底检查（由定时器或轮询驱动）。 */
@@ -608,7 +952,11 @@ public final class SessionRuntime implements AutoCloseable {
 
     /** 换局软清空，返回丢弃句数。 */
     public CompletableFuture<Integer> softResetSpeech() {
-        return onLoop(speech::softReset);
+        return onLoop(() -> {
+            // 被丢掉的句子永远不会再被取走 ⇒ 预取的语音也要一起丢，否则缓存只增不减
+            ttsPrefetch.clear();
+            return speech.softReset();
+        });
     }
 
     /** 摸头闸门：null 表示放行。 */

@@ -10,6 +10,9 @@
     "tts": "http://127.0.0.1:8880",
     "persona": "http://127.0.0.1:25503"
   },
+  "paths": {
+    "personaDir": ""
+  },
   "secrets": {
     "deepseekKeyEnv": "DEEPSEEK_API_KEY",
     "inworldKeyEnv": "INWORLD_API_KEY"
@@ -29,7 +32,8 @@
   "script": {
     "linesFile": "nori_script_lines.json",
     "stateFile": "nori_script_state.json",
-    "resetOnNewRun": true
+    "resetOnNewRun": true,
+    "runResetCooldownMs": 300000
   },
   "speech": {
     "fallbackMs": 9000,

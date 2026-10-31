@@ -39,6 +39,11 @@ class CartridgeSwitchTest {
         }
 
         @Override
+        public Mono<Void> switchAct(int act) {
+            return Mono.empty();
+        }
+
+        @Override
         public Mono<Void> gameNote(String game, int dropped) {
             notes.add(game + "/" + dropped);
             return Mono.empty();

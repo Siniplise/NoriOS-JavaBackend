@@ -60,6 +60,7 @@ public final class ConfigLoader {
             new Binding("NORI_PORT", "ports.game"),
             new Binding("NORI_ADMIN_PORT", "ports.admin"),
             new Binding("NORI_LLM_UPSTREAM", "upstreams.persona"),
+            new Binding("NORI_PERSONA_DIR", "paths.personaDir"),
             new Binding("NORI_LLM_BASE_URL", "llm.baseUrl"),
             new Binding("NORI_LLM_MODEL", "llm.model"),
             new Binding("NORI_LLM_ROUTE", "llm.routeEnabled"),
@@ -71,6 +72,7 @@ public final class ConfigLoader {
             new Binding("NORI_PET_GATE", "touch.gateEnabled"),
             new Binding("NORI_PET_SURFACE_GATE", "touch.requirePatSurface"),
             new Binding("NORI_RUN_RESET", "script.resetOnNewRun"),
+            new Binding("NORI_RUN_RESET_CD_MS", "script.runResetCooldownMs"),
             new Binding("NORI_MEMORY_STORE", "memory.store"));
 
     /**
@@ -96,7 +98,7 @@ public final class ConfigLoader {
             var u = config.upstreams();
             var next = new NoriConfig(config.ports(),
                     new NoriConfig.Upstreams(u.gameExe(), u.legacyProxy(), u.tts(), personaUrl),
-                    config.secrets(), config.llm(), config.tts(), config.script(),
+                    config.paths(), config.secrets(), config.llm(), config.tts(), config.script(),
                     config.speech(), config.touch(), config.memory(), config.save(), config.obs());
             return new Loaded(next, effectiveJson, effectiveTree, unknownKeys, source);
         }
@@ -104,9 +106,10 @@ public final class ConfigLoader {
         /** 换台词表路径（不动配置文件）。测试用，也方便现场临时指一份别的表。 */
         public Loaded withScriptLinesFile(String linesFile) {
             var sc = config.script();
-            var next = new NoriConfig(config.ports(), config.upstreams(), config.secrets(),
+            var next = new NoriConfig(config.ports(), config.upstreams(), config.paths(), config.secrets(),
                     config.llm(), config.tts(),
-                    new NoriConfig.Script(linesFile, sc.stateFile(), sc.resetOnNewRun()),
+                    new NoriConfig.Script(linesFile, sc.stateFile(), sc.resetOnNewRun(),
+                            sc.runResetCooldownMs()),
                     config.speech(), config.touch(), config.memory(), config.save(), config.obs());
             return new Loaded(next, effectiveJson, effectiveTree, unknownKeys, source);
         }
@@ -116,7 +119,7 @@ public final class ConfigLoader {
             var u = config.upstreams();
             var next = new NoriConfig(config.ports(),
                     new NoriConfig.Upstreams(gameExe, u.legacyProxy(), u.tts(), u.persona()),
-                    config.secrets(), config.llm(), config.tts(), config.script(),
+                    config.paths(), config.secrets(), config.llm(), config.tts(), config.script(),
                     config.speech(), config.touch(), config.memory(), config.save(), config.obs());
             return new Loaded(next, effectiveJson, effectiveTree, unknownKeys, source);
         }
@@ -298,6 +301,8 @@ public final class ConfigLoader {
         checkMin(root, "memory.recallTopK", 1);
         checkMin(root, "save.maxSlots", 1);
         checkMin(root, "llm.timeoutMs", 1_000);
+        // 0 = 不设冷却（每次都重开闸门）。负数是明显写错了，直接拦下而不是当 0 用
+        checkMin(root, "script.runResetCooldownMs", 0);
 
         String store = root.at("/memory/store").asString();
         if (!List.of("sqlite", "postgres").contains(store)) {

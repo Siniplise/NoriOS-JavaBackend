@@ -42,6 +42,11 @@ public class NoriLineController {
     @GetMapping(NoriPaths.LINE)
     public Mono<LinesResponse> line(@RequestParam(name = "since", required = false) String since) {
         return Mono.fromFuture(session.drainLines()).map(queue -> {
+            // ★ 音频帧在这里**异步**推出去，不等它完成：
+            //   整段合成 p50 2.3s，而客户端 706ms 就要取下一批。
+            //   若在这里等，台词上屏会被拖慢一个合成周期，观感比"声音晚一点到"差得多。
+            //   （合成早在入队时就开始了，所以这里通常只差"组帧+写出"几十毫秒。）
+            session.speakLines(queue);
             List<LineView> views = new ArrayList<>();
             for (SpeechQueue.Line l : queue) {
                 // id 用 qid#qpart：客户端回报时带的是 (qid,qpart)，id 只用于它的内部去重

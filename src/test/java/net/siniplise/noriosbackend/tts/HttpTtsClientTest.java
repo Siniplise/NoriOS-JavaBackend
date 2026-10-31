@@ -85,7 +85,7 @@ class HttpTtsClientTest {
         var next = new net.siniplise.noriosbackend.config.NoriConfig(cfg.ports(),
                 new net.siniplise.noriosbackend.config.NoriConfig.Upstreams(
                         up.gameExe(), up.legacyProxy(), ttsUrl, up.persona()),
-                cfg.secrets(), cfg.llm(), cfg.tts(), cfg.script(), cfg.speech(),
+                cfg.paths(), cfg.secrets(), cfg.llm(), cfg.tts(), cfg.script(), cfg.speech(),
                 cfg.touch(), cfg.memory(), cfg.save(), cfg.obs());
         return new ConfigLoader.Loaded(next, loaded.effectiveJson(), loaded.effectiveTree(),
                 loaded.unknownKeys(), loaded.source());

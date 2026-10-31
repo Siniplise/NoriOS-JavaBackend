@@ -14,6 +14,14 @@ public interface PersonaClient {
     /** `POST /nori-scriptline`。 */
     Mono<Void> writeScriptLine(ScriptLineWrite write);
 
+    /**
+     * `POST /act`：切换剧情幕（决定她"此刻记得什么"用的是哪份标准记忆）。
+     *
+     * <p><b>必须在注入台词之前调</b>（JS 侧 ①②③ 的第一步）：记忆与台词要落在同一幕上，
+     * 反了会出现"台词说的是第 4 幕的事，记忆按第 2 幕的标准写"。
+     */
+    Mono<Void> switchAct(int act);
+
     /** `POST /game-note`：只记不答（换局截断时通报一句）。 */
     Mono<Void> gameNote(String game, int dropped);
 
