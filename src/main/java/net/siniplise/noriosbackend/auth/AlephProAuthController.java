@@ -56,9 +56,14 @@ public class AlephProAuthController {
     public static final String SESSION_COOKIE = "better-auth.session_token";
 
     private final AccountStore store;
+    private final net.siniplise.noriosbackend.app.SessionRuntime session;
 
-    public AlephProAuthController(AccountStore store) {
+    public AlephProAuthController(AccountStore store,
+                                  org.springframework.beans.factory.ObjectProvider<
+                                          net.siniplise.noriosbackend.app.SessionRuntime> sessionProvider) {
         this.store = store;
+        // 单机单会话：拿不到就算了（纯排障/单测场景不该因为没会话起不来）
+        this.session = sessionProvider.getIfAvailable();
     }
 
     /** 发码请求。{@code type} 官方会带（sign-in / email-verification），这里不看。 */
@@ -107,6 +112,16 @@ public class AlephProAuthController {
         }
         AccountStore.Profile profile = store.ensure(email);
         String token = newToken(profile.slug());
+        // 告诉会话"现在为谁服务" —— 自动存档据此决定写进哪个账号目录。
+        // 没有这一步，存档永远是空的，管理页的「备份/删除」就一直是灰的。
+        if (session != null) {
+            session.setActiveAccount(profile.slug());
+            // 立刻落一份：新账号在"冷开场还没播完"这段时间里也该有档可备份/删除
+            session.autosaveNow("登录").exceptionally(e -> {
+                log.warn("auth: 登录后立即存档失败（不影响登录）: {}", e.toString());
+                return null;
+            });
+        }
         log.info("auth: 接入 {}（token={}…）", email, token.substring(0, Math.min(12, token.length())));
 
         Map<String, Object> out = new LinkedHashMap<>();
@@ -141,18 +156,28 @@ public class AlephProAuthController {
             json = "null";
         } else {
             AccountStore.Profile p = who.get();
-            Map<String, Object> session = new LinkedHashMap<>();
-            session.put("id", "s_" + Integer.toHexString(p.slug().hashCode()));
-            session.put("token", tokenOf(exchange));
-            session.put("userId", "u_" + p.slug());
-            session.put("expiresAt", Instant.now().plusSeconds(86400L * 180).toString());
-            session.put("createdAt", p.createdAt());
-            session.put("updatedAt", p.lastSeenAt());
-            session.put("ipAddress", null);
-            session.put("userAgent", null);
+            // ★ 这是**每次页面加载都会调**的接口 ⇒ 它才是"这个进程现在为谁服务"的可靠来源。
+            //   只在 sign-in 里写 activeAccount 是不够的：重启后端后 cookie 还有效，
+            //   但进程不知道是谁 ⇒ 自动存档永远不触发 ⇒ 管理页一直是"无存档"。
+            if (session != null && !p.slug().equals(session.activeAccount())) {
+                session.setActiveAccount(p.slug());
+                // 老账号（自动存档上线之前建的）也顺手补一份，免得备份/删除永远是灰的
+                if (store.save(p.slug()).isEmpty()) {
+                    session.autosaveNow("识别到已有登录").exceptionally(e -> null);
+                }
+            }
+            Map<String, Object> sessionObj = new LinkedHashMap<>();
+            sessionObj.put("id", "s_" + Integer.toHexString(p.slug().hashCode()));
+            sessionObj.put("token", tokenOf(exchange));
+            sessionObj.put("userId", "u_" + p.slug());
+            sessionObj.put("expiresAt", Instant.now().plusSeconds(86400L * 180).toString());
+            sessionObj.put("createdAt", p.createdAt());
+            sessionObj.put("updatedAt", p.lastSeenAt());
+            sessionObj.put("ipAddress", null);
+            sessionObj.put("userAgent", null);
 
             Map<String, Object> body = new LinkedHashMap<>();
-            body.put("session", session);
+            body.put("session", sessionObj);
             body.put("user", userOf(p));
             json = toJson(body);
         }
@@ -175,6 +200,10 @@ public class AlephProAuthController {
     /** 退出：只清 cookie，不动存档。 */
     @PostMapping("/sign-out")
     public Mono<ResponseEntity<Map<String, Object>>> signOut() {
+        // 登出后不再为任何人自动存档（否则下一个登录的人会拿到上一个人的进度）
+        if (session != null) {
+            session.setActiveAccount(null);
+        }
         return Mono.just(ResponseEntity.ok()
                 .header(HttpHeaders.SET_COOKIE, expiredCookie().toString())
                 .body(Map.of("success", true)));

@@ -267,6 +267,35 @@ public final class SessionRuntime implements AutoCloseable {
     /** 上游注入口：补发服务端事实要用它。 */
     private final UpstreamChannels.InjectorHolder injector;
 
+    // ── 自动存档（一个邮箱一份档）────────────────────────────────────────
+
+    /**
+     * 账号存储。**可以用 {@link #attachAccounts} 后补**：很多单测只关心台词/驱动，
+     * 不该被迫造一个账号目录；没挂上就等于"不自动存档"。
+     */
+    private volatile net.siniplise.noriosbackend.save.AccountStore accounts;
+
+    /**
+     * 当前在玩的是哪个账号（slug）。
+     *
+     * <p>由登录接口写入（{@code AlephProAuthController.signIn}）。单机单用户，
+     * "浏览器里那个登录态"就是"这个进程当前在服务谁"，所以存一个就够了。
+     */
+    private volatile String activeAccount;
+
+    /** 存档写盘专用：**不在会话线程上做文件 IO**。 */
+    private final java.util.concurrent.ExecutorService saveWriter =
+            java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r, "nori-save");
+                t.setDaemon(true);
+                return t;
+            });
+
+    /** 上次自动存档的时间（节流用，避免每帧都写盘）。 */
+    private long lastAutoSaveAt;
+    /** 自动存档最小间隔。 */
+    private static final long AUTO_SAVE_MIN_GAP_MS = 30_000L;
+
     /**
      * 「这是一个新回合」的判据 fact：客户端在**过场播完**那一刻上报它。
      *
@@ -287,6 +316,45 @@ public final class SessionRuntime implements AutoCloseable {
 
     /** 上一次因开机而重开闸门的时刻。只在会话线程访问。 */
     private long lastBootResetAt;
+
+    /**
+     * 挂上账号存储（装配层调用一次）。
+     *
+     * <p>为什么用 setter 而不是构造参数：{@link SessionRuntime} 的构造器已经有 8 个变体，
+     * 全是测试一条条加上来的；再加一个参数会让"该传哪个"更难看清。
+     * 没挂上 = 不自动存档，单测不受影响。
+     */
+    public void attachAccounts(net.siniplise.noriosbackend.save.AccountStore store) {
+        this.accounts = store;
+    }
+
+    /**
+     * 谁在用这个进程（登录成功后写进来）。
+     *
+     * <p>自动存档要靠它决定"存到哪个账号目录"。传 {@code null} 表示登出。
+     */
+    public void setActiveAccount(String slug) {
+        this.activeAccount = (slug == null || slug.isBlank()) ? null : slug;
+        log.info("save: 当前账号 → {}", activeAccount == null ? "（无）" : activeAccount);
+    }
+
+    /** 当前账号（登出后为 null）。 */
+    public String activeAccount() {
+        return activeAccount;
+    }
+
+    /**
+     * 立刻存一份（不等 milestone）。
+     *
+     * <p>登录成功时调一次：否则"新账号 + 冷开场还没走到 boot.completed"这段时间里，
+     * 管理页上他仍然是"无存档"，备份/删除还是灰的——那正是用户报的现象。
+     */
+    public CompletableFuture<Void> autosaveNow(String reason) {
+        return onLoop(() -> {
+            autosave(reason, true);
+            return null;
+        });
+    }
 
     /**
      * 装配层把 {@code script.*} 的两项配置灌进来。
@@ -456,12 +524,70 @@ public final class SessionRuntime implements AutoCloseable {
             if (!inStoryBeats) {
                 runStoryBeats();
             }
+            // ⑤ 顺手更新存档：开新局强制写一份，其余节流（见 autosave）
+            autosave(BOOT_FACT.equals(fact) ? "开新局 " + fact : "fact " + fact,
+                    BOOT_FACT.equals(fact));
             return queued;
         }, 0);
     }
 
-    // ── 派生事实（StoryBeats）────────────────────────────────────────────
+    /**
+     * 自动存档：把当前 world + fact + 台词闸门写进**当前账号**的存档。
+     *
+     * <h2>为什么必须有它</h2>
+     * 之前只有 {@code POST /api/saves} 会写存档，而游戏本身从不调它
+     * ⇒ 每个账号都是"无存档" ⇒ 管理页的「备份 / 删除」永远是灰的（用户 2026-11-01 报的就是这个）。
+     *
+     * <h2>什么时候存</h2>
+     * <ul>
+     *   <li>开新局（{@code boot.completed}）——**强制**，这局从头开始就该有一份；</li>
+     *   <li>离开卡带 —— **强制**，那是最有信息量的时刻（这一局打完了）；</li>
+     *   <li>其它 fact —— 节流到 30 秒一次，跟着剧情推进慢慢更新。</li>
+     * </ul>
+     *
+     * <h2>为什么快照在这里、写盘不在</h2>
+     * 快照必须在会话线程（状态归它所有）；写盘不能，否则一次磁盘抖动就冻住整条会话。
+     * 所以这里只取快照，丢给 {@link #saveWriter}（单线程，天然串行，不会两个存档交叉写）。
+     */
+    private void autosave(String reason, boolean force) {
+        var store = accounts;
+        String slug = activeAccount;
+        if (store == null || slug == null) {
+            return;   // 没挂账号存储 / 没人登录 —— 很正常（单测、或还没登录）
+        }
+        long now = System.currentTimeMillis();
+        if (!force && now - lastAutoSaveAt < AUTO_SAVE_MIN_GAP_MS) {
+            return;
+        }
+        lastAutoSaveAt = now;
+        try {
+            var life = lifecycle.snapshot();
+            var scriptSnap = script.snapshot();
+            net.siniplise.noriosbackend.save.SaveGame game =
+                    net.siniplise.noriosbackend.save.SaveGame.of(1, "0.1.0-SNAPSHOT",
+                            "", "unknown", "",
+                            new net.siniplise.noriosbackend.save.SaveGame.Session(
+                                    life.phase(), life.cartridge(), life.ended(), life.seq(),
+                                    List.copyOf(life.facts())),
+                            net.siniplise.noriosbackend.save.SaveGame.Script.from(scriptSnap),
+                            new net.siniplise.noriosbackend.save.SaveGame.Speech(List.of(), 0),
+                            // 记忆不在存档里（用户决定）：只留一句指路
+                            new net.siniplise.noriosbackend.save.SaveGame.PersonaRef(
+                                    "", "", "自动存档（" + reason + "）：只含 world 与 fact"));
+            saveWriter.execute(() -> {
+                try {
+                    store.putSave(slug, game);
+                } catch (RuntimeException e) {
+                    log.error(Critical.CRITICAL, "save: 自动存档失败（账号 " + slug + "）", e);
+                }
+            });
+            log.debug("save: 自动存档入队（{}）→ {}", reason, slug);
+        } catch (RuntimeException e) {
+            log.error(Critical.CRITICAL, "save: 自动存档快照失败（" + reason + "）", e);
+        }
+    }
 
+    // ── 派生事实（StoryBeats）────────────────────────────────────────────
     /**
      * 判一遍"现在该补发哪些服务端事实"，发出去并**喂回本地**。
      *
@@ -743,6 +869,8 @@ public final class SessionRuntime implements AutoCloseable {
             }
             // 换局：画布也要清（否则新一局会带着上一局的画去猜）
             picBoard.reset();
+            // 离开卡带是最有信息量的时刻（这一局打完了）⇒ 强制存一份再把它清掉
+            autosave("离开卡带", true);
             // 换局：软清空（保留正在播的那句）
             String cart = lifecycle.snapshot().cartridge();
             int dropped = speech.softReset();
@@ -1129,5 +1257,8 @@ public final class SessionRuntime implements AutoCloseable {
             scriptStore.flush();
         }
         loop.close();
+        // 关掉存档写线程：已入队的写盘会继续做完（shutdown 不中断正在跑的），
+        // 之后再来的会抛 RejectedExecution —— 那时已经没人该写了
+        saveWriter.shutdown();
     }
 }

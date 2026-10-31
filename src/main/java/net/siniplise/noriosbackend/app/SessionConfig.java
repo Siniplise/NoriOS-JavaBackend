@@ -58,11 +58,14 @@ public class SessionConfig {
                                          PersonaClient persona, ScriptStateStore scriptStore,
                                          net.siniplise.noriosbackend.gateway.UpstreamChannels upstream,
                                          net.siniplise.noriosbackend.game.GameBrain gameBrain,
-                                         ConfigLoader.Loaded loaded) {
+                                         ConfigLoader.Loaded loaded,
+                                         net.siniplise.noriosbackend.save.AccountStore accounts) {
         SessionRuntime runtime = new SessionRuntime("main", tts, media, table, persona, scriptStore,
                 upstream, gameBrain);
         var script = loaded.config().script();
         runtime.configureScript(script.resetOnNewRun(), script.runResetCooldownMs());
+        // 自动存档靠它：登录接口写 activeAccount，这里给"往哪写"的能力
+        runtime.attachAccounts(accounts);
         return runtime;
     }
 }

@@ -53,13 +53,36 @@ public final class AccountAuth {
         return raw == null ? "" : raw.strip().toLowerCase(Locale.ROOT);
     }
 
-    /** 当前请求是谁；没登录 / 账号已被归档时返回 empty。 */
+    /**
+     * 当前请求是谁；没登录 / 账号已被归档时返回 empty。
+     *
+     * <p><b>两个 cookie 都要认</b>，顺序是"先认官方那个"：
+     * <ol>
+     *   <li>{@code better-auth.session_token} —— 官方「接入 AlephPro」页登录后种的就是它，
+     *       格式 {@code <slug>.<随机>}；</li>
+     *   <li>{@code nori_account} —— 我们早期自建登录页用的（已下线），留着兼容旧标签页。</li>
+     * </ol>
+     * 只认一个的后果很具体：登录进去了，但 {@code /api/saves} 一直 401
+     * —— 因为那边读的是另一个 cookie。
+     */
     public static Optional<AccountStore.Profile> who(ServerWebExchange exchange, AccountStore store) {
-        var cookie = exchange.getRequest().getCookies().getFirst(COOKIE);
-        if (cookie == null || cookie.getValue() == null || cookie.getValue().isBlank()) {
+        var official = exchange.getRequest().getCookies()
+                .getFirst(AlephProAuthController.SESSION_COOKIE);
+        if (official != null && official.getValue() != null) {
+            String token = official.getValue();
+            int dot = token.indexOf('.');
+            if (dot > 0) {
+                var found = store.profile(token.substring(0, dot));
+                if (found.isPresent()) {
+                    return found;
+                }
+            }
+        }
+        var legacy = exchange.getRequest().getCookies().getFirst(COOKIE);
+        if (legacy == null || legacy.getValue() == null || legacy.getValue().isBlank()) {
             return Optional.empty();
         }
-        return store.profile(cookie.getValue());
+        return store.profile(legacy.getValue());
     }
 
     /** 登录成功后要种下的 cookie。 */
