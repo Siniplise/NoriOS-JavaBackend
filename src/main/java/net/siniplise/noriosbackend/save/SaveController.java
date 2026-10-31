@@ -56,8 +56,11 @@ public class SaveController {
             return Mono.just(Map.of("ok", false, "reason", "empty-or-corrupt"));
         }
         return Mono.fromFuture(session.restoreFrom(game.get()))
-                .map(ignored -> Map.<String, Object>of("ok", true, "slot", slot,
-                        "savedAt", game.get().savedAt()));
+                // ★ thenReturn 而不是 map：restoreFrom 完成值是 null，
+                //   `Mono.fromFuture` 会把 null 变成**空完成** ⇒ 200 + 空 body
+                .thenReturn(game.get())
+                .map(saved -> Map.<String, Object>of("ok", true, "slot", slot,
+                        "savedAt", saved.savedAt()));
     }
 
     /** 写一个槽位：从当前会话 + 台词状态现场组一份。 */
