@@ -74,11 +74,26 @@ public final class GameDriverService {
     /** 你画我猜的画布（笔画只在上行命令里）。 */
     private net.siniplise.noriosbackend.game.pictionary.PictionaryBoard pictureBoard;
 
-    /** 上次问"她画的是什么"的时间，用来去抖（玩家还在画就别猜）。 */
+    /** 上一次真正"看图"的时刻。既是最小间隔闸门，也让日志能算出她多久看一次。 */
     private long lastPicAt;
 
     /** 上一次猜出来的词，用来避免同一张图反复发同一个答案。 */
     private String lastPicGuess;
+
+    /**
+     * 去抖令牌：每次来笔画就 +1。
+     *
+     * <p>延迟任务醒来看一眼令牌还是不是自己那个——不是就说明这期间又来了笔画
+     * （玩家还在画），这次作废。这比"记一个最后时间戳再比大小"更准：
+     * 时间戳方案在两次笔画**恰好同毫秒**到达时会误判。
+     */
+    private long picToken;
+
+    /** 她正在看图（大脑还没回）。同一时间只允许一次，否则会连发两个猜测。 */
+    private boolean picBusy;
+
+    /** 看图期间又来了笔画 ⇒ 回来后再看一次（不然她会一直停在半成品上）。 */
+    private boolean picDirty;
 
     /** 各卡带"轮到她"的时刻，用来算"她还该想多久"（节奏闸门）。 */
     private final Map<String, Long> turnStartedAt = new LinkedHashMap<>();
@@ -250,7 +265,18 @@ public final class GameDriverService {
             if (tr != null && tr.isObject()) {
                 rememberPlayerSide(cart, tr);
                 noteChallenge(cart, tr);
-                JsonNode gs = latestGameState(tr);
+                // ★ 把 patches **应用**到缓存快照上，而不是只认"整块 /gameState"。
+                //   上游有两种推进粒度：象棋是整块替换，其它卡带可能是
+                //   `/gameState/phase` 这类子路径增量。只认整块 ⇒ 一个字段都拿不到 ⇒
+                //   判定放弃 ⇒ 表现为"这条卡带她完全不动"。详见 GameStatePatcher。
+                GameStatePatcher.Result patched = GameStatePatcher.apply(lastStates.get(cart), tr);
+                JsonNode gs = patched.state();
+                if (patched.changed() && isDrivenCart(cart)) {
+                    // 打的不是整段 JSON（会被截断，正好切掉要看的那段），而是"上游推的是什么粒度"：
+                    // 整块 / 子路径 / 落不下去，一眼就能区分。
+                    log.debug("game: {} v={} 局面增量 {} 条 → {}", cart, intOrNull(msg, "version"),
+                            patched.paths().size(), patched.paths());
+                }
                 if (gs != null) {
                     lastStates.put(cart, gs);
                     // ★ 每个卡带**第一次**收到局面时，把结构打出来。
@@ -284,6 +310,13 @@ public final class GameDriverService {
             heads.reset(cart);
             askedAt.remove(cart);
             lastStates.remove(cart);
+            if ("pictionary".equals(cart)) {
+                // 新一局会画新词：不清掉的话，同一张图在新局里给出同样的答案会被当"重复"挡掉
+                lastPicGuess = null;
+                picDirty = false;
+                picToken++;
+                log.debug("pic: 新一局，清掉上一次的猜测与去抖状态");
+            }
             // ★ 挂载消息里带着初始 headVersion（`runtimes[0].headVersion`）。
             //   不读它的话 head 会一直是 null ⇒ 后面所有"发指令"都会因为"不知道 headVersion"而放弃，
             //   而日志只会在最后一刻说一句"不知道 headVersion"，前面的判定看起来全都正常 —— 极难归因。
@@ -325,23 +358,19 @@ public final class GameDriverService {
             noteSkip(cart, version, "上一条指令还在串行发送中，本轮不重复驱动");
             return;
         }
-        // 从 patches 里找出最新的 gameState（上游每次推进都会 replace 它）
-        JsonNode gameState = latestGameState(tr);
-        if (gameState == null) {
-            // 有些 transition 只带 events、不带 /gameState（局面没变）。
-            // 这时用上一次缓存的局面 —— 否则"纯事件帧"会让所有判定直接放弃。
-            // （不会因此重复出手：同一 version 有去重兜底）
-            gameState = lastStates.get(cart);
-        }
+        // ★ 局面只有一个来源：{@code observe()} 已经把 patches **应用**到 lastStates 上了。
+        //   这里不再自己扫一遍 patches——两处各扫一次，迟早会变成"两套语义"
+        //   （而且子路径增量在那边才是对的）。
+        JsonNode gameState = lastStates.get(cart);
         if (gameState == null) {
             if (isDrivenCart(cart)) {
-                // 每个卡带只打一次 transition 的"长什么样"：cakeduel 实测就没有 /gameState，
-                // 必须知道它的局面到底放在哪（patches 的哪个 path / 还是 events 里）。
+                // 这一行是"她为什么不动"的最强线索：它把这一帧**到底带了什么**摊开。
+                // 卡带第一次走到这里打一次就够；之后原因不变的话 noteSkip 会去重。
                 if (transitionShapeLogged.add(cart)) {
-                    log.info("game: {} v={} 没有 /gameState —— transition 键={} patches={} events={}",
+                    log.info("game: {} v={} 还没有任何可用局面 —— transition 键={} patches={} events={}",
                             cart, version, topLevelKeys(tr), patchPaths(tr), eventTypes(tr));
                 }
-                noteSkip(cart, version, "这一帧没有 /gameState，也没有可用的缓存局面");
+                noteSkip(cart, version, "还没收到过 gameState（挂载时是空对象，这一帧也没带）");
             }
             return;
         }
@@ -398,22 +427,37 @@ public final class GameDriverService {
             return;
         }
         if ("codenames".equals(cart)) {
-            // ★ 只认**上行抓到的**提示词。
-            //   不能再用 history 兜底：她猜中后上游会把这一轮写进 history，
-            //   兜底逻辑又会把同一个 clue 找出来 ⇒ 反复驱动同一轮（实测就是这样交叉发指令的）。
-            Optional<CodenamesPosition.Clue> clue = Optional.ofNullable(pendingCodenamesClue);
             var pos = CodenamesPosition.from(gameState);
-            if (clue.isEmpty()) {
-                noteSkip(cart, version, "还没收到玩家给的提示词（gameState 里也没有）");
-                return;
-            }
             if (!pos.hasOpenCells()) {
                 noteSkip(cart, version, "格子都翻完了");
                 return;
             }
+            // ★ ① 轮到她**给**提示词：这一侧原先直接跳过（"需要 key 地图，未实现"），
+            //   于是整局到这一步就停住不动。现在按 key 地图出词。
             if (isAgentSide(text(gameState, "whoseTurnToGive"))) {
-                // whoseTurnToGive 指向她 ⇒ 该她给词，不是猜。给词那条路径未实现（需要 key 地图），先跳过。
-                noteSkip(cart, version, "现在轮到她给词（whoseTurnToGive=agent），给词路径未实现");
+                var spec = net.siniplise.noriosbackend.game.codenames.CodenamesClueSpec
+                        .from(gameState, null);
+                if (spec == null) {
+                    noteSkip(cart, version, "轮到她给词，但 key 里没有要引他去的词"
+                            + "（或 key 形状不认识 —— 看 gameState.key 的真形）");
+                    return;
+                }
+                rememberTurn(cart, version);
+                markAsked(cart, version);
+                GameTurnRequest req = spec.toRequest("");
+                log.info("game: 轮到她给词 cart=codenames side={} 目标 {} 个 → {} | head={}",
+                        spec.side(), spec.targets().size(), spec.targets(), head);
+                brain.turn(req).subscribe(
+                        reply -> onClueReply(cart, spec, reply, head, version),
+                        error -> fail(cart, version, error));
+                return;
+            }
+            // ★ ② 她猜牌：只认**上行抓到的**提示词。
+            //   不能再用 history 兜底：她猜中后上游会把这一轮写进 history，
+            //   兜底逻辑又会把同一个 clue 找出来 ⇒ 反复驱动同一轮（实测就是这样交叉发指令的）。
+            Optional<CodenamesPosition.Clue> clue = Optional.ofNullable(pendingCodenamesClue);
+            if (clue.isEmpty()) {
+                noteSkip(cart, version, "还没收到玩家给的提示词（gameState 里也没有）");
                 return;
             }
             // 这个提示词已经被消费掉：避免同一轮反复猜
@@ -427,6 +471,63 @@ public final class GameDriverService {
                     reply -> onCodenamesReply(cart, pos, reply, head, version),
                     error -> fail(cart, version, error));
         }
+    }
+
+    /**
+     * 她给提示词的回复 → {@code submitClue}。
+     *
+     * <p><b>必须本地先校验再发</b>：引擎会拒「含空格/数字」和「词在棋盘上」的提示词，
+     * 被拒之后这一轮就白给了（不报错、不推进，看起来像"她卡住了"）。
+     * 所以走 {@link net.siniplise.noriosbackend.game.codenames.CodenamesClueSpec#normalize}，
+     * 不合法就换兜底词——发出去的一定是能过的。
+     */
+    private void onClueReply(String cart,
+                             net.siniplise.noriosbackend.game.codenames.CodenamesClueSpec spec,
+                             GameTurnReply reply, Integer head, Integer version) {
+        long elapsed = System.currentTimeMillis() - turnStartedAt.getOrDefault(cart, System.currentTimeMillis());
+        long wait = pacing ? Pacer.waitMs(Pacer.thinkMs(cart), elapsed) : 0;
+        scheduleAfter(wait, () -> loop.run(() -> {
+            try {
+                if (isStale(cart, version)) {
+                    log.info("game: 等待期间局面已推进，丢弃过期的提示词");
+                    return;
+                }
+                if (reply.hasLines()) {
+                    onSpoken.accept(reply);
+                }
+                Optional<JsonNode> clueNode = reply.clueNode();
+                if (clueNode.isEmpty()) {
+                    log.info("game: 她没给出提示词（clue 为空），本轮交给服务端处理");
+                    return;
+                }
+                String rawWord = text(clueNode.get(), "word");
+                Integer rawCount = intOrNull(clueNode.get(), "count");
+                CodenamesPosition.Clue clue = spec.normalize(rawWord, rawCount == null ? 1 : rawCount);
+                if (clue == null) {
+                    log.warn("game: 提示词「{}」不合法且没有可用的兜底词，放弃本轮给词", rawWord);
+                    return;
+                }
+                if (rawWord != null && !clue.word().equals(rawWord.strip())) {
+                    log.warn("game: 提示词「{}」会被引擎拒（{}）→ 换成兜底词「{}」",
+                            rawWord, spec.problem(rawWord), clue.word());
+                }
+                if (head == null) {
+                    log.warn("game: 不知道 codenames 的 headVersion，放弃发提示词");
+                    return;
+                }
+                Map<String, Object> clueObj = new LinkedHashMap<>();
+                clueObj.put("word", clue.word());
+                clueObj.put("count", clue.count());
+                Map<String, Object> cmd = new LinkedHashMap<>();
+                cmd.put("type", "submitClue");
+                cmd.put("clue", clueObj);
+                boolean ok = injector.injectRaw(buildDispatch(cart, cmd, head));
+                log.info("game: {} 发出提示词「{}（{} 个）」(head={})",
+                        ok ? "已" : "未", clue.word(), clue.count(), head);
+            } catch (RuntimeException e) {
+                log.warn("game: 处理给词回复失败: {}", e.toString());
+            }
+        }));
     }
 
     /**
@@ -824,25 +925,52 @@ public final class GameDriverService {
     }
 
     /**
-     * 玩家画布变了（攒到新笔画）⇒ 考虑问她"这是什么"。
+     * 玩家画布变了（攒到新笔画）⇒ **重置停笔去抖**，停笔满 {@value #PIC_DEBOUNCE_MS} 毫秒才看图。
      *
      * <p><b>为什么由笔画触发、而不是等 transition</b>：笔画是玩家的**上行命令**，
      * 上游不一定会为它广播局面变化；等 transition 她就会一直不动。
-     * （JS 侧同样是 `noteStrokes → picKick()` 直接驱动。）
      *
-     * <p>去抖 {@value #PIC_DEBOUNCE_MS} 毫秒：玩家还在画的时候看图，猜出来的必然是半成品。
+     * <p><b>为什么必须是"重置定时器"，而不是"距上次够久就问"</b>（这是之前慢的根因）：
+     * 玩家画一笔会分多批上行，每批间隔常常 &gt; 700ms。旧写法在每批到达时判一次
+     * "距上次问超过 700ms 了吗"，于是<b>画到一半就问一次</b>，拿到的是半成品；
+     * 而玩家真正**停笔**那一刻不会再有笔画帧 ⇒ 再也不触发 ⇒ 观感就是"她猜到一半就没动静了、
+     * 最后半天不说话"。改成每次来笔画都重排一个延迟任务，才是"等停笔"的正确语义
+     * ——这也正是 JS 侧 {@code picKick()} 做的事（可重入定时器）。
+     *
+     * <p>**不睡线程**：延迟走 {@code Mono.delay}，醒来再回会话线程。
      */
     public void pictureChanged() {
         if (!enabled || brain == null || pictureBoard == null) {
             return;
         }
-        long now = System.currentTimeMillis();
-        if (now - lastPicAt < PIC_DEBOUNCE_MS) {
-            return;
-        }
+        long token = ++picToken;
+        picDirty = true;
+        scheduleAfter(PIC_DEBOUNCE_MS, () -> loop.run(() -> {
+            // 期间又来了笔画 ⇒ 这张是旧的，让最后一次的那个任务去问
+            if (token != picToken) {
+                return;
+            }
+            askPicture(token);
+        }));
+    }
+
+    /** 真正"看图"：只在停笔后调用。**不发问的话一定要说明原因**，否则日志一片安静。 */
+    private void askPicture(long token) {
         JsonNode gs = lastStates.get("pictionary");
         if (gs == null) {
             noteSkip("pictionary", null, "还没收到局面（gameState）");
+            return;
+        }
+        if (picBusy) {
+            // 上一眼还在等大脑：不用排队排第二次——她回来时会发现 picDirty 再看一眼最新画面
+            log.debug("pic: 上一眼还没回来，这次并入下一次");
+            return;
+        }
+        // 两眼看太近没有意义：同一张图再看一遍只会得到同一个答案（而且白烧一次大脑）。
+        // 生产路径由上面的定时器保证间隔，这道闸门主要挡"一次性涌入很多批笔画"和单测。
+        long now = System.currentTimeMillis();
+        if (now - lastPicAt < PIC_DEBOUNCE_MS) {
+            log.debug("pic: 距上一次看图仅 {}ms，这次跳过", now - lastPicAt);
             return;
         }
         var pos = net.siniplise.noriosbackend.game.pictionary.PictionaryPosition.from(gs, pictureBoard);
@@ -859,45 +987,58 @@ public final class GameDriverService {
         if (req == null) {
             return;
         }
+        picBusy = true;
+        picDirty = false;
         lastPicAt = now;
         Integer head = heads.head("pictionary");
+        long t0 = System.currentTimeMillis();
+        log.info("pic: 停笔 {}ms，把画（{} 笔）交给她看", PIC_DEBOUNCE_MS, pictureBoard.strokeCount());
         brain.turn(req).subscribe(
-                reply -> onPicReply(pos, reply, head),
-                error -> log.warn("game: 看图失败: {}", error.toString()));
+                reply -> {
+                    log.debug("pic: 大脑用了 {}ms", System.currentTimeMillis() - t0);
+                    onPicReply(pos, reply, head, token);
+                },
+                error -> {
+                    picBusy = false;
+                    log.warn("game: 看图失败: {}", error.toString());
+                });
     }
 
     /** 她猜出来的词 → {@code submitGuess}。 */
     private void onPicReply(net.siniplise.noriosbackend.game.pictionary.PictionaryPosition pos,
-                            GameTurnReply reply, Integer head) {
+                            GameTurnReply reply, Integer head, long token) {
         loop.run(() -> {
             try {
+                picBusy = false;
                 String guess = net.siniplise.noriosbackend.game.pictionary.PictionaryPosition.guessOf(reply);
                 if (reply.hasLines()) {
                     onSpoken.accept(reply);   // 话先播，和象棋保持一致
                 }
                 if (guess == null) {
                     log.info("game: 她没能给出一个词，跳过");
-                    return;
-                }
-                // 同一个词不重复发：她可能连续两拍看到同一张图给出同样的答案
-                if (guess.equals(lastPicGuess)) {
+                } else if (guess.equals(lastPicGuess)) {
+                    // 同一个词不重复发：她可能连续两拍看到同一张图给出同样的答案
                     log.debug("game: 重复猜测「{}」，跳过", guess);
-                    return;
-                }
-                if (head == null) {
+                } else if (head == null) {
                     log.warn("game: 不知道 pictionary 的 headVersion，放弃发猜测");
-                    return;
+                } else {
+                    lastPicGuess = guess;
+                    Map<String, Object> cmd = new LinkedHashMap<>();
+                    cmd.put("type", "submitGuess");
+                    cmd.put("atMs", System.currentTimeMillis());
+                    cmd.put("text", guess.length() > 50 ? guess.substring(0, 50) : guess);
+                    boolean ok = injector.injectRaw(buildDispatch("pictionary", cmd, head));
+                    log.info("game: {} 发出猜测「{}」(head={})", ok ? "已" : "未", guess, head);
                 }
-                lastPicGuess = guess;
-
-                Map<String, Object> cmd = new LinkedHashMap<>();
-                cmd.put("type", "submitGuess");
-                cmd.put("atMs", System.currentTimeMillis());
-                cmd.put("text", guess.length() > 50 ? guess.substring(0, 50) : guess);
-                boolean ok = injector.injectRaw(buildDispatch("pictionary", cmd, head));
-                log.info("game: {} 发出猜测「{}」(head={})", ok ? "已" : "未", guess, head);
             } catch (RuntimeException e) {
                 log.warn("game: 处理猜测失败: {}", e.toString());
+            } finally {
+                // ★ 她看图的这几秒里玩家可能又画了：回来必须再看一眼最终画面。
+                //   不补这一眼的话，她永远停在"她第一眼看到的那张"，越画越对不上。
+                if (picDirty && token == picToken) {
+                    long again = ++picToken;
+                    scheduleAfter(PIC_DEBOUNCE_MS, () -> loop.run(() -> askPicture(again)));
+                }
             }
         });
     }
