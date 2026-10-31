@@ -445,3 +445,51 @@
   还没做过。第一次开的时候重点看两件事：
   1. 日志有没有 `game: 轮到她 cart=chess ... head=N`；
   2. 有没有 `game: 已 发出 chess → {type=move...}`，且页面上盘面真的变了。
+
+---
+
+## Q33 · cakeduel 的局面到底走整块还是子路径 patch —— 已按"两种都吃"实现，**待真机确认**
+
+**症状（2026-11-01）**：象棋/寻宝能跑，蛋糕对决**她完全不动**。日志里只有
+`game: cakeduel v=N 没有 /gameState —— transition 键=… patches=… events=…`。
+
+**根因（代码可证）**：我们只认 `path == "/gameState"` 或 `endsWith("/gameState")`。
+如果上游推的是 `/gameState/phase` 这类**子路径增量**，就一个字段都拿不到 ⇒
+快照永远 null ⇒ 判定放弃。而这个分支的日志只写"没有 /gameState"，
+看起来像上游没给局面 —— 那正是最难查的一类。
+
+**佐证**：`nori_game.js` 对 patch 的匹配是**正则** `/(gameState)|(^|\/)game(\/|$)/`，
+命中后对"值是对象"的情况做 `Object.assign(this.gs, v)` —— 说明它**预期会遇到子路径**。
+（它没解析 pointer，合并位置其实是错的；我们按 JSON Pointer 正规做，见 GAME_DRIVERS §0.6。）
+
+**现在的实现**：`GameStatePatcher` 把 patch 应用到缓存快照（整块/子路径/remove 都支持），
+`drive()` 只读缓存。
+
+**还需要真机确认的**：
+1. 日志里 `game: cakeduel v=N 局面增量 k 条 → [paths]` 打出来的 path 长什么样
+   （是 `/gameState` 还是 `/gameState/xxx`）。这条日志就是为这个问题加的；
+2. 若出现 `(无底座，跳过)`，说明**先到的就是增量**、整块在后面的帧里 —— 那要改成
+   "等下一帧整块"而不是当帧放弃；
+3. `(落不下去)` 说明 pointer 形状超出预期（例如带 `~1` 转义或数组 `-` 追加）。
+
+---
+
+## Q34 · 寻宝「她给提示词」：她到底属于哪一侧（A/B）—— **待真机确认**
+
+`CodenamesClueSpec` 取 `key[她这一侧]` 的 `AGENT` 项当"要引他去找的词"
+（依据：JS 里用户当面定过「她给不给提示由**我的**剩余宝箱决定」）。
+
+**但"她这一侧"是哪个字母，我们没有真实帧证据**。现在的取值顺序：
+
+1. `gameState.agentSide`（若上游给）
+2. `-Dnori.codenames.agentSide=A|B`
+3. 默认 `B`（JS 的默认值）
+
+**判据**：真机轮到她给词时看日志
+`game: 轮到她给词 cart=codenames side=? 目标 N 个 → [...]`。
+如果 `目标` 里列的词和她实际该指的词**对不上**（或直接打
+`key 里没有要引他去的词`），就是 side 取反了 —— 加 `-Dnori.codenames.agentSide=另一个` 即可，
+不用改代码。
+
+⚠ 不要"看哪个 side 有 AGENT 就用哪个"：两测通常都有 AGENT，那样等于抛硬币，
+把怪兽指给他就是整局输。

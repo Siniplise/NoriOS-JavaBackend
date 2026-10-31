@@ -110,6 +110,34 @@ if (mh != null && mh.isArray()) { ... }
 
 ---
 
+## 0.6 ★ 局面增量：`patch` 必须**应用**，不能只认整块 `/gameState`
+
+**这是 cakeduel「她完全不动」的根因（2026-11-01）。**
+
+上游推进局面有两种粒度，而且**不同卡带不一样**：
+
+| 形状 | 例 | 谁这么推 |
+|---|---|---|
+| 整块替换 | `{op:"replace", path:"/gameState", value:{…完整局面…}}` | chess（实测） |
+| 细粒度增量 | `{op:"replace", path:"/gameState/phase", value:"block"}`、`/gameState/players/0/hand` | cakeduel 等 |
+
+旧实现只认 `path == "/gameState"` 或 `endsWith("/gameState")` ⇒ 遇到第二种**一个字段都拿不到**
+⇒ 快照一直是 null ⇒ 所有判定直接放弃。而日志只会说一句"这一帧没有 /gameState"——
+看起来像上游没给局面，其实是**我们没接住**。
+
+**现在**：`GameStatePatcher` 按 JSON Pointer 把 patch **应用到缓存快照**上
+（整块替换 / 子路径 `replace` / `remove` 都支持；数组下标越界**不扩容**，宁可这条落空），
+`drive()` 只读缓存。两种粒度都吃得下，日志也变成 `局面增量 N 条 → [paths]`，
+一眼看出上游推的是什么。
+
+### 为什么不照抄 JS 的 `Object.assign`
+
+JS 对子路径的处理是"值是个对象就浅合并进 `this.gs`"——它**根本没解析 pointer**，
+`/gameState/players/0/hand` 会被合并到错误的位置。那是权宜之计，不是意图。
+而且它不支持 `remove` ⇒ "牌从手牌里消失"永远残留在快照里，手牌越算越多。
+
+---
+
 ## 1 · 国际象棋（`chess`）
 
 **怎么判"轮到她"**：`gameState.fen` 解析出来的 `turn` 与她的颜色一致。
@@ -195,7 +223,32 @@ const g = String(body.game || 'game').slice(0, 24);   // 任意字符串，不�
 
 **易错点**
 - `bystanderMarks` 每格只有两个槽，会互相覆盖 ⇒ 判"连续踩浆果"要**逐次累加事件**，不能只看终态。
-- 「她给提示词」这条路径依赖她能看到的 key 地图（★我的词 / X 怪兽），**字段未校准，暂不驱动**。
+
+### 「她给提示词」（已实现，2026-11-01）
+
+`whoseTurnToGive` 指向她时**不能再跳过**——跳过就意味着这一轮永远不动。
+现在走 `CodenamesClueSpec`：把 `key` 地图摊给她看，让她出 `{word, count}`，
+然后发 `submitClue`。
+
+**★ 取哪一侧的 key：`key[她]` 的 `AGENT` 项 = 他要找的宝箱**
+
+这处语义**和直觉相反**，是 JS 里用户当面定过的（原话：「她给不给提示由**我的**剩余宝箱决定」）。
+直觉会以为那是"她自己的宝箱"——**按直觉改就是错的**。
+推论：这一侧没有 `AGENT` 项 ⇒ 他没得找了 ⇒ **她不必给词**，直接返回 null 让回合过去。
+
+**三条实现要点**
+
+1. **信息不对称必须写清**：observation 里画出整张 5×5 地图（★=要他猜的、X=怪兽、
+   `（已翻开）`），并反复强调"他屏幕上**没有**这些标记"。不说这句，模型会默认"他都看见了"，
+   于是给一个指不到目标的词。
+2. **发出去之前本地先校验**（复刻引擎 `_validate_clue`）：非字符串 / **含空白或数字** /
+   **词在棋盘上**（大小写不敏感）都会被引擎拒，被拒的表现是"这一轮白给"（不报错也不推进）。
+   不合法就换兜底词（`词语/东西/事情/…`，与 JS 的 `CODEX_FALLBACK_CLUES` 同表）。
+   ⚠ 兜底词**不能**用「诺莉」——那是本地假 AI 的占位词，玩家看到会以为假 AI 又活了。
+3. **她没给 `clue` 字段就不发**：这只是一个可选动作，硬编一个词比跳过更糟。
+
+**待真机确认**：她是哪一侧（`A`/`B`）。取值顺序 `gameState.agentSide` → `-Dnori.codenames.agentSide`
+→ 默认 `B`。key 里没有这一侧时会**放弃**（而不是拿另一侧的图去给词——那会把怪兽指给他，直接输）。
 
 ---
 
@@ -223,7 +276,7 @@ const g = String(body.game || 'game').slice(0, 24);   // 任意字符串，不�
 - `block` 相位过牌 → 回 **attack**，不是 `review`。写错会让 actor 算错 ⇒ 我方漏补位 ⇒ 整局卡死。
 - `challenge` → 直接 **bout_end**，不存在"挑战完接着 attack"。
 
-### ⛔ special 卡：按计划**整块剔除**，不要逐条修
+### ⛔ special 卡：**整块剔除**（已实现 2026-11-01）
 
 卡池里有一组特殊能力牌：`priest` / `angel` / `baacrates` / `quartermaster` / `oracle` /
 `summoner` / `agent_u` / `pierrot`。它们不是"攻击 1 点"这种普通效果，而是改规则的
@@ -240,11 +293,15 @@ const g = String(body.game || 'game').slice(0, 24);   // 任意字符串，不�
 | B-007 | `priest` / `angel` 应是 **blocker**、`baacrates` 应 **unclaimable** |
 | B-008 | 漏 `claimBlacklist` 过滤（witch 的 `name_and_blacklist`） |
 
-**后果**：这几张写成 `attack=0`（不是 `null`），而 `claimable()` 判的是 `attack != null`
-⇒ **它们变成"可宣称的 0 伤牌"**。不是标签错，是真能被打出来。
+**为什么当年它们会"真能打出来"**：这几张在表里写成 `attack: 0`（不是 `null`），
+而可宣称判据是 `attack != null` ⇒ 它们变成"可宣称的 0 伤牌"。
+⚠ 注意：**不能**用"JS 里就是这么写的"给它们翻案——那份表本身带 bug（B-006/7/8），
+不构成"意图"。
 
-**正确做法**：不实现它们（`meta()` 对它们返回不可宣称/不可格挡），而不是逐条修 ——
-修了也没有收益（默认不开），而且会留下"修了一半"的状态。
+**现在的处理**：`CakeduelRules` 里这 8 张（连 `robot`）一律 `("special", null, null)`——
+不可宣称、不可格挡。不去逐条修，因为默认不开，修了也没收益，还会留下"修了一半"的状态。
+测试 `specialCardsAreExcluded` / `normalCardsUntouched` 把两侧都钉住，
+防止以后有人"顺手把它们改回 0 伤可宣称"。
 
 ---
 
@@ -253,7 +310,23 @@ const g = String(body.game || 'game').slice(0, 24);   // 任意字符串，不�
 **怎么判"轮到她"**：`roles.guesser == "agent"`。没有 `roles` 字段时**保守判定为不猜**（宁可不动，不抢玩家回合）。
 
 **触发点是上行**：笔画来自玩家的 `submitStrokeBatch` 命令，上游**不会**为它广播局面变化。
-所以要给 `browser.receive()` 加旁路观察，攒进 `PictionaryBoard` 后**直接**触发一次看图，去抖 700ms。
+所以要给 `browser.receive()` 加旁路观察，攒进 `PictionaryBoard`，然后**停笔去抖 700ms** 再看图。
+
+### ★ 去抖必须是"重置定时器"，不是"距上次够久就问"（2026-11-01 修）
+
+玩家画一笔会分**多批**上行，批间隔常常 > 700ms。旧写法在每批到达时判一次
+"距上次问超过 700ms 了吗"：
+
+- 画到一半就问一次 ⇒ 拿到半成品；
+- 玩家**真正停笔**那一刻不会再有笔画帧 ⇒ 再也不触发 ⇒ 观感是"她猜到一半就没动静了"。
+
+现在每次来笔画都**重排**一个延迟任务（令牌自增，醒来发现令牌变了就作废），
+停笔满 700ms 才问一次。另外：
+
+- **看图期间又来笔画** ⇒ 记 `picDirty`，她回来后再看**最终画面**一眼
+  （不补这一眼，她永远停在"第一眼看到的那张"，越画越对不上）；
+- **同一时间只允许一次在飞**（`picBusy`），否则会连发两个猜测；
+- 新一局要清掉 `lastPicGuess` / 去抖状态，否则同一张图在新局里给同样答案会被当"重复"挡掉。
 
 **要点**
 - 渲染 256×256：底色是**纸色 `#EDE3CB`**（不是白色！前端橡皮画的就是纸色），
@@ -294,7 +367,8 @@ const g = String(body.game || 'game').slice(0, 24);   // 任意字符串，不�
 | 项 | 状态 |
 |---|---|
 | `chess` / `cakeduel` / `codenames` 的 `gameState` 字段名 | 从 JS 源码推，**未用真实帧核对** |
-| `pictionary` 的 `roles/guesses/pinyin` | 同上 |
+| `cakeduel` 的局面到底走整块还是子路径 patch | 已改成两种都吃（`GameStatePatcher`），**待真机看 `局面增量` 那行日志确认** |
+| `pictionary` 的 `roles/guesses/pinyin` | 已实测 `roles` 在 `round` 里；其余仍未核对 |
 | `submitStrokeBatch` 的封装（`cmd.batch` vs 顶层 `batch`） | 两种都试了，**未确认** |
-| 整条驱动链路的真机效果 | **未验证**（只有单测） |
-| 寻宝「她给提示词」 | 未实现（需 key 地图） |
+| 整条驱动链路的真机效果 | `chess` / `codenames`(猜牌) ✅ 真机跑通；`cakeduel` / `pictionary` **未验证** |
+| 寻宝「她给提示词」 | ✅ 已实现（`CodenamesClueSpec`），**待真机确认她属于哪一侧（A/B）** |
