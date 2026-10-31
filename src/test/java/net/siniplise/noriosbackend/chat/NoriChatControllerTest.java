@@ -82,7 +82,7 @@ class NoriChatControllerTest {
                 .withPersona(personaBase)
                 .withScriptLinesFile(fixtureTable().toString());
         SpringApplication app = NoriBackendApplication.newApplication(loaded);
-        ConfigurableApplicationContext context = app.run("--server.port=0", "--nori.auth.gate=off");
+        ConfigurableApplicationContext context = app.run("--server.port=0");
         Runtime.getRuntime().addShutdownHook(new Thread(context::close));
         return "http://127.0.0.1:" + context.getEnvironment().getProperty("local.server.port");
     }

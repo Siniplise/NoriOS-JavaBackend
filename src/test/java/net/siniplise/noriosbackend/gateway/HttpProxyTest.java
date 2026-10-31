@@ -75,7 +75,7 @@ class HttpProxyTest {
     private static String startAppAndProxy(String fakeUpstream) {
         ConfigLoader.Loaded loaded = ConfigLoader.load().withGameExe(fakeUpstream);
         SpringApplication app = NoriBackendApplication.newApplication(loaded);
-        ConfigurableApplicationContext context = app.run("--server.port=0", "--nori.auth.gate=off");
+        ConfigurableApplicationContext context = app.run("--server.port=0");
         // 关掉时回收，避免测试之间抢端口（随机端口但仍要释放）
         Runtime.getRuntime().addShutdownHook(new Thread(context::close, "test-close"));
         String port = context.getEnvironment().getProperty("local.server.port");
@@ -180,5 +180,39 @@ class HttpProxyTest {
         assertThat(result).isNotNull();
         assertThat(result[0]).isEqualTo(502);
         assertThat((String) result[1]).contains("upstream unreachable");
+    }
+
+    // ── 入口页注入（「接入 AlephPro」页面补丁）─────────────────────────────
+
+    @Test
+    @DisplayName("注入：脚本插在 </body> 之前，且只插一次（重复调用不叠加）")
+    void injectScriptBeforeBody() {
+        String html = "<html><body><div id=root></div></body></html>";
+        String out = HttpReverseProxy.injectLoginScript(html);
+
+        assertThat(out).contains(HttpReverseProxy.LOGIN_SCRIPT_SRC);
+        assertThat(out.indexOf("<script")).isLessThan(out.indexOf("</body>"));
+        assertThat(HttpReverseProxy.injectLoginScript(out)).as("已插过就不再插").isEqualTo(out);
+    }
+
+    @Test
+    @DisplayName("注入：没有 </body> 就追加到末尾，不至于把页面弄坏")
+    void injectWithoutBodyTag() {
+        String out = HttpReverseProxy.injectLoginScript("<div>片段</div>");
+        assertThat(out).startsWith("<div>片段</div>").contains(HttpReverseProxy.LOGIN_SCRIPT_SRC);
+    }
+
+    @Test
+    @DisplayName("注入：只对入口页 GET 生效（别把脚本撒到每一条 HTML 上）")
+    void injectOnlyOnEntryPage() {
+        assertThat(HttpReverseProxy.needsLoginInjection(org.springframework.http.HttpMethod.GET, "/")).isTrue();
+        assertThat(HttpReverseProxy.needsLoginInjection(
+                org.springframework.http.HttpMethod.GET, "/index.html")).isTrue();
+        assertThat(HttpReverseProxy.needsLoginInjection(
+                org.springframework.http.HttpMethod.GET, "/assets/x.html")).isFalse();
+        assertThat(HttpReverseProxy.needsLoginInjection(
+                org.springframework.http.HttpMethod.GET, "/aleph")).isFalse();
+        assertThat(HttpReverseProxy.needsLoginInjection(
+                org.springframework.http.HttpMethod.POST, "/")).isFalse();
     }
 }

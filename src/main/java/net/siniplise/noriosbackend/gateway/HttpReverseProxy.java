@@ -9,6 +9,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.core.Ordered;
 import org.springframework.core.io.buffer.DataBuffer;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -44,6 +45,9 @@ import reactor.core.publisher.Mono;
 public class HttpReverseProxy implements WebFilter, Ordered {
 
     private static final Logger log = LoggerFactory.getLogger(HttpReverseProxy.class);
+
+    /** 注入到入口页的登录补丁（由我们自己的 static 资源提供）。 */
+    static final String LOGIN_SCRIPT_SRC = "/nori-alephpro-login.js";
 
     private final URI upstream;
     private final WebClient client;
@@ -106,6 +110,9 @@ public class HttpReverseProxy implements WebFilter, Ordered {
                     ServerHttpResponse out = exchange.getResponse();
                     out.setStatusCode(response.statusCode());
                     out.getHeaders().addAll(HopByHopHeaders.forClient(response.headers().asHttpHeaders()));
+                    if (needsLoginInjection(request) && isHtml(response)) {
+                        return writeWithLoginInjection(out, response);
+                    }
                     return out.writeWith(response.bodyToFlux(DataBuffer.class));
                 })
                 .onErrorResume(error -> {
@@ -113,6 +120,88 @@ public class HttpReverseProxy implements WebFilter, Ordered {
                     return fail(exchange, HttpStatus.BAD_GATEWAY,
                             "{\"error\":\"upstream unreachable\",\"upstream\":\"" + upstream + "\"}");
                 });
+    }
+
+    /**
+     * 要不要往这份 HTML 里插登录补丁脚本。
+     *
+     * <p>只对**入口页**生效（`/` 与 `/index.html`）：那个页面里包含 AlephPro 的接入闸门。
+     * 别的 HTML 一律原样透传——在每一份 HTML 里都插一遍会在子页面留下重复脚本。
+     */
+    static boolean needsLoginInjection(ServerHttpRequest request) {
+        return needsLoginInjection(request.getMethod(), request.getURI().getRawPath());
+    }
+
+    /** 同上，但只吃 (方法, 路径)：这样单测不用造 mock 请求（本项目不引 spring-test）。 */
+    static boolean needsLoginInjection(HttpMethod method, String path) {
+        return method == HttpMethod.GET && ("/".equals(path) || "/index.html".equals(path));
+    }
+
+    /**
+     * 上游这份响应是不是 HTML。
+     *
+     * <p>必须判：只在"真的是网页"时才 buffer + 注入。上游返回 JSON / 纯文本时原样流出去，
+     * 否则我们会给任何 `/` 的响应尾巴上挂一个 script 标签（假上游测试就是这么抓出来的）。
+     */
+    private static boolean isHtml(org.springframework.web.reactive.function.client.ClientResponse response) {
+        MediaType type = response.headers().contentType().orElse(null);
+        if (type == null) {
+            return false;
+        }
+        String sub = type.getSubtype();
+        return "html".equalsIgnoreCase(sub) || "xhtml".equalsIgnoreCase(sub);
+    }
+
+    /**
+     * buffer 整页 → 在 </body> 前插一行 script → 写回。
+     *
+     * <p><b>为什么这里破例"重写响应体"</b>：项目铁律是"转发永远是原始字节，不重新序列化"，
+     * 那条铁律防的是**无意的**改写（改出乱码、改丢内容）。这里是**有意的**一处注入，
+     * 且只针对入口页的一份小 HTML（3KB）；任何解析失败都退化成原样输出，不会把页面弄坏。
+     *
+     * <p>为什么不能改前端源码：`NoriOSNew` 是只读工作区，而且那是压缩后的产物。
+     */
+    private Mono<Void> writeWithLoginInjection(ServerHttpResponse out,
+                                               org.springframework.web.reactive.function.client.ClientResponse response) {
+        return org.springframework.core.io.buffer.DataBufferUtils
+                .join(response.bodyToFlux(DataBuffer.class))
+                .map(buffer -> {
+                    byte[] bytes = new byte[buffer.readableByteCount()];
+                    buffer.read(bytes);
+                    org.springframework.core.io.buffer.DataBufferUtils.release(buffer);
+                    return bytes;
+                })
+                .defaultIfEmpty(new byte[0])
+                .flatMap(bytes -> {
+                    String html = new String(bytes, StandardCharsets.UTF_8);
+                    String patched;
+                    try {
+                        patched = injectLoginScript(html);
+                    } catch (RuntimeException e) {
+                        log.warn("gateway: 注入登录脚本失败，原样输出: {}", e.toString());
+                        patched = html;
+                    }
+                    byte[] body = patched.getBytes(StandardCharsets.UTF_8);
+                    // 上游给的 content-length 已经不对了，必须去掉让容器自己算
+                    // 上游给的 content-length 已经不对了，必须去掉让容器自己算；
+                    // 类型直接覆盖成 html（这份响应本来就是入口页）
+                    out.getHeaders().remove(HttpHeaders.CONTENT_LENGTH);
+                    out.getHeaders().setContentType(MediaType.TEXT_HTML);
+                    return out.writeWith(Mono.just(out.bufferFactory().wrap(body)));
+                });
+    }
+
+    /** 在最后一个 {@code </body>} 前插入脚本标签；没有 body 就追加到末尾。 */
+    static String injectLoginScript(String html) {
+        if (html == null || html.isEmpty()) {
+            return html;
+        }
+        if (html.contains(LOGIN_SCRIPT_SRC)) {
+            return html;   // 已经插过（上游被重启后我们自己回放时可能出现）
+        }
+        String tag = "<script src=\"" + LOGIN_SCRIPT_SRC + "\"></script>";
+        int at = html.lastIndexOf("</body>");
+        return at < 0 ? html + tag : html.substring(0, at) + tag + html.substring(at);
     }
 
     /** 直接写一个 JSON 响应（响应头若已提交就只能放弃——此时再写会触发二次响应）。 */
@@ -143,10 +232,9 @@ public class HttpReverseProxy implements WebFilter, Ordered {
         return path.startsWith("/nori-")
                 || path.equals(NoriPaths.V1_CHAT_COMPLETIONS)
                 || path.startsWith("/v1/")
-                // 登录页与账号相关的自有端点（2026-11-01 加）：
-                // 不放行的话 `/login` 会被转给上游 exe ⇒ 502，整个登录流程从第一步就断。
-                || path.equals("/login")
-                || path.equals("/login.html")
+                // 账号相关的自有端点（2026-11-01 加）：
+                // `/api/auth/**` 是 better-auth 形状的登录接口 —— 上游 exe 没有发信服务，
+                // 这几个必须由我们应答，否则「接入 AlephPro」永远卡在"验证码发送失败"。
                 || path.startsWith("/api/auth")
                 || path.startsWith("/api/saves");
     }
