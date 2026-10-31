@@ -55,7 +55,7 @@ class NoriEndpointsTest {
                 .withGameExe("http://127.0.0.1:1")
                 .withScriptLinesFile(fixtureTable().toString());
         SpringApplication app = NoriBackendApplication.newApplication(loaded);
-        ConfigurableApplicationContext context = app.run("--server.port=0");
+        ConfigurableApplicationContext context = app.run("--server.port=0", "--nori.auth.gate=off");
         String port = context.getEnvironment().getProperty("local.server.port");
         return new Env(context, context.getBean(SessionRuntime.class), "http://127.0.0.1:" + port);
     }

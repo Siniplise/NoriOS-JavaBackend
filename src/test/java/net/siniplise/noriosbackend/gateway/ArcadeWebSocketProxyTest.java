@@ -62,7 +62,7 @@ class ArcadeWebSocketProxyTest {
         ConfigLoader.Loaded loaded = ConfigLoader.load()
                 .withGameExe("http://127.0.0.1:" + upstreamPort);
         SpringApplication app = NoriBackendApplication.newApplication(loaded);
-        return app.run("--server.port=0");
+        return app.run("--server.port=0", "--nori.auth.gate=off");
     }
 
     @Test

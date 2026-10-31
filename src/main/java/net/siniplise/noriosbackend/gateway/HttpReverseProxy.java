@@ -142,6 +142,12 @@ public class HttpReverseProxy implements WebFilter, Ordered {
     static boolean isOwnEndpoint(String path) {
         return path.startsWith("/nori-")
                 || path.equals(NoriPaths.V1_CHAT_COMPLETIONS)
-                || path.startsWith("/v1/");
+                || path.startsWith("/v1/")
+                // 登录页与账号相关的自有端点（2026-11-01 加）：
+                // 不放行的话 `/login` 会被转给上游 exe ⇒ 502，整个登录流程从第一步就断。
+                || path.equals("/login")
+                || path.equals("/login.html")
+                || path.startsWith("/api/auth")
+                || path.startsWith("/api/saves");
     }
 }

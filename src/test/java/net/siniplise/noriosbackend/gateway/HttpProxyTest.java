@@ -75,7 +75,7 @@ class HttpProxyTest {
     private static String startAppAndProxy(String fakeUpstream) {
         ConfigLoader.Loaded loaded = ConfigLoader.load().withGameExe(fakeUpstream);
         SpringApplication app = NoriBackendApplication.newApplication(loaded);
-        ConfigurableApplicationContext context = app.run("--server.port=0");
+        ConfigurableApplicationContext context = app.run("--server.port=0", "--nori.auth.gate=off");
         // 关掉时回收，避免测试之间抢端口（随机端口但仍要释放）
         Runtime.getRuntime().addShutdownHook(new Thread(context::close, "test-close"));
         String port = context.getEnvironment().getProperty("local.server.port");
