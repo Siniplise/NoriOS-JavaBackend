@@ -31,6 +31,12 @@ class CakeduelCodenamesDriverTest {
     }
 
     private static Harness harness(String actionId) {
+        return harnessWithReply("{\"ok\":true,\"actions\":[\"" + actionId + "\"],\"lines\":[\"看我的\"],"
+                + "\"emotion\":\"happy\"}");
+    }
+
+    /** 用一整段回复 JSON 装配（给词场景要用 {@code clue} 而不是 {@code actions}）。 */
+    private static Harness harnessWithReply(String replyJson) {
         List<String> sent = new ArrayList<>();
         AtomicInteger asks = new AtomicInteger();
 
@@ -39,9 +45,7 @@ class CakeduelCodenamesDriverTest {
 
         GameBrain brain = req -> {
             asks.incrementAndGet();
-            GameTurnReply reply = GameTurnReply.parse(MAPPER.readTree(
-                    "{\"ok\":true,\"actions\":[\"" + actionId + "\"],\"lines\":[\"看我的\"],"
-                            + "\"emotion\":\"happy\"}"), 50);
+            GameTurnReply reply = GameTurnReply.parse(MAPPER.readTree(replyJson), 50);
             return Mono.just(reply);
         };
 
@@ -164,8 +168,8 @@ class CakeduelCodenamesDriverTest {
     }
 
     @Test
-    @DisplayName("★ 森林寻宝：whoseTurnToGive 指向她 ⇒ 该她给词，跳过猜牌")
-    void codenamesSheGivesClue() {
+    @DisplayName("森林寻宝：轮到她给词但 gameState 里没有 key ⇒ 放弃（不是去猜牌）")
+    void codenamesClueWithoutKeyMap() {
         Harness h = harness("cell:0");
         primeHead(h.driver(), "codenames");
         h.driver().noteClue("水果", 1);
@@ -174,7 +178,61 @@ class CakeduelCodenamesDriverTest {
                  "phase":"NORMAL","whoseTurnToGive":"agent"}
                 """));
 
-        assertThat(h.asks().get()).as("轮到她给词，不是猜").isZero();
+        assertThat(h.asks().get()).as("没有 key 地图就没法给词，也不该退化成猜牌").isZero();
+        assertThat(h.sent()).isEmpty();
+    }
+
+    /** 轮到给词、有完整 key 地图：B 侧是她的 AGENT 词（要引他去找的）。 */
+    private static final String CODEX_CLUE_TURN = """
+            {"board":[{"text":"苹果"},{"text":"月亮"},{"text":"辣椒"},{"text":"螺丝"}],
+             "cells":[{"solvedBy":null},{"solvedBy":null},{"solvedBy":null},{"solvedBy":null}],
+             "history":[],"phase":"NORMAL","whoseTurnToGive":"agent",
+             "key":{"A":["NEUTRAL","AGENT","ASSASSIN","NEUTRAL"],
+                    "B":["AGENT","NEUTRAL","NEUTRAL","AGENT"]}}
+            """;
+
+    @Test
+    @DisplayName("★ 森林寻宝：轮到她给词 + 有 key ⇒ 问一次并发 submitClue（word+count）")
+    void codenamesSheGivesClueWithKey() {
+        Harness h = harnessWithReply(
+                "{\"ok\":true,\"actions\":[\"clue\"],\"clue\":{\"word\":\"水果\",\"count\":2},"
+                        + "\"lines\":[\"提示你们一下\"],\"emotion\":\"happy\"}");
+        primeHead(h.driver(), "codenames");
+        h.driver().observe(transition("codenames", 20, CODEX_CLUE_TURN));
+
+        assertThat(h.asks().get()).as("轮到她给词，要问大脑").isEqualTo(1);
+        assertThat(h.sent()).hasSize(1);
+        String json = h.sent().get(0);
+        assertThat(json).contains("\"type\":\"submitClue\"");
+        assertThat(json).contains("\"word\":\"水果\"").contains("\"count\":2");
+        assertThat(json).contains("\"actor\":\"agent\"");
+        assertThat(json).contains("\"expectedHeadVersion\":20");
+    }
+
+    @Test
+    @DisplayName("★ 给词时提示词撞棋盘词 ⇒ 换兜底词发出去（否则引擎静默拒掉整轮）")
+    void codenamesClueOnBoardFallsBack() {
+        Harness h = harnessWithReply(
+                "{\"ok\":true,\"actions\":[\"clue\"],\"clue\":{\"word\":\"苹果\",\"count\":1},"
+                        + "\"lines\":[\"嗯\"],\"emotion\":\"neutral\"}");
+        primeHead(h.driver(), "codenames");
+        h.driver().observe(transition("codenames", 21, CODEX_CLUE_TURN));
+
+        assertThat(h.sent()).hasSize(1);
+        String json = h.sent().get(0);
+        assertThat(json).as("「苹果」印在棋盘上，必须换掉").doesNotContain("\"word\":\"苹果\"");
+        assertThat(json).contains("\"type\":\"submitClue\"");
+    }
+
+    @Test
+    @DisplayName("给词时她没给 clue 字段 ⇒ 不发（这一轮交给服务端，不硬编一个词）")
+    void codenamesNoClueField() {
+        Harness h = harnessWithReply("{\"ok\":true,\"actions\":[\"clue\"],\"lines\":[\"嗯\"]}");
+        primeHead(h.driver(), "codenames");
+        h.driver().observe(transition("codenames", 22, CODEX_CLUE_TURN));
+
+        assertThat(h.asks().get()).isEqualTo(1);
+        assertThat(h.sent()).isEmpty();
     }
 
     @Test
