@@ -1,193 +1,329 @@
 /*!
  * nori-alephpro-login.js —— 把官方「接入 AlephPro」页改成"输邮箱直接进"
  *
- * 为什么要在运行时改，而不是改前端源码：
- *   · 那个页面是压缩后的产物（assets/LoginPage-*.js），改源码等于把整个前端重打一遍；
- *   · 它背后的接口是 better-auth 的 email-OTP（发验证码 → 输码 → 登录），
- *     本地 exe 没有发信服务，所以永远卡在「验证码发送失败，请稍后再试」。
+ * 为什么在运行时改：那个页面是压缩产物（assets/LoginPage-*.js），改源码要重打整个前端；
+ * 而且它背后是 better-auth 的 email-OTP，本地 exe 没有发信服务 ⇒ 永远"验证码发送失败"。
  *
- * 我们做的三件事（只碰 UI，不碰 React 状态机）：
- *   1) 去掉「使用 Google 账号接入」那一栏和「或」分隔；
- *   2) 把「发送验证码」改成「接入 AlephPro」；
- *   3) 提交时拦下来，直接调 /api/auth/sign-in/email-otp（后端不校验验证码），
- *      成功后 reload —— 前端靠 /api/auth/get-session 判断登录态，所以我们不用碰它。
+ * 做四件事：
+ *   1) 去掉「使用 Google 账号接入」和「或」；
+ *   2) 「发送验证码」→「接入 AlephPro」；
+ *   3) **接管发码请求**：拦下 `/api/auth/email-otp/send-verification-otp`，
+ *      直接替它调 `/api/auth/sign-in/email-otp`（后端不看验证码），成功后 reload。
+ *      —— 这样验证码那一步根本不会出现，用户视角就是"输邮箱 → 进"。
+ *   4) 兜底：capture 阶段拦 form submit（万一 fetch 被别的东西包住）。
  *
- * 错误提示沿用官方的样子：按钮下方一行红字，文案用官方那套（AccountAuth 同源规则）。
+ * 上一版只做了 1/2/4，而且把补丁挂在 `#access-gate.show` 上；实测 Google 还在、
+ * 验证码流程照走 ⇒ 说明那个 class 判据不可靠。现在不判 class、不判可见性，见着就改。
  *
- * 注入方式：反代在 GET / 的 HTML 里插一行 <script src="/nori-alephpro-login.js">。
- * 不改 NoriOSNew 里的任何文件（那是只读工作区）。
+ * 自述：每次打补丁会 POST /api/auth/client-probe，把"看到了什么"报给后端。
+ * 这一层服务端本来完全看不见，上一版就是猜选择器猜错的。
  */
 (function () {
   'use strict';
 
-  var GATE = '#access-gate';
   var PATCHED = 'data-nori-patched';
+  var PROBE_URL = '/api/auth/client-probe';
+  var SIGNIN_URL = '/api/auth/sign-in/email-otp';
+  var SEND_OTP = '/api/auth/email-otp/send-verification-otp';
 
-  // 官网文案（取自 LoginPage chunk 里的 errors 表）
+  // 官方 errors 表里的原文
   var ERR = {
     email_invalid: '请输入有效的邮箱地址',
     network: '网络错误，请重试',
     generic: '接入失败，请稍后重试'
   };
 
-  // 与后端 AccountAuth.validEmail 同一条规则：四段都非空
+  // 与后端 AccountAuth.validEmail 同规则：四段都非空
   var RE = /^[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,}$/;
 
+  var probed = false;
+  var logging = false;
+
   function gate() {
-    return document.querySelector(GATE);
+    return document.getElementById('access-gate') || document.querySelector('[id*="access-gate"]');
   }
 
-  /** 页面上某个按钮（按可见文字找，比按 class 稳：压缩后 class 可能变，文案不会）。 */
-  function buttonByText(root, text) {
-    var list = root.querySelectorAll('button, [role="button"]');
+  function txt(el) {
+    return el ? (el.textContent || '').replace(/\s+/g, '') : '';
+  }
+
+  function buttons(root) {
+    return Array.prototype.slice.call(root.querySelectorAll('button, [role="button"]'));
+  }
+
+  function buttonByText(root, re) {
+    var list = buttons(root);
     for (var i = 0; i < list.length; i++) {
-      var t = (list[i].textContent || '').replace(/\s+/g, '');
-      if (t === text) return list[i];
+      if (re.test(txt(list[i]))) return list[i];
     }
     return null;
   }
 
-  /** 邮箱那一步的提交按钮。官方结构是 `input.field[type=email]` 后面紧跟 `button[type=submit]`。 */
-  function submitButton(root) {
-    return root.querySelector('button[type="submit"]') || buttonByText(root, '发送验证码');
-  }
-
   function emailInput(root) {
     return root.querySelector('input.field[type="email"]')
-      || root.querySelector('input[type="email"]');
+      || root.querySelector('input[type="email"]')
+      || root.querySelector('input[autocomplete="email"]');
   }
 
-  /** 在按钮下方插一行红字（官方的错误就长这样）。重复调用会替换上一条。 */
+  function submitButton(root) {
+    return root.querySelector('button[type="submit"]') || buttonByText(root, /发送验证码|接入/);
+  }
+
+  /**
+   * 待显示的错误文案。
+   *
+   * <p>为什么要记住它：官方这一块是 React 管理的，我们在里面插的节点
+   * 会在下一次 re-render 时被**冲掉**（实测：点了按钮红字闪一下就没了）。
+   * 所以把文案存下来，`patch()` 每轮检查一次，掉了就补回去。
+   */
+  var pendingError = null;
+
+  /** 在按钮下方插一行红字（官方错误就长这样）。 */
   function showError(anchor, text) {
     if (!anchor) return;
-    var prev = anchor.parentNode && anchor.parentNode.querySelector('.nori-aleph-error');
+    pendingError = text;
+    var box = anchor.parentNode;
+    if (!box) return;
+    var prev = box.querySelector('.nori-aleph-error');
     if (prev) prev.remove();
     var el = document.createElement('div');
     el.className = 'nori-aleph-error';
     el.textContent = text;
-    el.style.cssText = [
-      'margin-top:10px', 'text-align:center', 'font-size:12px', 'line-height:1.6',
-      'letter-spacing:.04em', 'color:#e5484d'
-    ].join(';');
+    el.style.cssText = 'margin-top:10px;text-align:center;font-size:12px;line-height:1.6;'
+      + 'letter-spacing:.04em;color:#e5484d';
     anchor.insertAdjacentElement('afterend', el);
   }
 
   function clearError() {
+    pendingError = null;
     var el = document.querySelector('.nori-aleph-error');
     if (el) el.remove();
   }
 
-  /** 去掉 Google 那一栏与「或」。React 重渲染会把它们加回来，所以每次都做一遍（幂等）。 */
-  function hideGoogle(root) {
-    var google = buttonByText(root, '使用Google账号接入') || buttonByText(root, '使用 Google 账号接入');
-    if (google) {
-      // 只藏按钮会在中间留一条空行；连带它外面那层只有它一个孩子的包装一起藏
-      var box = google;
-      var wrap = google.parentElement;
-      while (wrap && wrap !== root && wrap.children.length === 1) {
-        box = wrap;
-        wrap = wrap.parentElement;
-      }
-      box.style.display = 'none';
-    }
-    // 「或」那一条：官方结构是 `<div class="split"><i/><span>或</span><i/></div>`
-    var split = root.querySelector('.split');
-    if (split) split.style.display = 'none';
+  /** 错误被 React 冲掉时补回来。 */
+  function restoreError(root) {
+    if (!pendingError || document.querySelector('.nori-aleph-error')) return;
+    var anchor = submitButton(root);
+    if (anchor) showError(anchor, pendingError);   // showError 会重置 pendingError，值一样
   }
 
-  /** 把「发送验证码」改成「接入 AlephPro」。 */
+  /** 去掉 Google 那一栏与「或」。按文案/正则找，不按 class（class 是压缩过的）。 */
+  function hideGoogle(root) {
+    var google = buttonByText(root, /Google/i);
+    if (!google) {
+      // 有些实现不是 button，而是一整块可点区域
+      var all = root.querySelectorAll('*');
+      for (var i = 0; i < all.length; i++) {
+        if (all[i].children.length === 0 && /Google/i.test(all[i].textContent || '')) {
+          google = all[i];
+          break;
+        }
+      }
+    }
+    if (google) {
+      var box = google;
+      var up = google.parentElement;
+      // 连着只有它一个孩子的外层一起藏，否则中间会留一条空行
+      while (up && up !== root && up.children.length === 1) {
+        box = up;
+        up = up.parentElement;
+      }
+      if (box.style.display !== 'none') box.style.display = 'none';
+    }
+    var split = root.querySelector('.split');
+    if (split && split.style.display !== 'none') split.style.display = 'none';
+    return !!google;
+  }
+
+  /** 「发送验证码」→「接入 AlephPro」。 */
   function relabel(root) {
     var send = submitButton(root);
-    if (send && send.textContent.indexOf('接入') < 0) {
+    if (send && txt(send).indexOf('接入') < 0 && txt(send).indexOf('正在') < 0) {
       send.textContent = '接入 AlephPro';
-      send.setAttribute(PATCHED, '1');
     }
-    var sending = buttonByText(root, '正在发送…');
-    if (sending) sending.textContent = '正在接入…';
+    var busy = buttonByText(root, /正在发送/);
+    if (busy) busy.textContent = '正在接入…';
+    return send ? txt(send) : '';
   }
 
-  /**
-   * 真正登录：不经过"发码"，直接调 sign-in/email-otp。
-   *
-   * 成功后 reload —— 这是最省事也最稳的一步：
-   * 前端启动时用 /api/auth/get-session 决定进不进得去，我们只要让那个接口认得这个 cookie。
-   */
-  function doLogin(email, anchor) {
-    clearError();
-    if (!RE.test(email)) {
-      showError(anchor, ERR.email_invalid);
-      return;
-    }
-    fetch('/api/auth/sign-in/email-otp', {
+  /** 自述一次（每次页面加载只报一次，避免刷日志）。 */
+  function probe(root, stage, note) {
+    if (probed && stage === 'patched') return;
+    if (stage !== 'patched') probed = true;
+    var payload = {
+      stage: stage,
+      gateFound: !!root,
+      gateVisible: !!(root && (root.offsetParent !== null || root.getBoundingClientRect().height > 0)),
+      buttons: root ? buttons(root).map(txt).slice(0, 12) : [],
+      googleHidden: root ? !buttonByText(root, /Google/i) : false,
+      patched: !!(root && root.hasAttribute(PATCHED)),
+      buttonText: root ? txt(submitButton(root)) : '',
+      url: location.href,
+      note: note || ''
+    };
+    try {
+      fetch(PROBE_URL, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify(payload),
+        keepalive: true
+      }).catch(function () {});
+    } catch (e) { /* 自述失败无所谓 */ }
+  }
+
+  /** 真正登录。成功后 reload —— 前端靠 get-session 判断登录态，我们不用碰它。 */
+  function doLogin(email) {
+    return fetch(SIGNIN_URL, {
       method: 'POST',
       credentials: 'same-origin',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ email: email })
     }).then(function (r) {
-      if (r.status === 400) {
-        return r.text().then(function () {
-          showError(anchor, ERR.email_invalid);
-          throw new Error('handled');
-        });
-      }
-      if (!r.ok) {
-        throw new Error('HTTP ' + r.status);
-      }
+      if (r.status === 400) throw new Error('invalid_email');
+      if (!r.ok) throw new Error('http_' + r.status);
       return r.json();
     }).then(function (data) {
-      if (!data || !data.token) {
-        throw new Error('no token');
-      }
-      location.reload();
-    }).catch(function (e) {
-      if (e && e.message === 'handled') return;
-      showError(anchor, e && e.message && e.message.indexOf('HTTP') === 0 ? ERR.network : ERR.generic);
+      if (!data || !data.token) throw new Error('no_token');
+      return true;
     });
   }
 
-  /** 拦住提交（capture 阶段 + stopPropagation，React 的 onSubmit 收不到）。 */
+  /**
+   * 接管"发码"请求 —— 这是"直接登入"的关键一步。
+   *
+   * 页面点「接入 AlephPro」时调的是 `sendEmailOtp(email)`，内部就是
+   * `POST /api/auth/email-otp/send-verification-otp`。我们在这里把它换掉：
+   * 不发码、直接登录、reload。验证码那一步因此不会出现。
+   */
+  function hookFetch() {
+    if (window.__noriAlephFetchHooked) return;
+    window.__noriAlephFetchHooked = true;
+    var orig = window.fetch;
+    window.fetch = function (input, init) {
+      var url = typeof input === 'string' ? input : (input && input.url) || '';
+      if (url.indexOf(SEND_OTP) >= 0) {
+        var body = {};
+        try { body = JSON.parse((init && init.body) || '{}'); } catch (e) { body = {}; }
+        var email = (body.email || '').trim();
+        var root = gate();
+        var anchor = root ? submitButton(root) : null;
+        clearError();
+        if (!RE.test(email)) {
+          showError(anchor, ERR.email_invalid);
+          return Promise.resolve(new Response('{"success":false}', {
+            status: 400, headers: { 'content-type': 'application/json' }
+          }));
+        }
+        return doLogin(email).then(function () {
+          // 先把响应交回去（让调用方的 await 正常结束），再离开页面
+          setTimeout(function () { location.reload(); }, 0);
+          return new Response('{"success":true}', {
+            status: 200, headers: { 'content-type': 'application/json' }
+          });
+        }).catch(function (e) {
+          showError(anchor, e && e.message === 'invalid_email' ? ERR.email_invalid : ERR.generic);
+          return new Response('{"success":false}', {
+            status: 500, headers: { 'content-type': 'application/json' }
+          });
+        });
+      }
+      return orig.apply(this, arguments);
+    };
+  }
+
+  /** 兜底：fetch 被别的东西包住时，仍然从 DOM 层拦一次 submit。 */
   function onSubmitCapture(e) {
     var root = gate();
     if (!root || !e.target || e.target.tagName !== 'FORM') return;
-    // 只拦"邮箱那一步"的表单；验证码那一步（万一出现）放行
     var input = emailInput(root);
-    if (!input) return;
+    if (!input) return;            // 验证码那一步（如果出现）放行
     e.preventDefault();
     e.stopPropagation();
-    doLogin((input.value || '').trim(), submitButton(root));
+    var email = (input.value || '').trim();
+    clearError();
+    if (!RE.test(email)) {
+      showError(submitButton(root), ERR.email_invalid);
+      return;
+    }
+    doLogin(email).then(function () {
+      location.reload();
+    }).catch(function (err) {
+      showError(submitButton(root),
+        err && err.message === 'invalid_email' ? ERR.email_invalid : ERR.generic);
+    });
   }
-
-  var lastState = '';
 
   function patch() {
     var root = gate();
-    if (!root) return;
-    var active = root.className.indexOf('show') >= 0;
-    if (!active) return;
-
-    hideGoogle(root);
-    relabel(root);
-
-    var state = 'active';
-    if (state !== lastState) {
-      lastState = state;
-      // 只挂一次：挂在容器上，容器不会因为 React 重渲染而被换掉
-      if (!root.hasAttribute(PATCHED)) {
-        root.setAttribute(PATCHED, '1');
-        root.addEventListener('submit', onSubmitCapture, true);
-      }
+    if (!root) {
+      probe(null, 'no-gate', '页面上找不到 #access-gate');
+      return;
     }
+    // 不判 class、不判可见性：隐藏状态下改了也无害，可见时立刻就对了
+    var hid = hideGoogle(root);
+    var btn = relabel(root);
+    // ★ 关掉浏览器的原生校验：那个 input 是 `type=email required`，
+    //   邮箱写错时浏览器会**直接拦掉 submit**（弹一个原生气泡），
+    //   结果是"我们的拦截"和"官方的红字"都没机会跑。加 novalidate 后由我们自己判。
+    var emailForm = emailInput(root) ? emailInput(root).form : null;
+    if (emailForm && !emailForm.noValidate) emailForm.noValidate = true;
+    if (!root.hasAttribute(PATCHED)) {
+      root.setAttribute(PATCHED, '1');
+      root.addEventListener('submit', onSubmitCapture, true);
+    }
+    // 第三层兜底：万一发码请求没被拦住、页面已经走到"输验证码"那一步，
+    // 就把验证码自动填好并提交（后端不看验证码），用户仍然只需要输邮箱。
+    autoCode(root);
+    // 红字被 React 冲掉就补回来
+    restoreError(root);
+    if (!probed) probe(root, 'patched', 'googleHidden=' + hid + ' button=' + btn);
+  }
+
+  /**
+   * 走到验证码那一步时自动填码 + 提交。
+   *
+   * <p>官方用的是 `input-otp` 那套（`data-input-otp` 属性 + 受控 value），
+   * 直接改 `.value` 不一定被 React 接受，所以用 `nativeSetter + input 事件` 那套写法；
+   * 改不动也不报错——用户照旧手填，功能不退化。
+   */
+  function autoCode(root) {
+    if (emailInput(root)) return;                 // 还在邮箱那一步，不用管
+    var otp = root.querySelector('input[data-input-otp], input[autocomplete="one-time-code"]');
+    if (!otp || otp.__noriFilled) return;
+
+    var code = '000000';
+    try {
+      var setter = Object.getOwnPropertyDescriptor(
+        window.HTMLInputElement.prototype, 'value').set;
+      setter.call(otp, code);
+      otp.dispatchEvent(new Event('input', { bubbles: true }));
+      otp.dispatchEvent(new Event('change', { bubbles: true }));
+      otp.__noriFilled = true;
+    } catch (e) {
+      return;
+    }
+    // 等 React 把状态吃掉再点提交，否则按钮拿到的是空值
+    setTimeout(function () {
+      var go = buttonByText(root, /验证并接入|接入/);
+      if (go && !go.disabled) go.click();
+    }, 120);
   }
 
   function boot() {
+    if (logging) return;
+    logging = true;
+    hookFetch();
     patch();
-    // 页面是 React 渲染 + 有入场动画，节点会反复重建：用 observer 跟着改
-    var mo = new MutationObserver(function () {
-      patch();
-    });
-    mo.observe(document.body, { childList: true, subtree: true });
-    // 兜底：有些改动不触发 childList（只改 textContent）
-    setInterval(patch, 800);
+    // 入场动画期间节点会反复重建 ⇒ 跟着改
+    try {
+      new MutationObserver(function () { patch(); })
+        .observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+    } catch (e) { /* 老浏览器没有 observer 也能靠下面的定时器 */ }
+    setInterval(patch, 600);
+    // 页面可能很晚才渲染出闸门：再补两次自述，免得"没看见"就永远不知道
+    setTimeout(function () { if (!probed) probe(gate(), 'late', '1.5s 时仍未见闸门'); }, 1500);
+    setTimeout(function () { if (!probed) probe(gate(), 'late', '5s 时仍未见闸门'); }, 5000);
   }
 
   if (document.readyState === 'loading') {

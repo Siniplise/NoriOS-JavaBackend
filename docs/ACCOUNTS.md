@@ -58,16 +58,58 @@ token 形如 `<slug>.<随机>`，校验只看 slug 对应的账号还在不在�
 ### ② 前端：注入脚本改 UI（`static/nori-alephpro-login.js`）
 
 反代在 `GET /`（且上游返回 `text/html`）时，把
-`<script src="/nori-alephpro-login.js">` 插到 `</body>` 前。脚本做三件事：
+`<script src="/nori-alephpro-login.js">` 插到 `</body>` 前。脚本做四件事：
 
 1. 隐藏「使用 Google 账号接入」那一栏和 `.split`（「或」）；
 2. 提交按钮文案 `发送验证码` → `接入 AlephPro`（忙碌态 `正在发送…` → `正在接入…`）；
-3. **在 capture 阶段拦下 submit** 并 `stopPropagation()`（React 的 `onSubmit` 收不到），
-   直接调 `POST /api/auth/sign-in/email-otp` → 成功后 `location.reload()`
-   —— reload 后前端自己调 `get-session`，看到会话就进去了。
+3. **接管发码请求**：拦 `fetch('/api/auth/email-otp/send-verification-otp')`，
+   直接替它调 `sign-in/email-otp` → 成功后 `location.reload()`
+   —— 验证码那一步根本不会出现；
+4. **兜底**：capture 阶段拦 `form submit`（React 的 `onSubmit` 收不到）；
+   万一还是走到了验证码页，自动填 `000000` 并点「验证并接入」。
 
 错误提示沿用官方样式：**按钮下方一行红字**，文案用官方那套
 （`email_invalid` / `network`；其余归到"接入失败，请稍后重试"）。
+
+### ★ 三个必须记住的坑（都是实测踩出来的）
+
+| 坑 | 现象 | 处理 |
+|---|---|---|
+| **不能用 `class="show"` 判"页面出现了"** | 补丁整段不生效：Google 还在、验证码照走 | 见着 `#access-gate` 就改，不判 class/可见性 |
+| **原生校验会吞掉 submit** | 邮箱写错时点按钮**毫无反应**（浏览器弹自己的气泡），我们的红字和官方的都不出现 | `form.noValidate = true`，改由脚本自己判 |
+| **React 会冲掉外面插的节点** | 红字闪一下就没了 | 记住 `pendingError`，`patch()` 每轮发现被冲掉就补回来 |
+
+### 自述通道（`POST /api/auth/client-probe`）
+
+改 DOM 这一层**服务端看不见**：只能 curl 到 HTML/JS 产物，看不到"React 跑完之后页面上有几个按钮"。
+上一版就是在这里翻车的（选择器猜错、还以为改好了）。
+所以脚本会 POST 一次「我看到了什么」（`stage / gateFound / buttons / googleHidden / buttonText`），
+后端写日志并留最近 20 条：`GET /api/auth/client-probe`。
+
+### 怎么自己验证（不用人眼）
+
+这台机器上 Chrome 在 `%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe`：
+
+```bat
+:: 1) 带调试端口开一个独立 profile 的窗口
+chrome.exe --remote-debugging-port=9333 --user-data-dir=%TEMP%\NoriCDP http://127.0.0.1:4183/
+
+:: 2) 读 DOM（tools/cdp_eval.js 复用 golden/ 里已装好的 ws，不额外装依赖）
+node tools\cdp_eval.js 4183 "JSON.stringify({gate:!!document.getElementById('access-gate')})"
+```
+
+⚠ `--headless --dump-dom` 不行：headless 会被前端判成"浏览器不受支持"，
+停在 `仍要进入` 那一屏，看不到真正的界面。
+
+**2026-11-01 实测结果**（真窗口 + CDP）：
+
+```
+Google 按钮      vis:false h:0      ← 已隐藏
+主按钮           接入 AlephPro      ← 已改名
+合法邮箱 → 点击   loggedIn:true email=final.check@example.com gateGone:true
+非法邮箱 → 点击   红字「请输入有效的邮箱地址」visible:true color:rgb(229,72,77)
+```
+
 
 **为什么是注入不是改源码**：`NoriOSNew` 是只读工作区，而且那是压缩产物。
 `iso/public/index.html` 里本来已经有 6 个同类注入脚本（`nori-fresh-start.js` 等），
