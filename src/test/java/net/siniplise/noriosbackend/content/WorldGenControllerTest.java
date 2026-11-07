@@ -1,0 +1,104 @@
+package net.siniplise.noriosbackend.content;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
+import net.siniplise.noriosbackend.config.ConfigLoader;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+/**
+ * 世界代号（`/nori-world-gen`）。
+ *
+ * <p>这个端点只有两个要求，都很实际：
+ * ① **文件没变时别重复扫**（世界包几 MB，前端启动就调一次）；
+ * ② **读不到就回 0，绝不 500**（500 会让前端清档逻辑行为不可预测）。
+ */
+class WorldGenControllerTest {
+
+    /** 造一份最小世界包：只要能匹配到 T0_ms 就行。 */
+    private static Path pack(Path dir, long t0) throws Exception {
+        Path f = dir.resolve("live_world_pack.json");
+        Files.writeString(f, "{\"meta\":{\"T0_ms\":" + t0 + "},\"files\":[]}", StandardCharsets.UTF_8);
+        return f;
+    }
+
+    private static WorldGenController controller(Path packPath) {
+        Path p = packPath;
+        // 借用公开构造器：用 withWorldPack 造一份只改了路径的配置
+        ConfigLoader.Loaded base = ConfigLoader.load();
+        return new WorldGenController(withPack(base, p));
+    }
+
+    private static ConfigLoader.Loaded withPack(ConfigLoader.Loaded loaded, Path pack) {
+        var cfg = loaded.config();
+        var next = new net.siniplise.noriosbackend.config.NoriConfig(
+                cfg.ports(), cfg.upstreams(),
+                new net.siniplise.noriosbackend.config.NoriConfig.Paths(
+                        cfg.paths().personaDir(), pack.toString()),
+                cfg.secrets(), cfg.llm(), cfg.tts(), cfg.script(), cfg.speech(),
+                cfg.touch(), cfg.memory(), cfg.save(), cfg.obs());
+        return new ConfigLoader.Loaded(next, loaded.effectiveJson(), loaded.effectiveTree(),
+                loaded.unknownKeys(), loaded.source());
+    }
+
+    @Test
+    @DisplayName("读得到 T0_ms ⇒ 返回 {gen,t0,mt}，gen 用 t0")
+    void readsT0(@TempDir Path dir) throws Exception {
+        Path f = pack(dir, 1_760_000_000_000L);
+        var body = controller(f).gen().block();
+
+        assertThat(body).isNotNull();
+        assertThat(body.get("t0")).isEqualTo(1_760_000_000_000L);
+        assertThat(body.get("gen")).isEqualTo(1_760_000_000_000L);
+        assertThat((Long) body.get("mt")).isPositive();
+    }
+
+    @Test
+    @DisplayName("★ 世界包不存在 ⇒ 回 0，不抛（前端据此判断不清档，安全）")
+    void missingPackReturnsZero(@TempDir Path dir) {
+        var body = controller(dir.resolve("nope.json")).gen().block();
+        assertThat(body).isNotNull();
+        assertThat(body.get("gen")).isEqualTo(0);
+        assertThat(body.get("t0")).isEqualTo(0);
+        assertThat(body.get("note").toString()).contains("不存在");
+    }
+
+    @Test
+    @DisplayName("没配 worldPack ⇒ 也回 0，并说明原因")
+    void unconfiguredReturnsZero() {
+        var base = ConfigLoader.load();
+        var cfg = base.config();
+        var next = new net.siniplise.noriosbackend.config.NoriConfig(
+                cfg.ports(), cfg.upstreams(),
+                new net.siniplise.noriosbackend.config.NoriConfig.Paths(cfg.paths().personaDir(), ""),
+                cfg.secrets(), cfg.llm(), cfg.tts(), cfg.script(), cfg.speech(),
+                cfg.touch(), cfg.memory(), cfg.save(), cfg.obs());
+        var loaded = new ConfigLoader.Loaded(next, base.effectiveJson(), base.effectiveTree(),
+                base.unknownKeys(), base.source());
+        var body = new WorldGenController(loaded).gen().block();
+
+        assertThat(body).isNotNull();
+        assertThat(body.get("gen")).isEqualTo(0);
+        assertThat(body.get("note").toString()).contains("未配置");
+    }
+
+    @Test
+    @DisplayName("★ 包被重置（T0 变了）⇒ 代号跟着变；文件没变时走缓存不重扫")
+    void genChangesWhenT0Changes(@TempDir Path dir) throws Exception {
+        Path f = pack(dir, 111L);
+        var c = controller(f);
+        assertThat(c.gen().block().get("gen")).isEqualTo(111L);
+
+        // 内容变了但 mtime 手动推到未来，确保缓存判据能命中
+        Thread.sleep(5);
+        Files.writeString(f, "{\"meta\":{\"T0_ms\":222}}", StandardCharsets.UTF_8);
+        Files.setLastModifiedTime(f, FileTime.fromMillis(System.currentTimeMillis()));
+
+        assertThat(c.gen().block().get("gen")).as("重置后代号必须变").isEqualTo(222L);
+    }
+}

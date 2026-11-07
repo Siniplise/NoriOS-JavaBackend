@@ -1,6 +1,7 @@
 package net.siniplise.noriosbackend.chat;
 
 import java.net.URI;
+import java.util.List;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -15,6 +16,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.server.reactive.ServerHttpRequest;
 import org.springframework.http.server.reactive.ServerHttpResponse;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
@@ -48,18 +50,21 @@ public class NoriChatController {
     private final ChatGate gate;
     private final URI persona;
     private final org.springframework.web.reactive.function.client.WebClient client;
+    /** {@code /v1/models} 要报的模型名（取配置，空则 nori）。 */
+    private final String model;
 
     public NoriChatController(ObjectProvider<ConfigLoader.Loaded> configProvider, ChatGate gate) {
         ConfigLoader.Loaded loaded = configProvider.getIfAvailable(ConfigLoader::load);
         this.gate = gate;
         this.persona = URI.create(loaded.config().upstreams().persona());
         this.client = org.springframework.web.reactive.function.client.WebClient.builder().build();
+        String m = loaded.config().llm().model();
+        this.model = (m == null || m.isBlank()) ? "nori" : m;
         log.info("chat: LLM 出口 {}（命中规则走固定台词）", persona);
     }
 
     @PostMapping(path = NoriPaths.V1_CHAT_COMPLETIONS)
-    public Mono<Void> chat(ServerWebExchange exchange, @RequestBody(required = false) byte[] rawBody) {
-        ChatRequestView view = parse(rawBody);
+    public Mono<Void> chat(ServerWebExchange exchange, @RequestBody(required = false) byte[] rawBody) {        ChatRequestView view = parse(rawBody);
         var hit = gate.match(view);
 
         if (hit.isEmpty()) {
@@ -115,6 +120,31 @@ public class NoriChatController {
         response.getHeaders().setContentType(MediaType.APPLICATION_JSON);
         DataBuffer buffer = response.bufferFactory().wrap(json);
         return response.writeWith(Flux.just(buffer));
+    }
+
+    /**
+     * {@code GET /v1/models} —— OpenAI 兼容的最小模型列表。
+     *
+     * <h2>为什么必须自己答</h2>
+     * 反代把 {@code /v1/*} 整体划成"自有端点"（见 {@code HttpReverseProxy.isOwnEndpoint}），
+     * 所以这个路径**不会**转给上游。不实现就是 404；而不少客户端/ SDK 在正式发请求之前
+     * 会先 GET 一次 {@code /v1/models} 自检，404 会被当成"服务不可用"。
+     *
+     * <h2>返回什么</h2>
+     * 模型名直接用配置里的 {@code llm.model}（为空时给 {@code nori}），
+     * 形状按 OpenAI 的 {@code {object:"list", data:[{id, object, owned_by}]}}，
+     * 多余字段一律不加 —— 加字段的客户端很少见，但校验字段的客户端不少。
+     */
+    @GetMapping(path = NoriPaths.V1_MODELS, produces = MediaType.APPLICATION_JSON_VALUE)
+    public Mono<Map<String, Object>> models() {
+        Map<String, Object> one = new java.util.LinkedHashMap<>();
+        one.put("id", model);
+        one.put("object", "model");
+        one.put("owned_by", "nori-backend");
+        Map<String, Object> body = new java.util.LinkedHashMap<>();
+        body.put("object", "list");
+        body.put("data", List.of(one));
+        return Mono.just(body);
     }
 
     /** 原样转发到人格服务（流式透传）。 */

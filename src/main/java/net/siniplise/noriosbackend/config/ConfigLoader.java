@@ -61,6 +61,7 @@ public final class ConfigLoader {
             new Binding("NORI_ADMIN_PORT", "ports.admin"),
             new Binding("NORI_LLM_UPSTREAM", "upstreams.persona"),
             new Binding("NORI_PERSONA_DIR", "paths.personaDir"),
+            new Binding("NORI_WORLD_PACK", "paths.worldPack"),
             new Binding("NORI_LLM_BASE_URL", "llm.baseUrl"),
             new Binding("NORI_LLM_MODEL", "llm.model"),
             new Binding("NORI_LLM_ROUTE", "llm.routeEnabled"),

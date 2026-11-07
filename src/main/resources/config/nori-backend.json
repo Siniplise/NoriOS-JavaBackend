@@ -11,7 +11,8 @@
     "persona": "http://127.0.0.1:25503"
   },
   "paths": {
-    "personaDir": ""
+    "personaDir": "",
+    "worldPack": ""
   },
   "secrets": {
     "deepseekKeyEnv": "DEEPSEEK_API_KEY",

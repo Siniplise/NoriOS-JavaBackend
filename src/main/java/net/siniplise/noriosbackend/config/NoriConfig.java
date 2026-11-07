@@ -44,9 +44,11 @@ public record NoriConfig(
      *                   `prompts/public/standard_memory.md` 都在这里）。
      *                   管理页要显示"她在读哪份人格、被注入了多少字"就必须读它；
      *                   留空 = 只显示线上 `/state`，不碰文件（默认如此：代码里绝不写死某个人的绝对路径）。
+     * @param worldPack  世界包 JSON（`live_world_pack.json`）。`/nori-world-gen` 从它里面读 `T0_ms`
+     *                   当"世界代号"；留空 = 该端点回 `gen:0`（前端会认为"没重置过"，什么都不做）。
      */
     @JsonIgnoreProperties(ignoreUnknown = true)
-    public record Paths(String personaDir) {
+    public record Paths(String personaDir, String worldPack) {
     }
 
     /** 密钥只存环境变量名，永不存值。 */
