@@ -290,6 +290,14 @@ public final class SessionRuntime implements AutoCloseable {
      */
     private volatile net.siniplise.noriosbackend.content.ArtifactHooks content;
 
+    /** 记忆快照仓库（没挂 = 不做记忆快照）。 */
+    private volatile net.siniplise.noriosbackend.save.MemoryStore memories;
+
+    /** 上次存记忆快照的时刻（节流：快照是 300KB 级，不能跟存档一样频繁）。 */
+    private long lastMemorySnapshotAt;
+    /** 记忆快照最小间隔：5 分钟。 */
+    private static final long MEMORY_SNAPSHOT_GAP_MS = 5 * 60_000L;
+
     /** 存档写盘专用：**不在会话线程上做文件 IO**。 */
     private final java.util.concurrent.ExecutorService saveWriter =
             java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
@@ -333,6 +341,11 @@ public final class SessionRuntime implements AutoCloseable {
      */
     public void attachAccounts(net.siniplise.noriosbackend.save.AccountStore store) {
         this.accounts = store;
+    }
+
+    /** 挂上记忆仓库（装配层调用一次）。没挂 = 不做记忆快照。 */
+    public void attachMemories(net.siniplise.noriosbackend.save.MemoryStore store) {
+        this.memories = store;
     }
 
     /** 挂上内容层钩子（装配层调用一次）。 */
@@ -697,6 +710,31 @@ public final class SessionRuntime implements AutoCloseable {
         }
     }
 
+    /**
+     * 存一份记忆快照（在 saveWriter 线程上跑）。
+     *
+     * <h2>为什么只跟"强制存档"走、还额外节流 5 分钟</h2>
+     * 记忆是 300KB 级的整份状态。跟 30 秒一次的自动存档一起写，等于每分钟往磁盘上拍 600KB；
+     * 而记忆的变化比世界状态慢得多（一段对话才动一点）。所以：开新局/离开卡带/登录时各存一份，
+     * 中间至少隔 5 分钟。
+     *
+     * <h2>拉不到就不写</h2>
+     * 人格服务没起时 {@link net.siniplise.noriosbackend.save.MemoryStore#snapshot} 返回 false，
+     * **保留旧快照**——用一份空记忆覆盖掉真记忆是最坏的失败方式。
+     */
+    private void maybeSnapshotMemory(String memoryId, String slug, boolean force) {
+        var store = memories;
+        if (store == null || memoryId == null) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        if (!force && now - lastMemorySnapshotAt < MEMORY_SNAPSHOT_GAP_MS) {
+            return;
+        }
+        lastMemorySnapshotAt = now;
+        store.snapshot(memoryId, slug);
+    }
+
     /** 上次跑归档恢复的时刻（节流）。只在会话线程访问。 */
     private long lastRecoveryAt;
 
@@ -747,12 +785,14 @@ public final class SessionRuntime implements AutoCloseable {
                             new net.siniplise.noriosbackend.save.SaveGame.PersonaRef(
                                     "", "", "自动存档（" + reason + "）：只含 world 与 fact",
                                     memoryIdOf(slug)));
+            String memoryId = memoryIdOf(slug);
             saveWriter.execute(() -> {
                 try {
                     store.putSave(slug, game);
                 } catch (RuntimeException e) {
                     log.error(Critical.CRITICAL, "save: 自动存档失败（账号 " + slug + "）", e);
                 }
+                maybeSnapshotMemory(memoryId, slug, force);
             });
             log.debug("save: 自动存档入队（{}）→ {}", reason, slug);
         } catch (RuntimeException e) {
