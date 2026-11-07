@@ -112,6 +112,12 @@ tasks.withType<JavaCompile>().configureEach {
 tasks.withType<Test>().configureEach {
     useJUnitPlatform()
     systemProperty("file.encoding", "UTF-8")
+    // ★ 数据根挪到 build/ 下：集成测试会真的启动 Spring 上下文，
+    //   不挪的话它们会在仓库的 data/ 里建账号、写存档，甚至触发老布局迁移 ——
+    //   测试不该动用户的数据。删一次保证每次从空开始（否则账号会越跑越多）。
+    val testData = layout.buildDirectory.dir("test-data").get().asFile
+    doFirst { testData.deleteRecursively() }
+    systemProperty("nori.save.dir", testData.resolve("saves").absolutePath)
     testLogging {
         events("failed", "skipped")
         exceptionFormat = TestExceptionFormat.FULL

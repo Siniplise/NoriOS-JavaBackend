@@ -74,7 +74,20 @@ public final class ConfigLoader {
             new Binding("NORI_PET_SURFACE_GATE", "touch.requirePatSurface"),
             new Binding("NORI_RUN_RESET", "script.resetOnNewRun"),
             new Binding("NORI_RUN_RESET_CD_MS", "script.runResetCooldownMs"),
-            new Binding("NORI_MEMORY_STORE", "memory.store"));
+            new Binding("NORI_MEMORY_STORE", "memory.store"),
+            // 数据根（账号 / 存档 / 记忆都从它派生）。★ 集成测试靠它把数据挪到 build/ 下：
+            // 不挪的话，`./gradlew test` 会在**真实 data/** 里建账号、甚至触发老布局迁移
+            // —— 测试不该动用户的数据。
+            new Binding("NORI_SAVE_DIR", "save.dir"));
+
+    /**
+     * JVM 系统属性覆盖（{@code -Dnori.save.dir=...}）。
+     *
+     * <p>为什么要有这条：环境变量在同一个 JVM 里改不了，而集成测试是**在同一个 JVM**
+     * 里起多个 Spring 上下文的 —— 只有系统属性能让每个测试进程指到自己的临时目录。
+     * 与项目里其它 {@code -Dnori.*} 开关（{@code nori.tts.auto}、{@code nori.rewrite.legacyBase}）同一套约定。
+     */
+    private static final String SYS_PROP_SAVE_DIR = "nori.save.dir";
 
     /**
      * 加载结果：类型化视图 + 生效中的 JSON 快照（文本与树两份）+ 拼错的键 + 来源。
@@ -166,6 +179,10 @@ public final class ConfigLoader {
         }
 
         applyEnv(effective, env);
+        String sysDataDir = System.getProperty(SYS_PROP_SAVE_DIR);
+        if (sysDataDir != null && !sysDataDir.isBlank()) {
+            setAtPath(effective, new Binding(SYS_PROP_SAVE_DIR, "save.dir"), sysDataDir.trim());
+        }
         validate(effective);
 
         NoriConfig config;
