@@ -153,6 +153,13 @@ public class NoriChatController {
         String pathAndQuery = request.getURI().getRawPath()
                 + (request.getURI().getRawQuery() == null ? "" : "?" + request.getURI().getRawQuery());
 
+        // 谁在调 /v1？记一行。
+        // 排障价值很高：Chat 卡带跑在游戏进程里，"她走兜底"时最需要判断的
+        // 就是「到底有没有请求打到我们这儿」。没有这行就只能靠猜。
+        log.info("chat: {} {} ← {}（{} 字节）", request.getMethod(), pathAndQuery,
+                exchange.getRequest().getRemoteAddress(),
+                rawBody == null ? 0 : rawBody.length);
+
         return client.post()
                 .uri(URI.create(persona + pathAndQuery))
                 .headers(headers -> {

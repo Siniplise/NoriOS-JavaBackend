@@ -68,6 +68,28 @@
   }
 
   /**
+   * 这一栏到底要"邮箱"还是"任意字符"？
+   *
+   * <h2>为什么必须问这个问题</h2>
+   * 官方原版是邮箱 + 验证码；但发行包自带的 `nori-runtime-shims.js` 把它改成了
+   * `type="text"` + placeholder「输入任意字符即可接入」，语义是**任意非空字符就放行**（访客模式）。
+   *
+   * <p>如果补丁还按邮箱校验，用户输 `hello` 会被我们报"请输入有效的邮箱地址"，
+   * 而页面本身明明接受它 —— 等于**我们把人挡在门外**。反过来，如果一律不校验，
+   * 又失去了"输邮箱换真实账号（带存档）"的能力。
+   *
+   * <p>所以：形态是 email（没被改）⇒ 按邮箱办；被改成 text / 提示"任意字符" ⇒ 只在
+   * 值长得像邮箱时才按邮箱办，否则**放行给页面自己**。
+   */
+  function needsEmail(root) {
+    var input = emailInput(root);
+    if (!input) return true;
+    if (input.type === 'text') return false;
+    if ((input.placeholder || '').indexOf('任意字符') >= 0) return false;
+    return true;
+  }
+
+  /**
    * 找邮箱输入框。
    *
    * <h2>★ 为什么不能只按 type="email" 找</h2>
@@ -348,6 +370,10 @@
         var email = (body.email || '').trim();
         var root = gate();
         var anchor = root ? submitButton(root) : null;
+        // 「任意字符」模式下值不是邮箱 ⇒ 原样交回页面（不冒充失败，也不强加邮箱校验）
+        if (root && !needsEmail(root) && email && !RE.test(email)) {
+          return orig.apply(this, arguments);
+        }
         clearError();
         if (!RE.test(email)) {
           showError(anchor, ERR.email_invalid);
@@ -378,9 +404,15 @@
     if (!root || !e.target || e.target.tagName !== 'FORM') return;
     var input = emailInput(root);
     if (!input) return;            // 验证码那一步（如果出现）放行
+    var email = (input.value || '').trim();
+    if (!email) return;                       // 空值交给页面自己处理
+    if (!needsEmail(root) && !RE.test(email)) {
+      // 「任意字符即可接入」模式且值不是邮箱 ⇒ **不拦**，让发行包自己的 submit 处理
+      // （它会设访客标记并 reload）。我们在这里 preventDefault 会把它彻底堵死。
+      return;
+    }
     e.preventDefault();
     e.stopPropagation();
-    var email = (input.value || '').trim();
     clearError();
     if (!RE.test(email)) {
       showError(submitButton(root), ERR.email_invalid);
