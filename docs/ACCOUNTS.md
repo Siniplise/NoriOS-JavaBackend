@@ -119,21 +119,40 @@ Google 按钮      vis:false h:0      ← 已隐藏
 那条防的是**无意**改写。这里是**有意**的一处注入，且只针对入口页一份 3KB 的 HTML，
 解析失败就退化成原样输出。这是唯一破例的地方，写在这里备案。
 
-## 4 · 账号目录（未变）
+## 4 · 账号目录（2026-11-07 改成 uuid + manifest）
 
 ```
-data/accounts/<slug>/
-  profile.json            {email, slug, createdAt, lastSeenAt}
-  save.json               world + facts + 台词闸门（**不含记忆**）
-  save.bak.json           上次写入前的自动备份
-  backups/save-<ts>.json  手工备份（可多份）
+data/
+  manifest.json                 「邮件 → uuid」索引（只是索引，不是真相）
+  accounts/<uuid32>/
+    profile.json                {email, uuid, slug, createdAt, lastSeenAt, memoryId}
+    save.json                   world + facts + 台词闸门 + 窗口布局
+    save.bak.json               上次写入前的自动备份
+    backups/save-<ts>.json      手工备份（可多份）
+    memory/state.json           她的记忆快照（meta.json 旁边）
 ```
 
-目录名用 slug：邮件里有 `@`/大小写/Windows 非法字符，且文件系统大小写不敏感
-⇒ `A@b.co` 与 `a@b.co` 会撞同一目录。真实邮件只写 `profile.json`，撞车补 6 位哈希。
+**为什么目录名是 uuid 而不是 slug**：slug 会撞（`a.b@c.de` 与 `a+b@c.de` 规整成同一个名），
+还要单独处理 Windows 大小写不敏感；而且换邮箱就等于换了个人。uuid 一次解决这三件事。
+`slug` 仍写在 profile 里，只作**人读别名**（看日志时能认出是谁），不再用于定位。
 
-**记忆不按账号隔离**（用户 2026-11-01 决定）：仍归 25503，所有账号共用。
-要隔离得先给 25503 加导入 state 的入口，见 `OPEN_QUESTIONS.md` Q35。
+**为什么记忆搬进账号目录**：放在外面时"归档一个账号"要搬两个目录，漏一处就是
+"账号在、记忆丢了"，而页面上看不出异常。现在归档只挪一个目录。
+
+**manifest 的定位**：登录是「邮件 → uuid」，热路径要 O(1)，所以有索引；
+但真相永远是 `accounts/<uuid>/profile.json`——索引与目录不一致时**以目录为准**，
+`reindex()` 扫目录重建。索引写失败只 log，不会让登录 500。
+
+**归档后 uuid 必须留着**（`status: archived`）：不留的话下次登录生成新 uuid，
+归档副本永远对不上人，而界面上看起来只是"进度没了"。
+实测：归档 → 再登录 ⇒ 拿回**同一个 uuid** 的空档，`_bak` 副本仍在。
+
+**记忆仍不按账号"生效"**（用户 2026-11-01 决定）：快照按账号存下来了，但登录时
+**不会**把记忆换过去——25503 只有 `GET /state`，没有导入入口，见 `OPEN_QUESTIONS.md` Q35。
+
+老布局（`accounts/<slug>/` + `data/memory/`）由 `save.AccountMigrator` 启动时自动迁移，
+先全量复制到 `data/_bak/pre-uuid-<ts>/`，可重入，`-Dnori.accounts.migrate=off` 可关。
+细节见 `docs/ACCOUNT_LAYOUT.md`。
 
 ### 自动存档（2026-11-01 补）
 
@@ -187,12 +206,12 @@ data/accounts/<slug>/
 | `save.session.facts[]` | 我们的存档 | **世界事实**：`boot.completed` / `virus.cleared`… 决定剧情与卡带 |
 | persona state 里的 `facts`/`links`/`memories` | 25503（实测 349KB / 42 记忆 / 40 事实 / 813 联想） | **她的记忆**：对话沉淀、关系值、卡片 |
 
-### 记忆按 uuid 落盘（已实现存储侧，2026-11-07）
+### 记忆按 uuid 落盘（已实现，2026-11-07）
 
 ```
 data/
-  accounts/<slug>/profile.json     {email, slug, memoryId:"<uuid>", createdAt, lastSeenAt}
-  accounts/<slug>/save.json        schemaVersion 2（persona 段改成引用）
+  accounts/<uuid>/profile.json     {email, uuid, slug, memoryId, createdAt, lastSeenAt}
+  accounts/<uuid>/save.json        schemaVersion 2（persona 段只留 memoryId 引用）
   memory/<uuid>/state.json         25503 的整份 state 快照
   memory/<uuid>/memory.md          可读版（她"记得什么"）
   memory/<uuid>/meta.json          {accountSlug, savedAt, turns, memories, bytes}
@@ -212,7 +231,7 @@ uuid 才是"记忆的身份证"；归档/删除按 uuid 搬目录，不会因为
 
 | 项 | 实现 |
 |---|---|
-| 目录 | `data/memory/<memoryId>/state.json` + `meta.json`（tmp + 原子替换） |
+| 目录 | `data/accounts/<uuid>/memory/state.json` + `meta.json`（tmp + 原子替换） |
 | 写入时机 | 跟"强制存档"走（登录 / 开新局 / 离开卡带），且**额外节流 5 分钟** |
 | 为什么节流 | 记忆是 300KB 级；跟着 30 秒一次的自动存档等于每分钟往磁盘拍 600KB |
 | 拉不到怎么办 | **保留旧快照**，绝不写空的——用空记忆覆盖真记忆是最坏的失败方式 |
