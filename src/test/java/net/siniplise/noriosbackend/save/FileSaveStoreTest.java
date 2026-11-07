@@ -31,7 +31,7 @@ class FileSaveStoreTest {
                         Map.of("s1_desktop", 111L), Map.of("touch_head", 2), Set.of("touch_head"))),
                 new SaveGame.Speech(List.of(
                         new SaveGame.Speech.PendingLine("q1", 0, 2, "第一句", "happy")), 7),
-                new SaveGame.PersonaRef("25503", "sha256:abc", "记忆本体在人格服务里"));
+                new SaveGame.PersonaRef("25503", "sha256:abc", "记忆本体在人格服务里", null));
     }
 
     @Test

@@ -170,6 +170,21 @@ public final class SpeechQueue {
     }
 
     /**
+     * 当前还在排队的句子（**只读快照**，不改变队列）。
+     *
+     * <h2>为什么需要它</h2>
+     * 存档原来写的是 {@code speech.pending = []}（见 {@code SessionRuntime.autosave}），
+     * 等于"存档时队列里还有几句"这件事**从来没记下来过**。
+     * 读档后那些句子就永久丢了——而它们往往是"她刚说完一句、下一句还没播"的关键时刻。
+     *
+     * <p>与 {@link #drainForClient()} 的区别：那个会**取走**（破坏性），这个只复制。
+     */
+    public List<Line> snapshotPending() {
+        guard.ownedByCurrentThread();
+        return List.copyOf(pending);
+    }
+
+    /**
      * 从存档恢复待播队列。
      *
      * <p>只恢复 `pending`，不恢复 `current`：读档时"正在播的那句"已经不存在了

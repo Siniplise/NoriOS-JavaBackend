@@ -75,7 +75,8 @@ public class SaveController {
                                     life.seq(), List.copyOf(life.facts())),
                             SaveGame.Script.from(script),
                             new SaveGame.Speech(List.of(), 0),
-                            new SaveGame.PersonaRef(loaded.config().upstreams().persona(), "", "记忆本体在人格服务里"));
+                            SaveGame.PersonaRef.detached(loaded.config().upstreams().persona(), "",
+                                    "记忆本体在人格服务里"));
                     store.save(game);
                     return Map.<String, Object>of("ok", true, "slot", slot, "savedAt", game.savedAt());
                 }));

@@ -23,7 +23,7 @@ class AccountStoreTest {
                         List.of("session.ready", "boot.completed", "virus.cleared")),
                 new SaveGame.Script(java.util.Map.of("s1_desktop", 1L), java.util.Map.of(), java.util.Set.of()),
                 new SaveGame.Speech(List.of(), 0),
-                new SaveGame.PersonaRef("http://127.0.0.1:25503", "", "记忆归 25503"));
+                new SaveGame.PersonaRef("http://127.0.0.1:25503", "", "记忆归 25503", null));
     }
 
     @Test

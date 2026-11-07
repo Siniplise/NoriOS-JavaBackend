@@ -80,11 +80,25 @@ public class AccountStore {
         log.info("save: 账号目录 {}", root.toAbsolutePath());
     }
 
-    /** 账号档案。{@code email} 是唯一可信的原始邮件（目录名只是 slug）。 */
-    public record Profile(String email, String slug, String createdAt, String lastSeenAt) {
+    /**
+     * 账号档案。{@code email} 是唯一可信的原始邮件（目录名只是 slug）。
+     *
+     * <p>{@code memoryId} 是**记忆的身份证**：记忆快照存在 {@code data/memory/<memoryId>/}。
+     * 为什么不直接拿 slug 当记忆目录名：slug 会变（换邮箱、改名），
+     * 而记忆要能跟着人走；一个账号将来挂多个周目时，也要能有多份记忆。
+     * 老档案没有这个字段（JSON 里缺）⇒ 读到 null 时由 {@link AccountStore#ensure} 补一个。
+     */
+    public record Profile(String email, String slug, String createdAt, String lastSeenAt,
+                          String memoryId) {
 
         Profile touch() {
-            return new Profile(email, slug, createdAt, Instant.now().toString());
+            return new Profile(email, slug, createdAt, Instant.now().toString(), memoryId);
+        }
+
+        /** 缺 memoryId 时补一个新的（幂等：有就原样返回）。 */
+        Profile withMemoryId(String id) {
+            return new Profile(email, slug, createdAt, lastSeenAt,
+                    (memoryId == null || memoryId.isBlank()) ? id : memoryId);
         }
     }
 
@@ -123,12 +137,17 @@ public class AccountStore {
             }
             if (existing.isPresent()) {
                 Profile touched = existing.get().touch();
+                if (touched.memoryId() == null || touched.memoryId().isBlank()) {
+                    // 老档案（自动存档/记忆 uuid 之前建的）在这里补齐，保证每个账号都有记忆目录名
+                    touched = touched.withMemoryId(newMemoryId());
+                    log.info("save: 账号 {} 补建 memoryId={}", touched.email(), touched.memoryId());
+                }
                 writeJson(dir.resolve(PROFILE), touched);
                 return touched;
             }
         }
         Profile created = new Profile(normalized, slug, Instant.now().toString(),
-                Instant.now().toString());
+                Instant.now().toString(), newMemoryId());
         try {
             Files.createDirectories(dir);
         } catch (IOException e) {
@@ -329,6 +348,14 @@ public class AccountStore {
     /** 归档区根：{@code <账号根的兄弟目录>/_bak/accounts}。测试时也跟着 root 走，不会污染仓库。 */
     Path archiveRoot() {
         return root.resolveSibling(ARCHIVE_DIR).resolve("accounts");
+    }
+
+    /**
+     * 记忆目录名。用**去掉横线的 uuid4**（32 位十六进制）：可读性不重要，
+     * 重要的是"不会和别人的撞"以及"换个账号名也不变"。
+     */
+    static String newMemoryId() {
+        return java.util.UUID.randomUUID().toString().replace("-", "");
     }
 
     /** 目录名规整化：小写 + 非字母数字折成 `-`。空串兜底成 {@code anon}。 */

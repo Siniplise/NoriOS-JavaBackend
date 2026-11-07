@@ -76,7 +76,7 @@ public class AccountSaveController {
         return Mono.fromFuture(session.snapshot()).flatMap(life -> Mono
                 .fromFuture(session.scriptSnapshot())
                 .map(script -> {
-                    SaveGame game = build(life, script);
+                    SaveGame game = build(life, script, p.slug());
                     store.putSave(p.slug(), game);
                     log.info("save: 账号 {} 已存档（phase={} facts={}）",
                             p.email(), life.phase(), life.facts().size());
@@ -147,7 +147,8 @@ public class AccountSaveController {
     // ── 小工具 ─────────────────────────────────────────────────────────────
 
     private SaveGame build(net.siniplise.noriosbackend.lifecycle.LifecycleMachine.Snapshot life,
-                           net.siniplise.noriosbackend.store.ScriptStateSnapshot script) {
+                           net.siniplise.noriosbackend.store.ScriptStateSnapshot script,
+                           String slug) {
         return SaveGame.of(1, "0.1.0-SNAPSHOT",
                 loaded.config().upstreams().gameExe(), "unknown", "Nori.Web.noai.exe",
                 new SaveGame.Session(life.phase(), life.cartridge(), life.ended(),
@@ -156,7 +157,8 @@ public class AccountSaveController {
                 new SaveGame.Speech(List.of(), 0),
                 // 记忆不在存档里：只留一句指路（按用户决定，记忆仍归 25503）
                 new SaveGame.PersonaRef(loaded.config().upstreams().persona(), "",
-                        "记忆归人格服务统一持有，本存档只含 world 与 fact"));
+                        "记忆归人格服务统一持有，本存档只含 world 与 fact",
+                        store.profile(slug).map(AccountStore.Profile::memoryId).orElse(null)));
     }
 
     private static Map<String, Object> base(AccountStore.Profile p) {

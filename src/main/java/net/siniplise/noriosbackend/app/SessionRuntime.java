@@ -338,6 +338,16 @@ public final class SessionRuntime implements AutoCloseable {
         log.info("save: 当前账号 → {}", activeAccount == null ? "（无）" : activeAccount);
     }
 
+    /** 账号的记忆目录名（取不到就 null ⇒ 存档里 persona.memoryId 为空，表示"没挂记忆"）。 */
+    private String memoryIdOf(String slug) {
+        var store = accounts;
+        if (store == null || slug == null) {
+            return null;
+        }
+        return store.profile(slug).map(net.siniplise.noriosbackend.save.AccountStore.Profile::memoryId)
+                .orElse(null);
+    }
+
     /** 当前账号（登出后为 null）。 */
     public String activeAccount() {
         return activeAccount;
@@ -570,10 +580,14 @@ public final class SessionRuntime implements AutoCloseable {
                                     life.phase(), life.cartridge(), life.ended(), life.seq(),
                                     List.copyOf(life.facts())),
                             net.siniplise.noriosbackend.save.SaveGame.Script.from(scriptSnap),
-                            new net.siniplise.noriosbackend.save.SaveGame.Speech(List.of(), 0),
+                            // ★ 以前这里写 List.of() —— 存档里"排队中的台词"永远是空的，
+                            //   读档后那几句就永久丢了。现在取真实快照（只读，不取走）。
+                            net.siniplise.noriosbackend.save.SaveGame.Speech.fromLines(
+                                    speech.snapshotPending(), speech.epoch()),
                             // 记忆不在存档里（用户决定）：只留一句指路
                             new net.siniplise.noriosbackend.save.SaveGame.PersonaRef(
-                                    "", "", "自动存档（" + reason + "）：只含 world 与 fact"));
+                                    "", "", "自动存档（" + reason + "）：只含 world 与 fact",
+                                    memoryIdOf(slug)));
             saveWriter.execute(() -> {
                 try {
                     store.putSave(slug, game);
