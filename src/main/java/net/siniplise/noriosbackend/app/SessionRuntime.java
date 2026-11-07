@@ -566,6 +566,68 @@ public final class SessionRuntime implements AutoCloseable {
         }, 0);
     }
 
+    /**
+     * 读信/下载补偿：客户端点了「读邮件 / 下载文件」之后，**补发官方本该发的事实**。
+     *
+     * <h2>为什么非补不可</h2>
+     * 本地 exe 的 `mail.read` / `file.download` 是空操作（实测回 `ok=true`，但世界状态不变）。
+     * 官方服务端会在这些命令后发 `read_fact` / `download_fact`——
+     * 不补的话：邮件永远显示未读、点过的信重开又当新信插一遍、下载目录里看不到文件。
+     *
+     * <h2>只在会话线程调用</h2>
+     * 判定要用当前事实集合（归 loop 所有），补发也要走注入通道。
+     */
+    private void compensateReadCommand(JsonNode msg) {
+        var hooks = content;
+        if (hooks == null) {
+            return;
+        }
+        JsonNode cmd = msg.get("cmd");
+        if (cmd == null || !cmd.isObject()) {
+            // command.request 形态：{type:"event",channel:"manifold.command.request",payload:{command,payload}}
+            JsonNode payload = msg.get("payload");
+            if (payload != null && payload.isObject()) {
+                String command = net.siniplise.noriosbackend.game.GameEvents.text(payload, "command");
+                JsonNode inner = payload.get("payload");
+                if (command != null && inner != null && inner.isObject()) {
+                    cmd = inner.deepCopy();
+                    ((tools.jackson.databind.node.ObjectNode) cmd).put("type", command);
+                }
+            }
+        }
+        if (cmd == null || !cmd.isObject()) {
+            return;
+        }
+        String type = net.siniplise.noriosbackend.game.GameEvents.text(cmd, "type");
+        if (type == null || type.isBlank()) {
+            return;
+        }
+        java.util.Map<String, Object> fields = new java.util.LinkedHashMap<>();
+        for (String k : new String[] {"mailId", "fileId", "threadId", "messageId", "artifactId",
+                "lookup_key", "id"}) {
+            String v = net.siniplise.noriosbackend.game.GameEvents.text(cmd, k);
+            if (v != null && !v.isBlank()) {
+                fields.put(k, v);
+            }
+        }
+        java.util.List<String> facts;
+        try {
+            facts = hooks.compensationFacts(type, fields, factsView()::has);
+        } catch (RuntimeException e) {
+            log.error(Critical.CRITICAL, "content: 读补偿判定失败（这是代码 bug）", e);
+            return;
+        }
+        if (facts.isEmpty()) {
+            log.debug("content: {} {} 无需补偿", type, fields);
+            return;
+        }
+        log.info("content: {} {} → 补发 {}", type, fields, facts);
+        for (String f : facts) {
+            injector.inject(f, "客户端 " + type + "（本地后端是空操作）");
+            onFactInLoop(f);   // 本地记账：下一帧不再重复补，台词引擎也能为它说话
+        }
+    }
+
     // ── 内容层：工件失效通知 + 归档卷恢复 ────────────────────────────────
 
     /**
@@ -1024,7 +1086,12 @@ public final class SessionRuntime implements AutoCloseable {
         boolean isStroke = rawText.contains("submitStrokeBatch");
         boolean isClue = rawText.contains("submitClue");
         boolean isFact = rawText.contains("client.emitFact");
-        if (!isStroke && !isClue && !isFact) {
+        // 读信/下载/开件：本地 exe 对这些命令是**空操作**（回 ok=true 但不改世界状态），
+        // 官方会跟着发 read_fact / download_fact。这里先做一次便宜的字符串预筛，
+        // 命中才排进 loop 解析（上行帧很密，不能每帧都解析）。
+        boolean isReadCmd = rawText.contains(".read\"") || rawText.contains(".download\"")
+                || rawText.contains(".open\"") || rawText.contains(".fetch\"");
+        if (!isStroke && !isClue && !isFact && !isReadCmd) {
             return;
         }
         onLoop(() -> FatalGuard.call("observeUpstreamFrame（上行帧处理）", () -> {
@@ -1035,6 +1102,9 @@ public final class SessionRuntime implements AutoCloseable {
                 log.warn("pic: 上行帧不是合法 JSON，丢弃: {}", rawText.length() > 120
                         ? rawText.substring(0, 120) + "…" : rawText);
                 return null;
+            }
+            if (isReadCmd) {
+                compensateReadCommand(msg);
             }
             if (isFact) {
                 // 形状（对齐 nori_proxy.js）：{type:"dispatch", cmd:{type:"client.emitFact", factId:"…"}}
