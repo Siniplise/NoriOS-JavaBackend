@@ -173,9 +173,11 @@ class WorldPackTest {
         @Test
         @DisplayName("dlTokens：丢掉 < 4 位的词与格式词（pdf/exe/txt…）")
         void tokens() {
+            // qfr(3) 与 exe(格式词) 都被丢，只剩 9000
             assertThat(WorldPack.dlTokens("QFR-9000.exe")).containsExactly("9000");
+            // dive 是 4 位、不在 DL_STOP 里 ⇒ 保留；只有 pdf 被丢
             assertThat(WorldPack.dlTokens("deep-dive-consent-review.pdf"))
-                    .containsExactly("deep", "consent", "review");
+                    .containsExactly("deep", "dive", "consent", "review");
         }
     }
 

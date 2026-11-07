@@ -66,6 +66,14 @@ public class SessionConfig {
         runtime.configureScript(script.resetOnNewRun(), script.runResetCooldownMs());
         // 自动存档靠它：登录接口写 activeAccount，这里给"往哪写"的能力
         runtime.attachAccounts(accounts);
+        // 内容层：工件失效通知 + 归档卷恢复。世界包没配就等于这两件事不做（不报错）
+        String packPath = loaded.config().paths().worldPack();
+        if (packPath != null && !packPath.isBlank()) {
+            var pack = new net.siniplise.noriosbackend.content.WorldPack(java.nio.file.Path.of(packPath));
+            if (pack.loaded()) {
+                runtime.attachContent(new net.siniplise.noriosbackend.content.ArtifactHooks(pack));
+            }
+        }
         return runtime;
     }
 }

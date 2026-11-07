@@ -283,6 +283,13 @@ public final class SessionRuntime implements AutoCloseable {
      */
     private volatile String activeAccount;
 
+    /**
+     * 内容层钩子（工件失效通知 + 归档卷恢复）。没挂上等于不做这两件事。
+     *
+     * <p>为什么也用 setter：单测不该被迫读一个几 MB 的世界包。
+     */
+    private volatile net.siniplise.noriosbackend.content.ArtifactHooks content;
+
     /** 存档写盘专用：**不在会话线程上做文件 IO**。 */
     private final java.util.concurrent.ExecutorService saveWriter =
             java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
@@ -326,6 +333,14 @@ public final class SessionRuntime implements AutoCloseable {
      */
     public void attachAccounts(net.siniplise.noriosbackend.save.AccountStore store) {
         this.accounts = store;
+    }
+
+    /** 挂上内容层钩子（装配层调用一次）。 */
+    public void attachContent(net.siniplise.noriosbackend.content.ArtifactHooks hooks) {
+        this.content = hooks;
+        if (hooks != null) {
+            log.info("content: 工件钩子已挂上");
+        }
     }
 
     /**
@@ -534,12 +549,94 @@ public final class SessionRuntime implements AutoCloseable {
             if (!inStoryBeats) {
                 runStoryBeats();
             }
-            // ⑤ 顺手更新存档：开新局强制写一份，其余节流（见 autosave）
+            // ⑤ 内容层：这枚事实要不要通知客户端重拉工件
+            var hooks = content;
+            if (hooks != null && fact != null) {
+                var types = net.siniplise.noriosbackend.content.ArtifactHooks.artifactTypesFor(fact);
+                if (!types.isEmpty()) {
+                    pushArtifactSignal(types, fact);
+                }
+            }
+            // ⑥ 归档卷：算力到位就逐份恢复
+            runRecoveryIfDue();
+            // ⑦ 顺手更新存档：开新局强制写一份，其余节流（见 autosave）
             autosave(BOOT_FACT.equals(fact) ? "开新局 " + fact : "fact " + fact,
                     BOOT_FACT.equals(fact));
             return queued;
         }, 0);
     }
+
+    // ── 内容层：工件失效通知 + 归档卷恢复 ────────────────────────────────
+
+    /**
+     * 推一发「工件失效」，让客户端重拉邮件/文件列表。
+     *
+     * <h2>为什么必须自己推</h2>
+     * 客户端只在收到 `manifold.artifacts.invalidated` 时才把所有数据源标记失效并重新拉一次
+     * （`onEvent → artifactSignal.all+1`）。官方服务端天然会带这个事件，本地 exe 不一定带；
+     * 不推的话：事实已经变了、列表还是旧的 —— 玩家看到"新邮件不出现"，只能刷新页面。
+     *
+     * <h2>为什么 1.5 秒后再推一次</h2>
+     * 第一发往往和"事实刚落地"同一帧到达，客户端的取数可能还在路上；补一发最省事。
+     * 与 Node 版（`setTimeout(...,1500)`）一致。
+     */
+    private void pushArtifactSignal(java.util.List<String> types, String why) {
+        if (types == null || types.isEmpty()) {
+            return;
+        }
+        sendArtifactInvalidate(types, why);
+        reactor.core.publisher.Mono.delay(java.time.Duration.ofMillis(1500))
+                .subscribe(t -> loop.submit(() -> {
+                    sendArtifactInvalidate(types, why + " +1.5s");
+                    return null;
+                }));
+    }
+
+    /** 真正发那一帧。手拼 JSON：两个变量都受控，与 InjectorHolder.inject 同理由。 */
+    private void sendArtifactInvalidate(java.util.List<String> types, String why) {
+        String reason = (why == null ? "" : why.replace("\"", "'")) + " [" + String.join(",", types) + "]";
+        String json = "{\"type\":\"event\",\"channel\":\"manifold.artifacts.invalidated\","
+                + "\"payload\":{\"reason\":\"" + reason + "\"}}";
+        boolean ok = injector.injectRaw(json);
+        log.debug("content: 工件失效 {} → {}（{}）", types, ok ? "已推" : "无可发连接", why);
+    }
+
+    /**
+     * 归档卷按算力恢复（对应 Node 版 `runRecovery`）。
+     *
+     * <p>官方在 `idle.sync` 时按算力把 sealed 卷逐份「恢复」（发 `recover.*` 事实）。
+     * 本地 exe 没有这个进程 ⇒ 归档区永远出不来、QFR 面板也不亮。
+     *
+     * <p>**必须先装 QFR**：未装时即使算力够也不该补发，否则面板会提前亮起来（Node 版同判据）。
+     * 节流 1.5 秒：这个函数跟着每条事实与定时器走，不节流会连发。
+     */
+    private void runRecoveryIfDue() {
+        var hooks = content;
+        if (hooks == null) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        if (now - lastRecoveryAt < 1500) {
+            return;
+        }
+        lastRecoveryAt = now;
+        java.util.List<String> due;
+        try {
+            due = hooks.recoverable(factsView()::has, maxCompute);
+        } catch (RuntimeException e) {
+            log.error(Critical.CRITICAL, "content: 归档卷恢复判定失败（这是代码 bug）", e);
+            return;
+        }
+        for (String fact : due) {
+            boolean sent = injector.inject(fact, "归档区按算力恢复");
+            log.info("content: 恢复密封卷 fact={} {}（maxCompute={}）", fact, sent ? "已发上游" : "上游不可用",
+                    maxCompute);
+            onFactInLoop(fact);   // 本地也记账，否则下一轮还算它没恢复
+        }
+    }
+
+    /** 上次跑归档恢复的时刻（节流）。只在会话线程访问。 */
+    private long lastRecoveryAt;
 
     /**
      * 自动存档：把当前 world + fact + 台词闸门写进**当前账号**的存档。
