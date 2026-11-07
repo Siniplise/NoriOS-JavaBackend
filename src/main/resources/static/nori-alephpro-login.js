@@ -67,10 +67,24 @@
     return null;
   }
 
+  /**
+   * 找邮箱输入框。
+   *
+   * <h2>★ 为什么不能只按 type="email" 找</h2>
+   * 发行包自带的 `nori-runtime-shims.js` 会把这一栏改成
+   * `type="text"` + `autocomplete="off"`（它把这个框当"装饰性接入框"用）。
+   * 于是 `input.field[type=email]` / `input[type=email]` / `input[autocomplete=email]`
+   * **三个选择器全部落空** ⇒ 补丁里的方向纠正、光标保护、novalidate 一次都没跑过，
+   * 而日志上看起来"补丁已生效"（因为按钮改名那部分走的是别的选择器）。
+   *
+   * <p>所以按类名兜底，并且用与它自己完全一致的 `form input.field`。
+   */
   function emailInput(root) {
     return root.querySelector('input.field[type="email"]')
       || root.querySelector('input[type="email"]')
-      || root.querySelector('input[autocomplete="email"]');
+      || root.querySelector('input[autocomplete="email"]')
+      || root.querySelector('form input.field')
+      || root.querySelector('input[data-nori-access-bypass]');
   }
 
   function submitButton(root) {
@@ -155,6 +169,65 @@
   }
 
   /**
+   * 光标保护：阻止"打的字插到最前面"。
+   *
+   * <h2>现象</h2>
+   * 在这个框里逐字输入 `abcdefg`，会变成 `gfedcba` 的顺序（看起来"字是反的"）。
+   * 实测：先输入 `abcdefg 测试`，再输一个 `X`，结果是 **`Xabcdefg 测试`** ——
+   * 不是字符方向错了，是**插入点一直被复位到 0**，每个新字符都插到开头。
+   *
+   * <h2>原因</h2>
+   * 发行包自带的 `nori-runtime-shims.js` 把邮箱框从 `type=email` 改成 `type=text`，
+   * 并在 `document` 上挂了一个 `attributeFilter:["type","placeholder","disabled"]` 的
+   * MutationObserver 反复重写这些属性。而 React 那边是受控组件，每次 onChange 之后
+   * 也会动 `disabled` ⇒ observer 触发 ⇒ 属性被重写 ⇒ 浏览器把插入点复位。
+   * 那是别人的脚本（只读工作区），只能在**我们这一侧**兜住。
+   *
+   * <h2>做法</h2>
+   * 在 input 事件之后放到下一个宏任务里检查（那时 React 已经跑完，才能看出它有没有复位）：
+   * 有焦点 + 有内容 + 插入点为 0 ⇒ 放回末尾。
+   * 不做无条件的 `setSelectionRange(len, len)`：用户按 Home / 点中间想编辑时不该被抢回去
+   * （那种情况不产生 input 事件，这条判据天然把它们排除掉）。
+   */
+  function guardCaret(input) {
+    if (!input || input.__noriCaretGuarded) return;
+    input.__noriCaretGuarded = true;
+
+    // ① 打字：**自己往末尾追加**，不让浏览器按（已被复位的）插入点插字符。
+    //    为什么必须接管：光标每次都被复位到 0，靠事后 setSelectionRange 追不上 ——
+    //    两次按键之间的复位时机不受我们控制，实测仍然会插到最前面。
+    //    只拦 insertText（纯文本插入）；IME 组字（insertCompositionText）、删除、粘贴一律放行，
+    //    否则中文输入法会被打断。
+    input.addEventListener('beforeinput', function (e) {
+      if (e.inputType !== 'insertText' || e.data == null || e.isComposing) return;
+      e.preventDefault();
+      var next = (input.value || '') + e.data;
+      try {
+        var setter = Object.getOwnPropertyDescriptor(
+          window.HTMLInputElement.prototype, 'value').set;
+        setter.call(input, next);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        input.setSelectionRange(next.length, next.length);
+      } catch (err) {
+        // 设不了就交回浏览器（退化成原来的行为，不会更差）
+      }
+    }, true);
+
+    // ② 兜底：任何原因把插入点复位到 0，都放回末尾
+    input.addEventListener('input', function () {
+      setTimeout(function () {
+        if (document.activeElement !== input) return;
+        var len = (input.value || '').length;
+        if (len > 0 && input.selectionStart === 0) {
+          try {
+            input.setSelectionRange(len, len);
+          } catch (e) { /* 某些 type 不允许设选区，忽略 */ }
+        }
+      }, 0);
+    }, true);
+  }
+
+  /**
    * 邮箱输入框的"方向/字距"体检与纠正。
    *
    * <h2>为什么需要</h2>
@@ -210,8 +283,12 @@
 
   /** 自述一次（每次页面加载只报一次，避免刷日志）。 */
   function probe(root, stage, note) {
-    if (probed && stage === 'patched') return;
-    if (stage !== 'patched') probed = true;
+    // ★ 只有 patched 才占用 probed。
+    //   原来 `stage !== 'patched'` 也会占用 —— 于是页面刚打开时（还没有闸门）
+    //   报一次 no-gate 就把名额用掉了，等闸门真的出现、补丁真的打上了，
+    //   自述再也不发 ⇒ 服务端永远不知道补丁到底有没有生效。
+    if (probed) return;
+    if (stage === 'patched') probed = true;
     var payload = {
       stage: stage,
       gateFound: !!root,
@@ -332,6 +409,7 @@
     // ★ 关掉浏览器的原生校验：那个 input 是 `type=email required`，
     //   邮箱写错时浏览器会**直接拦掉 submit**（弹一个原生气泡），
     //   结果是"我们的拦截"和"官方的红字"都没机会跑。加 novalidate 后由我们自己判。
+    guardCaret(emailInput(root));
     var fixed = fixInputDirection(root);
     var emailForm = emailInput(root) ? emailInput(root).form : null;
     if (emailForm && !emailForm.noValidate) emailForm.noValidate = true;
