@@ -42,7 +42,8 @@ import reactor.core.publisher.Mono;
  * "输邮箱直接进"，页面侧只需要把按钮文案和 Google 那一栏处理掉（见注入脚本）。
  *
  * <h2>会话怎么表示</h2>
- * token = {@code <slug>.<随机>}，校验时只看 slug 对应的账号还在不在。
+ * token = {@code <uuid>.<随机>}，校验时只看 uuid 对应的账号目录还在不在。
+ * 前缀从 slug 换成 uuid 之后，**旧 cookie 一律失效**（需重新登录一次，输邮箱即可）。
  * 没有签名、没有过期时间——这是**单机本地**后端，加签名只会在调试时添麻烦。
  * 真联网部署必须换成真正的凭据体系（同 {@link AccountAuth} 的说明）。
  */
@@ -111,11 +112,11 @@ public class AlephProAuthController {
                     "message", "请输入有效的邮箱地址")));
         }
         AccountStore.Profile profile = store.ensure(email);
-        String token = newToken(profile.slug());
+        String token = newToken(profile.uuid());
         // 告诉会话"现在为谁服务" —— 自动存档据此决定写进哪个账号目录。
         // 没有这一步，存档永远是空的，管理页的「备份/删除」就一直是灰的。
         if (session != null) {
-            session.setActiveAccount(profile.slug());
+            session.setActiveAccount(profile.uuid());
             // 立刻落一份：新账号在"冷开场还没播完"这段时间里也该有档可备份/删除
             session.autosaveNow("登录").exceptionally(e -> {
                 log.warn("auth: 登录后立即存档失败（不影响登录）: {}", e.toString());
@@ -159,17 +160,17 @@ public class AlephProAuthController {
             // ★ 这是**每次页面加载都会调**的接口 ⇒ 它才是"这个进程现在为谁服务"的可靠来源。
             //   只在 sign-in 里写 activeAccount 是不够的：重启后端后 cookie 还有效，
             //   但进程不知道是谁 ⇒ 自动存档永远不触发 ⇒ 管理页一直是"无存档"。
-            if (session != null && !p.slug().equals(session.activeAccount())) {
-                session.setActiveAccount(p.slug());
+            if (session != null && !p.uuid().equals(session.activeAccount())) {
+                session.setActiveAccount(p.uuid());
                 // 老账号（自动存档上线之前建的）也顺手补一份，免得备份/删除永远是灰的
-                if (store.save(p.slug()).isEmpty()) {
+                if (store.save(p.uuid()).isEmpty()) {
                     session.autosaveNow("识别到已有登录").exceptionally(e -> null);
                 }
             }
             Map<String, Object> sessionObj = new LinkedHashMap<>();
-            sessionObj.put("id", "s_" + Integer.toHexString(p.slug().hashCode()));
+            sessionObj.put("id", "s_" + Integer.toHexString(p.uuid().hashCode()));
             sessionObj.put("token", tokenOf(exchange));
-            sessionObj.put("userId", "u_" + p.slug());
+            sessionObj.put("userId", "u_" + p.uuid());
             sessionObj.put("expiresAt", Instant.now().plusSeconds(86400L * 180).toString());
             sessionObj.put("createdAt", p.createdAt());
             sessionObj.put("updatedAt", p.lastSeenAt());
@@ -213,7 +214,7 @@ public class AlephProAuthController {
 
     private static Map<String, Object> userOf(AccountStore.Profile p) {
         Map<String, Object> user = new LinkedHashMap<>();
-        user.put("id", "u_" + p.slug());
+        user.put("id", "u_" + p.uuid());
         user.put("email", p.email());
         user.put("emailVerified", true);   // 不验证 ⇒ 直接算已验证，否则前端可能又拦一道
         user.put("name", p.email());
@@ -222,8 +223,8 @@ public class AlephProAuthController {
         return user;
     }
 
-    private static String newToken(String slug) {
-        return slug + "." + UUID.randomUUID().toString().replace("-", "");
+    private static String newToken(String uuid) {
+        return uuid + "." + UUID.randomUUID().toString().replace("-", "");
     }
 
     private static String tokenOf(ServerWebExchange exchange) {
@@ -231,7 +232,7 @@ public class AlephProAuthController {
         return cookie == null ? "" : cookie.getValue();
     }
 
-    /** 当前请求属于哪个账号：token 的 `<slug>.` 前缀必须对应一个存在的账号。 */
+    /** 当前请求属于哪个账号：token 的 `<uuid>.` 前缀必须对应一个存在的账号目录。 */
     private Optional<AccountStore.Profile> who(ServerWebExchange exchange) {
         String token = tokenOf(exchange);
         int dot = token.indexOf('.');

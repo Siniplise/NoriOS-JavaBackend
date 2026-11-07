@@ -15,7 +15,7 @@ import org.junit.jupiter.api.io.TempDir;
  * <p>三条必须钉住的性质：
  * ① 写进去能读出来（且 state 与 meta 都落盘）；
  * ② **拉不到人格服务时不许覆盖旧快照** —— 用空记忆盖掉真记忆是最坏的失败方式；
- * ③ 目录名是 memoryId，不是账号 slug（换账号名不该丢记忆）。
+ * ③ 记忆落在**账号目录里面**（{@code accounts/<uuid>/memory/}），归档才只用搬一次。
  */
 class MemoryStoreTest {
 
@@ -26,8 +26,10 @@ class MemoryStoreTest {
         String json = "{\"memories\":[1,2,3],\"facts\":[]}";
 
         assertThat(store.writeSnapshot("abc123", "a@b.co", json)).isTrue();
-        assertThat(Files.isRegularFile(dir.resolve("abc123").resolve("state.json"))).isTrue();
-        assertThat(Files.isRegularFile(dir.resolve("abc123").resolve("meta.json"))).isTrue();
+        Path mem = dir.resolve("accounts").resolve("abc123").resolve("memory");
+        assertThat(Files.isRegularFile(mem.resolve("state.json"))).isTrue();
+        assertThat(Files.isRegularFile(mem.resolve("meta.json"))).isTrue();
+        assertThat(dir.resolve("abc123")).as("不能又建一个和 accounts 平级的目录").doesNotExist();
 
         assertThat(store.readState("abc123")).hasValueSatisfying(v -> assertThat(v).isEqualTo(json));
         assertThat(store.bytesOf("abc123")).isEqualTo(json.getBytes(StandardCharsets.UTF_8).length);

@@ -125,16 +125,18 @@
     <h2>账号与存档（一个邮箱一份档）</h2>
     <table>
       <thead><tr>
-        <th>邮箱</th><th>最近进入</th><th>存档时间</th><th>阶段</th>
-        <th>facts</th><th>大小</th><th>备份</th><th>操作</th>
+        <th>邮箱 / uuid</th><th>最近进入</th><th>存档时间</th><th>阶段</th>
+        <th>facts</th><th>大小</th><th>记忆</th><th>备份</th><th>操作</th>
       </tr></thead>
-      <tbody id="accounts"><tr><td colspan="8" class="empty">加载中…</td></tr></tbody>
+      <tbody id="accounts"><tr><td colspan="9" class="empty">加载中…</td></tr></tbody>
     </table>
     <div class="hint">
       <b>备份</b>=复制一份到该账号的 <code>backups/</code>（可多份）；
-      <b>归档</b>=把整个账号目录挪到 <code>_bak/accounts/</code>（他从列表消失，再登录是空档）；
-      <b>删除</b>=先复制到 <code>_bak/accounts/deleted/</code> 再删存档。
+      <b>归档</b>=把整个账号目录（含记忆）挪到 <code>_bak/accounts/</code>（他从列表消失，再登录是空档）；
+      <b>删除</b>=先复制到 <code>_bak/accounts/deleted/</code> 再删存档（<b>不动记忆</b>）。
       三者都不会让他"彻底找不回"，真正清空要人去 <code>_bak/</code> 里手动删。
+      <br>目录名就是 uuid（鼠标悬停看全串）：<code>data/accounts/&lt;uuid&gt;/</code>，
+      索引在 <code>data/manifest.json</code>。
     </div>
   </section>
 
@@ -307,44 +309,47 @@ async function loadAccounts() {
   try {
     list = await getJson('/api/admin/accounts');
   } catch (e) {
-    $('accounts').innerHTML = `<tr><td colspan="8" class="empty">读取失败：${esc(e.message)}</td></tr>`;
+    $('accounts').innerHTML = `<tr><td colspan="9" class="empty">读取失败：${esc(e.message)}</td></tr>`;
     return;
   }
   if (!Array.isArray(list) || !list.length) {
-    $('accounts').innerHTML = '<tr><td colspan="8" class="empty">还没有人登录过</td></tr>';
+    $('accounts').innerHTML = '<tr><td colspan="9" class="empty">还没有人登录过</td></tr>';
     return;
   }
   $('accounts').innerHTML = list.map((a) => {
-    const slug = esc(a.slug);
+    const uid = esc(a.uuid);
+    const short = uid.length > 10 ? uid.slice(0, 8) + '…' : uid;
     const hasSave = !!a.hasSave;
+    const archived = a.archived ? ' <span class="meta">（已归档）</span>' : '';
     return `<tr>
-      <td>${esc(a.email)}<div class="meta">${slug}</div></td>
+      <td>${esc(a.email)}${archived}<div class="meta"><code title="${uid}">${short}</code></div></td>
       <td>${ts(a.lastSeenAt ? Date.parse(a.lastSeenAt) : null) || '-'}</td>
       <td>${hasSave ? (ts(Date.parse(a.savedAt)) || '-') : '<span class="meta">无存档</span>'}</td>
       <td>${esc(a.phase || '-')}</td>
       <td class="num">${a.facts ?? 0}</td>
       <td>${fmtBytes(a.bytes)}</td>
+      <td>${a.memoryBytes ? fmtBytes(a.memoryBytes) : '<span class="meta">—</span>'}</td>
       <td class="num">${a.backups ?? 0}</td>
       <td class="ops">
-        <button data-act="backup" data-slug="${slug}" ${hasSave ? '' : 'disabled'}>备份</button>
-        <button data-act="archive" data-slug="${slug}">归档</button>
-        <button data-act="delete" data-slug="${slug}" ${hasSave ? '' : 'disabled'}
+        <button data-act="backup" data-uuid="${uid}" ${hasSave ? '' : 'disabled'}>备份</button>
+        <button data-act="archive" data-uuid="${uid}">归档</button>
+        <button data-act="delete" data-uuid="${uid}" ${hasSave ? '' : 'disabled'}
                 class="danger">删除</button>
       </td>
     </tr>`;
   }).join('');
 
   $('accounts').querySelectorAll('button[data-act]').forEach((btn) => {
-    btn.onclick = () => accountAct(btn.dataset.slug, btn.dataset.act, btn);
+    btn.onclick = () => accountAct(btn.dataset.uuid, btn.dataset.act, btn);
   });
 }
 
 const ACT_LABEL = { backup: '备份', archive: '归档', delete: '删除存档' };
 
-async function accountAct(slug, act, btn) {
+async function accountAct(uuid, act, btn) {
   const label = ACT_LABEL[act] || act;
   if (act !== 'backup') {
-    const typed = prompt(`对账号「${slug}」执行「${label}」。\n` +
+    const typed = prompt(`对账号「${uuid}」执行「${label}」。\n` +
       (act === 'archive'
         ? '归档会把整个账号目录挪到 _bak/accounts/，他从列表消失、再登录是空档。\n'
         : '删除会先复制一份到 _bak/accounts/deleted/ 再删存档。\n') +
@@ -353,7 +358,7 @@ async function accountAct(slug, act, btn) {
   }
   if (btn) btn.disabled = true;
   try {
-    const r = await postJson(`/api/admin/accounts/${encodeURIComponent(slug)}/${act}`, {});
+    const r = await postJson(`/api/admin/accounts/${encodeURIComponent(uuid)}/${act}`, {});
     alert((r.ok ? '✓ ' : '✗ ') + (r.message || ''));
     loadAccounts();
   } catch (e) {

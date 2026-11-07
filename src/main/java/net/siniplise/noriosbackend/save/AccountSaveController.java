@@ -58,10 +58,10 @@ public class AccountSaveController {
             return Mono.just(unauthorized());
         }
         AccountStore.Profile p = who.get();
-        SaveGame game = store.save(p.slug()).orElse(null);
+        SaveGame game = store.save(p.uuid()).orElse(null);
         Map<String, Object> body = base(p);
         body.put("save", summarize(game));
-        body.put("backups", store.backups(p.slug()));
+        body.put("backups", store.backups(p.uuid()));
         return Mono.just(ResponseEntity.ok(body));
     }
 
@@ -75,16 +75,17 @@ public class AccountSaveController {
         AccountStore.Profile p = who.get();
         return Mono.fromFuture(session.snapshot()).flatMap(life -> Mono
                 .fromFuture(session.scriptSnapshot())
-                .map(script -> {
-                    SaveGame game = build(life, script, p.slug());
-                    store.putSave(p.slug(), game);
+                .flatMap(script -> Mono.fromFuture(session.speechSnapshot())
+                .map(speech -> {
+                    SaveGame game = build(life, script, speech, p.uuid());
+                    store.putSave(p.uuid(), game);
                     log.info("save: 账号 {} 已存档（phase={} facts={}）",
                             p.email(), life.phase(), life.facts().size());
                     Map<String, Object> body = base(p);
                     body.put("ok", true);
                     body.put("save", summarize(game));
                     return ResponseEntity.ok(body);
-                }));
+                })));
     }
 
     /** 从账号读档，恢复进当前会话。 */
@@ -95,7 +96,7 @@ public class AccountSaveController {
             return Mono.just(unauthorized());
         }
         AccountStore.Profile p = who.get();
-        var game = store.save(p.slug());
+        var game = store.save(p.uuid());
         if (game.isEmpty()) {
             return Mono.just(ResponseEntity.badRequest().body(Map.of("ok", false, "error", "这个账号还没有存档")));
         }
@@ -121,11 +122,11 @@ public class AccountSaveController {
             return Mono.just(unauthorized());
         }
         AccountStore.Profile p = who.get();
-        AccountStore.OpOk r = store.backup(p.slug());
+        AccountStore.OpOk r = store.backup(p.uuid());
         Map<String, Object> body = base(p);
         body.put("ok", r.ok());
         body.put("message", r.message());
-        body.put("backups", store.backups(p.slug()));
+        body.put("backups", store.backups(p.uuid()));
         return Mono.just(r.ok() ? ResponseEntity.ok(body) : ResponseEntity.badRequest().body(body));
     }
 
@@ -137,7 +138,7 @@ public class AccountSaveController {
             return Mono.just(unauthorized());
         }
         AccountStore.Profile p = who.get();
-        AccountStore.OpOk r = store.deleteSave(p.slug());
+        AccountStore.OpOk r = store.deleteSave(p.uuid());
         Map<String, Object> body = base(p);
         body.put("ok", r.ok());
         body.put("message", r.message());
@@ -148,22 +149,23 @@ public class AccountSaveController {
 
     private SaveGame build(net.siniplise.noriosbackend.lifecycle.LifecycleMachine.Snapshot life,
                            net.siniplise.noriosbackend.store.ScriptStateSnapshot script,
-                           String slug) {
+                           SaveGame.Speech speech,
+                           String uuid) {
         return SaveGame.of(1, "0.1.0-SNAPSHOT",
                 loaded.config().upstreams().gameExe(), "unknown", "Nori.Web.noai.exe",
                 new SaveGame.Session(life.phase(), life.cartridge(), life.ended(),
                         life.seq(), List.copyOf(life.facts())),
                 SaveGame.Script.from(script),
-                new SaveGame.Speech(List.of(), 0),
+                speech,
                 // 记忆不在存档里：只留一句指路（按用户决定，记忆仍归 25503）
                 new SaveGame.PersonaRef(loaded.config().upstreams().persona(), "",
                         "记忆归人格服务统一持有，本存档只含 world 与 fact",
-                        store.profile(slug).map(AccountStore.Profile::memoryId).orElse(null)));
+                        store.profile(uuid).map(AccountStore.Profile::memoryId).orElse(null)));
     }
 
     private static Map<String, Object> base(AccountStore.Profile p) {
         Map<String, Object> body = new LinkedHashMap<>();
-        body.put("account", Map.of("email", p.email(), "slug", p.slug()));
+        body.put("account", Map.of("email", p.email(), "uuid", p.uuid(), "slug", p.slug()));
         return body;
     }
 

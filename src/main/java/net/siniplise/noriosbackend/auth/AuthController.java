@@ -74,14 +74,14 @@ public class AuthController {
         }
         String email = AccountAuth.normalize(raw);
         AccountStore.Profile profile = store.ensure(email);
-        SaveGame save = store.save(profile.slug()).orElse(null);
+        SaveGame save = store.save(profile.uuid()).orElse(null);
 
         Map<String, Object> ok = new LinkedHashMap<>();
         ok.put("ok", true);
         ok.put("account", view(profile, save));
-        log.info("auth: 登录 {}（slug={}，存档={}）", email, profile.slug(), save != null);
+        log.info("auth: 登录 {}（uuid={}，存档={}）", email, profile.uuid(), save != null);
         return Mono.just(ResponseEntity.ok()
-                .header(HttpHeaders.SET_COOKIE, AccountAuth.cookie(profile.slug()).toString())
+                .header(HttpHeaders.SET_COOKIE, AccountAuth.cookie(profile.uuid()).toString())
                 .body(ok));
     }
 
@@ -102,7 +102,7 @@ public class AuthController {
                     .body(Map.of("ok", false, "error", "未登录")));
         }
         AccountStore.Profile p = who.get();
-        SaveGame save = store.save(p.slug()).orElse(null);
+        SaveGame save = store.save(p.uuid()).orElse(null);
         Map<String, Object> ok = new LinkedHashMap<>();
         ok.put("ok", true);
         ok.put("account", view(p, save));

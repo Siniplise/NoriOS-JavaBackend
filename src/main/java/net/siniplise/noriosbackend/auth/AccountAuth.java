@@ -10,8 +10,8 @@ import org.springframework.web.server.ServerWebExchange;
 /**
  * 登录态的读写（一个 cookie 而已，但它决定了"你现在是谁"）。
  *
- * <h2>为什么 cookie 里存 slug 而不是邮件</h2>
- * cookie 会出现在日志、抓包、浏览器开发者工具里。存 slug 至少不直接暴露邮件地址；
+ * <h2>为什么 cookie 里存 uuid 而不是邮件</h2>
+ * cookie 会出现在日志、抓包、浏览器开发者工具里。存 uuid 完全不暴露邮件地址；
  * 真要邮件就从 {@link AccountStore#profile} 反查（那也是唯一可信来源）。
  *
  * <h2>为什么没有 token / 签名</h2>
@@ -59,7 +59,7 @@ public final class AccountAuth {
      * <p><b>两个 cookie 都要认</b>，顺序是"先认官方那个"：
      * <ol>
      *   <li>{@code better-auth.session_token} —— 官方「接入 AlephPro」页登录后种的就是它，
-     *       格式 {@code <slug>.<随机>}；</li>
+     *       格式 {@code <uuid>.<随机>}；</li>
      *   <li>{@code nori_account} —— 我们早期自建登录页用的（已下线），留着兼容旧标签页。</li>
      * </ol>
      * 只认一个的后果很具体：登录进去了，但 {@code /api/saves} 一直 401
@@ -85,9 +85,9 @@ public final class AccountAuth {
         return store.profile(legacy.getValue());
     }
 
-    /** 登录成功后要种下的 cookie。 */
-    public static ResponseCookie cookie(String slug) {
-        return ResponseCookie.from(COOKIE, slug)
+    /** 登录成功后要种下的 cookie（值就是 uuid）。 */
+    public static ResponseCookie cookie(String uuid) {
+        return ResponseCookie.from(COOKIE, uuid)
                 .path("/")
                 // HttpOnly：注入脚本只做 DOM/WS，不需要读它；JS 读不到就少一条被误用的路
                 .httpOnly(true)

@@ -23,7 +23,7 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * 记忆快照仓库：{@code data/memory/<memoryId>/}。
+ * 记忆快照仓库：{@code data/accounts/<uuid>/memory/}。
  *
  * <h2>为什么记忆要单独一份目录，而不是塞进 save.json</h2>
  * 记忆是 300KB 级的整份状态（{@code nori_llm_state.json}：memories / links / facts / working…），
@@ -34,9 +34,14 @@ import tools.jackson.databind.json.JsonMapper;
  * </ul>
  * 分开之后，存档只**引用** {@code memoryId}，记忆按需快照。
  *
- * <h2>为什么目录名是 uuid 而不是账号 slug</h2>
+ * <h2>为什么记忆在账号目录**里面**</h2>
+ * 放在外面（{@code data/memory/<id>/}）时，"归档一个账号"要同时搬两个目录，
+ * 任一处漏掉就是"账号在、记忆丢了"——而那种状态在页面上看不出任何异常。
+ * 放进 {@code accounts/<uuid>/memory/} 之后，归档/删除/整体拷贝都只针对一个目录。
+ *
+ * <h2>目录名为什么是 uuid 而不是账号 slug</h2>
  * slug 会变（换邮箱、改名），记忆要能跟着人走；而且同一个账号将来挂多个周目时，
- * 一份记忆对应一个 id 才能分得开。映射写在 {@code accounts/<slug>/profile.json} 的 {@code memoryId}。
+ * 一份记忆对应一个 id 才能分得开。
  *
  * <h2>它不负责"切换记忆"</h2>
  * 25503 现在只有 {@code GET /state}，**没有导入入口**。所以这里只做"存下来"，
@@ -55,7 +60,8 @@ public class MemoryStore {
     /** 单份快照上限：正常 350KB 左右；超过 8MB 说明拿到的不是状态而是别的东西。 */
     private static final long MAX_BYTES = 8L * 1024 * 1024;
 
-    private final Path root;
+    /** 账号根（{@code data/accounts}）。记忆目录是它下面每个账号里的 {@code memory/}。 */
+    private final Path accountsRoot;
     private final String personaUrl;
     private final HttpClient http = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(2)).build();
@@ -66,21 +72,15 @@ public class MemoryStore {
      */
     @org.springframework.beans.factory.annotation.Autowired
     public MemoryStore(org.springframework.beans.factory.ObjectProvider<ConfigLoader.Loaded> provider) {
-        this(Path.of(provider.getIfAvailable(ConfigLoader::load).config().save().dir())
-                        .resolveSibling("memory"),
+        this(AccountStore.dataRootOf(provider.getIfAvailable(ConfigLoader::load)),
                 provider.getIfAvailable(ConfigLoader::load).config().upstreams().persona());
     }
 
-    /** 测试用：直接给目录与人格 URL（后者可为空 = 不做网络）。 */
-    public MemoryStore(Path root, String personaUrl) {
-        this.root = root;
+    /** 测试用：给 data 根与人格 URL（后者可为空 = 不做网络）。 */
+    public MemoryStore(Path dataRoot, String personaUrl) {
+        this.accountsRoot = dataRoot.resolve("accounts");
         this.personaUrl = personaUrl == null ? "" : personaUrl.replaceAll("/+$", "");
-        try {
-            Files.createDirectories(root);
-        } catch (IOException e) {
-            throw new IllegalStateException("建不了记忆目录: " + root, e);
-        }
-        log.info("save: 记忆目录 {}（人格 {}）", root.toAbsolutePath(),
+        log.info("save: 记忆目录 {}（人格 {}）", accountsRoot.toAbsolutePath(),
                 this.personaUrl.isEmpty() ? "未配置" : this.personaUrl);
     }
 
@@ -88,12 +88,13 @@ public class MemoryStore {
     public record Meta(String memoryId, String accountSlug, String savedAt, long bytes, boolean ok) {
     }
 
-    public Path root() {
-        return root;
+    public Path accountsRoot() {
+        return accountsRoot;
     }
 
-    public Path dirOf(String memoryId) {
-        return root.resolve(memoryId);
+    /** 某个账号的记忆目录：{@code data/accounts/<uuid>/memory/}。 */
+    public Path dirOf(String uuid) {
+        return accountsRoot.resolve(uuid).resolve("memory");
     }
 
     /** 有没有这份记忆。 */
@@ -197,12 +198,12 @@ public class MemoryStore {
         }
     }
 
-    /** 所有记忆 id（排障/管理端用）。 */
+    /** 所有有记忆快照的账号 uuid（排障/管理端用）。 */
     public List<String> list() {
         List<String> out = new ArrayList<>();
-        try (Stream<Path> dirs = Files.list(root)) {
+        try (Stream<Path> dirs = Files.list(accountsRoot)) {
             dirs.filter(Files::isDirectory).forEach(d -> {
-                if (Files.isRegularFile(d.resolve(STATE))) {
+                if (Files.isRegularFile(d.resolve("memory").resolve(STATE))) {
                     out.add(d.getFileName().toString());
                 }
             });
@@ -228,8 +229,7 @@ public class MemoryStore {
 
     /** 装配用：从配置推出目录与人 URL。 */
     public static MemoryStore fromConfig(ConfigLoader.Loaded loaded) {
-        return new MemoryStore(
-                Path.of(loaded.config().save().dir()).resolveSibling("memory"),
+        return new MemoryStore(AccountStore.dataRootOf(loaded),
                 loaded.config().upstreams().persona());
     }
 }

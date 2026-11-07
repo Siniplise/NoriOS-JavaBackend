@@ -361,18 +361,23 @@ public final class SessionRuntime implements AutoCloseable {
      *
      * <p>自动存档要靠它决定"存到哪个账号目录"。传 {@code null} 表示登出。
      */
-    public void setActiveAccount(String slug) {
-        this.activeAccount = (slug == null || slug.isBlank()) ? null : slug;
+    public void setActiveAccount(String uuid) {
+        this.activeAccount = (uuid == null || uuid.isBlank()) ? null : uuid;
         log.info("save: 当前账号 → {}", activeAccount == null ? "（无）" : activeAccount);
     }
 
-    /** 账号的记忆目录名（取不到就 null ⇒ 存档里 persona.memoryId 为空，表示"没挂记忆"）。 */
-    private String memoryIdOf(String slug) {
+    /**
+     * 账号的记忆目录名（取不到就 null ⇒ 存档里 persona.memoryId 为空，表示"没挂记忆"）。
+     *
+     * <p>现在是 uuid 本身（记忆在 {@code accounts/<uuid>/memory/}）。留着这个间接层，
+     * 是为了将来"一个账号多个周目"时能把某份存档指向另一份记忆。
+     */
+    private String memoryIdOf(String uuid) {
         var store = accounts;
-        if (store == null || slug == null) {
+        if (store == null || uuid == null) {
             return null;
         }
-        return store.profile(slug).map(net.siniplise.noriosbackend.save.AccountStore.Profile::memoryId)
+        return store.profile(uuid).map(net.siniplise.noriosbackend.save.AccountStore.Profile::memoryId)
                 .orElse(null);
     }
 
@@ -758,8 +763,8 @@ public final class SessionRuntime implements AutoCloseable {
      */
     private void autosave(String reason, boolean force) {
         var store = accounts;
-        String slug = activeAccount;
-        if (store == null || slug == null) {
+        String uuid = activeAccount;
+        if (store == null || uuid == null) {
             return;   // 没挂账号存储 / 没人登录 —— 很正常（单测、或还没登录）
         }
         long now = System.currentTimeMillis();
@@ -784,17 +789,17 @@ public final class SessionRuntime implements AutoCloseable {
                             // 记忆不在存档里（用户决定）：只留一句指路
                             new net.siniplise.noriosbackend.save.SaveGame.PersonaRef(
                                     "", "", "自动存档（" + reason + "）：只含 world 与 fact",
-                                    memoryIdOf(slug)));
-            String memoryId = memoryIdOf(slug);
+                                    memoryIdOf(uuid)));
+            String memoryId = memoryIdOf(uuid);
             saveWriter.execute(() -> {
                 try {
-                    store.putSave(slug, game);
+                    store.putSave(uuid, game);
                 } catch (RuntimeException e) {
-                    log.error(Critical.CRITICAL, "save: 自动存档失败（账号 " + slug + "）", e);
+                    log.error(Critical.CRITICAL, "save: 自动存档失败（账号 " + uuid + "）", e);
                 }
-                maybeSnapshotMemory(memoryId, slug, force);
+                maybeSnapshotMemory(memoryId, uuid, force);
             });
-            log.debug("save: 自动存档入队（{}）→ {}", reason, slug);
+            log.debug("save: 自动存档入队（{}）→ {}", reason, uuid);
         } catch (RuntimeException e) {
             log.error(Critical.CRITICAL, "save: 自动存档快照失败（" + reason + "）", e);
         }
@@ -1375,6 +1380,17 @@ public final class SessionRuntime implements AutoCloseable {
                     game.slot(), session.phase(), session.facts().size(), pending.size());
             return null;
         });
+    }
+
+    /**
+     * 待播语音快照。
+     *
+     * <p>必须在 loop 上取：队列归会话线程所有，别的线程读它等于读一个正在被改的链表。
+     * 这也是为什么 HTTP 手动存档要走 {@code onLoop} 而不是直接读队列。
+     */
+    public CompletableFuture<net.siniplise.noriosbackend.save.SaveGame.Speech> speechSnapshot() {
+        return onLoop(() -> net.siniplise.noriosbackend.save.SaveGame.Speech.fromLines(
+                speech.snapshotPending(), speech.epoch()));
     }
 
     /** 台词状态快照（存档用）。 */
