@@ -155,8 +155,84 @@ data/accounts/<slug>/
   重启后端后 cookie 还有效，但进程不知道是谁 ⇒ `activeAccount` 为 null ⇒ 永远不存档。
 
 
-## 5 · 三个动作
+## 4.5 · 存档结构（字段级体检，2026-11-07）
 
+### 现在真实长这样
+
+```json
+{ "schemaVersion": 1, "slot": 1, "savedAt": "2026-10-31T21:03:08Z",
+  "app":    { "name": "nori-backend", "version": "0.1.0-SNAPSHOT" },
+  "game":   { "upstream": "", "bundle": "unknown", "exe": "" },
+  "session":{ "phase": "idle", "cartridge": null, "ended": false, "seq": 0, "facts": [] },
+  "script": { "done": {}, "rotation": { "touch_head": 15 }, "memoryWritten": ["touch_head"] },
+  "speech": { "pending": [], "epoch": 0 },
+  "persona":{ "provider": "", "stateDigest": "", "note": "自动存档（登录）：只含 world 与 fact" } }
+```
+
+| 字段 | 状态 | 说明 |
+|---|---|---|
+| `session.phase/cartridge/ended/seq` | ✅ | 世界推进状态 |
+| `session.facts[]` | ✅ | **世界事实**（业务判定用） |
+| `script.*` | ✅ | 台词闸门、轮换游标、记忆已写标记 |
+| `speech.pending` | ⚠️ **永远空** | autosave 写的是 `List.of()`，真实待播台词没存 |
+| `game.bundle/exe` | ⚠️ 空串 | 占位，没填 |
+| `persona.*` | ❌ **全空** | 三个字段都是占位符 —— 这就是"没给记忆留位置"的具体表现 |
+
+**彻底没有的**：记忆快照、记忆版本、账号 uuid、多周目、游玩时长、**UI 状态（窗口）**。
+
+### 两套 facts 不能混
+
+| | 在哪 | 是什么 |
+|---|---|---|
+| `save.session.facts[]` | 我们的存档 | **世界事实**：`boot.completed` / `virus.cleared`… 决定剧情与卡带 |
+| persona state 里的 `facts`/`links`/`memories` | 25503（实测 349KB / 42 记忆 / 40 事实 / 813 联想） | **她的记忆**：对话沉淀、关系值、卡片 |
+
+### 记忆按 uuid 落盘（设计，用户 2026-11-07 提）
+
+```
+data/
+  accounts/<slug>/profile.json     {email, slug, memoryId:"<uuid>", createdAt, lastSeenAt}
+  accounts/<slug>/save.json        schemaVersion 2（persona 段改成引用）
+  memory/<uuid>/state.json         25503 的整份 state 快照
+  memory/<uuid>/memory.md          可读版（她"记得什么"）
+  memory/<uuid>/meta.json          {accountSlug, savedAt, turns, memories, bytes}
+```
+
+存档里 `persona` 段：
+
+```json
+"persona": { "memoryId": "8f3c…", "stateDigest": "sha256:ab12…", "turns": 20 }
+```
+
+**为什么用 uuid 而不是 slug**：slug 会变（换邮箱/改名）；一个账号将来要挂**多周目**记忆时
+uuid 才是"记忆的身份证"；归档/删除按 uuid 搬目录，不会因为 slug 撞车动到别人的记忆。
+`stateDigest` 用来判断"这份档引用的记忆和磁盘上的是不是同一版"——没有它，读档时无法发现记忆被换过。
+
+### ⚠ 卡点：25503 没有"导入 state"
+
+它现有 16 个端点：`/`、`/act`、`/game-note`、`/game-turn`、`/health`、`/hub-echo`、`/log`、
+`/memories`、`/models`、`/nori-chip`、`/nori-scriptline`、`/reload`、`/reset`、`/seed`、
+`/segment`、`/state`（GET）。**有 GET /state，没有写入**。所以现在能**存**记忆快照、**不能切**。
+
+| 路线 | 代价 |
+|---|---|
+| A. 给 `n_llm.js` 加 `POST /state/import`（约 8 行） | 改仓库外那个文件（先备份）；唯一能做到"切账号即换记忆"且不重启 |
+| B. 写回 `nori_llm_state.json` + 调 `restart_persona.bat` | 不动代码，每次切账号 1~2 秒、打断当前对话 |
+| C. 只存不切 | 能备份/导出，但登录不恢复记忆 |
+
+### UI 状态（窗口）：一个字都没存
+
+存档 8 个 section 里没有 UI 相关字段。前端本身有一套窗口机制
+（`zIndex` 出现 136 次、`tearoff` 2 次、还有 close/focus/minimize/snap 的音效键），
+但它就算持久化，也是存在**浏览器**里（跟浏览器 profile 绑定），
+**跟邮箱账号无关** —— 换账号、换浏览器、清缓存就没了。
+
+要存进存档，得让注入脚本把窗口快照（`{id, x, y, w, h, z, minimized, tearoff}` 列表）
+POST 给我们，读档时再回灌。**这是独立一块，没做。**
+
+---
+
+## 5 · 三个动作
 | 动作 | 接口 | 做什么 | 能找回吗 |
 |---|---|---|---|
 | 备份 | `POST /api/saves/backup` | 复制成 `backups/save-<ts>.json` | 能，可多份 |
