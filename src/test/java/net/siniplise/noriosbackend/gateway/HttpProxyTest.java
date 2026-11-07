@@ -44,7 +44,18 @@ class HttpProxyTest {
                     + " body=" + body;
             lastRequest.set(seen);
 
-            // 如果我们的 /nori-* 被误转发到上游，这里会返回 500，测试立刻暴露
+            // 注入脚本：这份必须被转发到上游、并由我们改写掉 4173
+            if ("/nori-prompt-inject.js".equals(exchange.getRequestURI().getRawPath())) {
+                byte[] js = "var NORI_LLM_BASE = \"http://127.0.0.1:4173/v1\";"
+                        .getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().add("content-type", "text/javascript; charset=utf-8");
+                exchange.sendResponseHeaders(200, js.length);
+                try (OutputStream out = exchange.getResponseBody()) {
+                    out.write(js);
+                }
+                return;
+            }
+            // 如果我们的 /nori-* 端点被误转发到上游，这里会返回 500，测试立刻暴露
             if (exchange.getRequestURI().getRawPath().startsWith("/nori-")) {
                 byte[] leaked = "leaked-to-upstream".getBytes(StandardCharsets.UTF_8);
                 exchange.sendResponseHeaders(500, leaked.length);
@@ -214,5 +225,51 @@ class HttpProxyTest {
                 org.springframework.http.HttpMethod.GET, "/aleph")).isFalse();
         assertThat(HttpReverseProxy.needsLoginInjection(
                 org.springframework.http.HttpMethod.POST, "/")).isFalse();
+    }
+
+    // ── LLM 出口改同源（脱离 4173 的唯一硬阻塞）────────────────────────────
+
+    @Test
+    @DisplayName("改写：把 http://127.0.0.1:4173 删掉 ⇒ 变同源相对路径 /v1")
+    void rewriteLegacyBase() {
+        String js = "var NORI_LLM_BASE = \"http://127.0.0.1:4173/v1\";";
+        assertThat(HttpReverseProxy.rewriteLegacyBase(js))
+                .isEqualTo("var NORI_LLM_BASE = \"/v1\";");
+    }
+
+    @Test
+    @DisplayName("改写：多处出现全部替换；没有 4173 时原样返回（幂等）")
+    void rewriteIsThoroughAndIdempotent() {
+        String js = "a=\"http://127.0.0.1:4173/v1\";b='http://127.0.0.1:4173/x';";
+        String once = HttpReverseProxy.rewriteLegacyBase(js);
+        assertThat(once).doesNotContain("4173").contains("/v1").contains("/x");
+        assertThat(HttpReverseProxy.rewriteLegacyBase(once)).isEqualTo(once);
+
+        String clean = "var x = \"/v1\";";
+        assertThat(HttpReverseProxy.rewriteLegacyBase(clean)).isEqualTo(clean);
+        assertThat(HttpReverseProxy.rewriteLegacyBase(null)).isNull();
+    }
+
+    @Test
+    @DisplayName("★ 端到端：注入脚本被转发到上游，且响应里的 4173 已被改写成同源")
+    void legacyBaseRewrittenEndToEnd() {
+        String proxy = startAppAndProxy(upstreamBase);
+        String js = WebClient.create(proxy)
+                .get().uri("/nori-prompt-inject.js")
+                .exchangeToMono(resp -> resp.bodyToMono(String.class))
+                .block(Duration.ofSeconds(15));
+
+        assertThat(js).as("必须真的转发出去了（而不是被我们自己 404）").isNotNull();
+        assertThat(js).doesNotContain("4173").contains("/v1");
+    }
+
+    @Test
+    @DisplayName("只对那个脚本的 GET 生效（别把别的 js 也 buffer 了）")
+    void onlyThatScript() {
+        var get = org.springframework.http.HttpMethod.GET;
+        assertThat(HttpReverseProxy.isLegacyBaseScript(get, "/nori-prompt-inject.js")).isTrue();
+        assertThat(HttpReverseProxy.isLegacyBaseScript(get, "/nori-game-voice.js")).isFalse();
+        assertThat(HttpReverseProxy.isLegacyBaseScript(
+                org.springframework.http.HttpMethod.POST, "/nori-prompt-inject.js")).isFalse();
     }
 }
