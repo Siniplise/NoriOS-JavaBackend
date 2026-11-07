@@ -230,11 +230,14 @@ class HttpProxyTest {
     // ── LLM 出口改同源（脱离 4173 的唯一硬阻塞）────────────────────────────
 
     @Test
-    @DisplayName("改写：把 http://127.0.0.1:4173 删掉 ⇒ 变同源相对路径 /v1")
+    @DisplayName("改写：完整的 base URL ⇒ 运行时求值的绝对同源地址（不能是相对路径）")
     void rewriteLegacyBase() {
         String js = "var NORI_LLM_BASE = \"http://127.0.0.1:4173/v1\";";
+        // ★ 必须是 `location.origin+"/v1"` 而不是字符串 "/v1"：
+        //   这个值会被写进 localStorage 当 baseUrl，前端拿它当绝对地址拼
+        //   `${baseUrl}/chat/completions`。相对路径会让它拼不出来 ⇒ 静默回落到 exe 兜底。
         assertThat(HttpReverseProxy.rewriteLegacyBase(js))
-                .isEqualTo("var NORI_LLM_BASE = \"/v1\";");
+                .isEqualTo("var NORI_LLM_BASE = location.origin+\"/v1\";");
     }
 
     @Test

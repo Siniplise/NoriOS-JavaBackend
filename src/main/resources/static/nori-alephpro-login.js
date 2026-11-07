@@ -38,6 +38,14 @@
 
   var probed = false;
   var logging = false;
+  /**
+   * 「没找到闸门」只报一次。
+   *
+   * <p>这条是踩出来的：原来每次 patch() 找不到 gate 都上报，而这个脚本在**游戏界面**里
+   * 也会一直跑（游戏壳里没有 #access-gate）⇒ 每秒两条 `stage=no-gate` 打到后端，
+   * 日志被刷爆、真实信息全被埋掉。
+   */
+  var noGateReported = false;
 
   function gate() {
     return document.getElementById('access-gate') || document.querySelector('[id*="access-gate"]');
@@ -146,6 +154,60 @@
     return send ? txt(send) : '';
   }
 
+  /**
+   * 邮箱输入框的"方向/字距"体检与纠正。
+   *
+   * <h2>为什么需要</h2>
+   * 官方样式表里有一条给验证码格子用的
+   * `[data-input-otp] { letter-spacing: -.6em !important }` —— 负字距把每个字符往左挤，
+   * 挤到重叠时看起来就是"字是反的"。另外别处用 `direction:rtl` 做左右交错布局（`.stub:nth-child(2n)`），
+   * 一旦被继承到输入框，打字就会从右往左。
+   *
+   * <h2>为什么只改"异常"的、不无脑覆盖</h2>
+   * 官方样式本身是正常的（我们只该在它出错时兜一下）。无脑 `direction:ltr` 会盖掉将来
+   * 真正的多语言适配，属于"修了一个 bug、埋了一个更大的"。
+   *
+   * @returns 被纠正项的简短描述（正常时为空串），用于自述
+   */
+  function fixInputDirection(root) {
+    var input = emailInput(root);
+    if (!input) return '';
+    var cs = window.getComputedStyle(input);
+    var bad = [];
+    if (cs.direction === 'rtl') {
+      input.style.direction = 'ltr';
+      bad.push('rtl');
+    }
+    if (parseFloat(cs.letterSpacing) < 0) {
+      input.style.letterSpacing = 'normal';
+      bad.push('neg-ls');
+    }
+    if (cs.textAlign === 'right') {
+      input.style.textAlign = 'left';
+      bad.push('align-right');
+    }
+    if ((cs.unicodeBidi || '').indexOf('bidi-override') >= 0) {
+      input.style.unicodeBidi = 'normal';
+      bad.push('bidi');
+    }
+    return bad.join(',');
+  }
+
+  /** 输入框当前的计算样式（自述用：服务端看不见 DOM，只能靠这个判断"字为什么是反的"）。 */
+  function inputStyleOf(root) {
+    var input = emailInput(root);
+    if (!input) return null;
+    var cs = window.getComputedStyle(input);
+    return {
+      dir: cs.direction,
+      ls: cs.letterSpacing,
+      align: cs.textAlign,
+      bidi: cs.unicodeBidi,
+      type: input.type,
+      otp: input.hasAttribute('data-input-otp')
+    };
+  }
+
   /** 自述一次（每次页面加载只报一次，避免刷日志）。 */
   function probe(root, stage, note) {
     if (probed && stage === 'patched') return;
@@ -158,6 +220,7 @@
       googleHidden: root ? !buttonByText(root, /Google/i) : false,
       patched: !!(root && root.hasAttribute(PATCHED)),
       buttonText: root ? txt(submitButton(root)) : '',
+      inputStyle: root ? inputStyleOf(root) : null,
       url: location.href,
       note: note || ''
     };
@@ -257,7 +320,10 @@
   function patch() {
     var root = gate();
     if (!root) {
-      probe(null, 'no-gate', '页面上找不到 #access-gate');
+      if (!noGateReported) {
+        noGateReported = true;
+        probe(null, 'no-gate', '页面上找不到 #access-gate（此后再不重复上报）');
+      }
       return;
     }
     // 不判 class、不判可见性：隐藏状态下改了也无害，可见时立刻就对了
@@ -266,6 +332,7 @@
     // ★ 关掉浏览器的原生校验：那个 input 是 `type=email required`，
     //   邮箱写错时浏览器会**直接拦掉 submit**（弹一个原生气泡），
     //   结果是"我们的拦截"和"官方的红字"都没机会跑。加 novalidate 后由我们自己判。
+    var fixed = fixInputDirection(root);
     var emailForm = emailInput(root) ? emailInput(root).form : null;
     if (emailForm && !emailForm.noValidate) emailForm.noValidate = true;
     if (!root.hasAttribute(PATCHED)) {
@@ -277,7 +344,8 @@
     autoCode(root);
     // 红字被 React 冲掉就补回来
     restoreError(root);
-    if (!probed) probe(root, 'patched', 'googleHidden=' + hid + ' button=' + btn);
+    if (!probed) probe(root, 'patched',
+      'googleHidden=' + hid + ' button=' + btn + (fixed ? ' fixed=' + fixed : ''));
   }
 
   /**
@@ -315,12 +383,21 @@
     logging = true;
     hookFetch();
     patch();
-    // 入场动画期间节点会反复重建 ⇒ 跟着改
+    // 入场动画期间节点会反复重建 ⇒ 跟着改。
+    // ★ 必须节流：observer 挂在 documentElement 上，进游戏后界面每秒变几十次，
+    //   不节流等于每帧扫一遍按钮与输入框（纯浪费，且会把主线程拖慢）。
+    var lastPatch = 0;
+    function patchThrottled() {
+      var now = Date.now();
+      if (now - lastPatch < 500) return;
+      lastPatch = now;
+      patch();
+    }
     try {
-      new MutationObserver(function () { patch(); })
+      new MutationObserver(patchThrottled)
         .observe(document.documentElement, { childList: true, subtree: true, characterData: true });
     } catch (e) { /* 老浏览器没有 observer 也能靠下面的定时器 */ }
-    setInterval(patch, 600);
+    setInterval(patchThrottled, 600);
     // 页面可能很晚才渲染出闸门：再补两次自述，免得"没看见"就永远不知道
     setTimeout(function () { if (!probed) probe(gate(), 'late', '1.5s 时仍未见闸门'); }, 1500);
     setTimeout(function () { if (!probed) probe(gate(), 'late', '5s 时仍未见闸门'); }, 5000);

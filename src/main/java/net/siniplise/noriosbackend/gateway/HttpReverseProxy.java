@@ -205,7 +205,18 @@ public class HttpReverseProxy implements WebFilter, Ordered {
         if (js == null || js.isEmpty()) {
             return js;
         }
-        return js.replace(LEGACY_BASE, "");
+        // ★ 先处理「完整的 base URL」，再处理零散出现。
+        //   为什么不能一律删前缀：这个值会被写进 localStorage 当 `baseUrl`，
+        //   而前端拿它当**绝对地址**用（拼 `${baseUrl}/chat/completions`）。
+        //   写成相对路径 "/v1" 时，前端校验/拼接会失败 ⇒ 静默回落到 exe 内置兜底，
+        //   表现就是"发消息她不走 LLM"。
+        //   换成 location.origin+"..." 得到的是**运行时求值的绝对地址**，
+        //   换端口、换机器、局域网打开都自动跟着走。
+        String out = js
+                .replace("\"" + LEGACY_BASE + "/v1\"", "location.origin+\"/v1\"")
+                .replace("'" + LEGACY_BASE + "/v1'", "location.origin+'/v1'");
+        // 其余零散出现（注释、别的子路径）删前缀 ⇒ 变同源相对路径
+        return out.replace(LEGACY_BASE, "");
     }
 
     /** buffer 这个脚本 → 改写 → 写回。脚本 27KB，一次性读进来没问题。 */
@@ -226,8 +237,8 @@ public class HttpReverseProxy implements WebFilter, Ordered {
                     try {
                         patched = rewriteLegacyBase(js);
                         boolean changed = !patched.equals(js);
-                        log.info("gateway: LLM 出口改同源 {}（{} 处 4173）",
-                                LEGACY_BASE_SCRIPT, changed ? "已替换" : "未发现");
+                        log.info("gateway: LLM 出口改同源 {}（{}）",
+                                LEGACY_BASE_SCRIPT, changed ? "已改写为 location.origin+/v1" : "没找到 4173");
                     } catch (RuntimeException e) {
                         log.warn("gateway: 改写 4173 失败，原样输出: {}", e.toString());
                         patched = js;
