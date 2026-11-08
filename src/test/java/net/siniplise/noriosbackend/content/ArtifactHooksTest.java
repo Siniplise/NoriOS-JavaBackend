@@ -2,7 +2,6 @@ package net.siniplise.noriosbackend.content;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashSet;
 import java.util.List;
@@ -26,8 +25,8 @@ import org.junit.jupiter.api.TestInstance;
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class ArtifactHooksTest {
 
-    private static final Path PACK =
-            Path.of("C:/Users/sinip/WorkBuddy/NoriOSNew/iso/backend/data/live_world_pack.json");
+    /** 真实世界包（位置由 {@link net.siniplise.noriosbackend.TestFixtures} 解析，不再写死盘符）。 */
+    private static final Path PACK = net.siniplise.noriosbackend.TestFixtures.worldPack().orElse(null);
 
     private ArtifactHooks hooks;
 
@@ -41,7 +40,8 @@ class ArtifactHooksTest {
 
     @BeforeAll
     void setUp() {
-        Assumptions.assumeTrue(Files.isRegularFile(PACK), "本机没有真实世界包，跳过：" + PACK);
+        Assumptions.assumeTrue(PACK != null,
+                net.siniplise.noriosbackend.TestFixtures.howToFix("live_world_pack.json"));
         hooks = new ArtifactHooks(new WorldPack(PACK));
     }
 

@@ -134,8 +134,10 @@ class ScriptEngineTest {
     @Test
     @DisplayName("真实台词表：结构自洽（若工作区里有那份 JSON）")
     void realTableIfPresent() {
-        Path real = Path.of("C:/Users/sinip/WorkBuddy/NoriOSNew/nori_script_lines.json");
-        Assumptions.assumeTrue(Files.isRegularFile(real), "没有真实台词表，跳过");
+        // 位置不再写死盘符：搬到别的机器/系统后，用 -Dnori.test.scriptLines= 指过去即可
+        Path real = net.siniplise.noriosbackend.TestFixtures.scriptLines().orElse(null);
+        Assumptions.assumeTrue(real != null,
+                net.siniplise.noriosbackend.TestFixtures.howToFix("nori_script_lines.json"));
 
         ScriptTable table = ScriptTable.load(real);
         assertThat(table.beats()).as("当前是 14 个 beat").hasSize(14);

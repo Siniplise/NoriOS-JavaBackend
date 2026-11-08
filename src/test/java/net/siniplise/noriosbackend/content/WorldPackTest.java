@@ -28,14 +28,22 @@ class WorldPackTest {
 
     private static final Logger log = LoggerFactory.getLogger(WorldPackTest.class);
 
-    private static final Path PACK =
-            Path.of("C:/Users/sinip/WorkBuddy/NoriOSNew/iso/backend/data/live_world_pack.json");
+    /**
+     * 真实世界包的位置。
+     *
+     * <p>以前写死一条 Windows 绝对路径；工作区搬到 Linux 后它不存在，
+     * 整组用例静默跳过 43 例 —— 看起来"全绿"，实际等于没验证。
+     * 现在交给 {@link net.siniplise.noriosbackend.TestFixtures} 按
+     * 参数 → 环境变量 → 若干候选位置 去解析。
+     */
+    private static final Path PACK = net.siniplise.noriosbackend.TestFixtures.worldPack().orElse(null);
 
     private WorldPack pack;
 
     @BeforeAll
     void loadRealPack() {
-        Assumptions.assumeTrue(Files.isRegularFile(PACK), "本机没有真实世界包，跳过：" + PACK);
+        Assumptions.assumeTrue(PACK != null,
+                net.siniplise.noriosbackend.TestFixtures.howToFix("live_world_pack.json"));
         pack = new WorldPack(PACK);
         log.info("真实世界包规模：artFacts={} fileGates={} fileDownloads={} threadFacts={} threadMsgs={} "
                         + "msgFacts={} recoveryCodes={}",

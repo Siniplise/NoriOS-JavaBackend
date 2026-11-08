@@ -53,3 +53,6 @@ tools/golden/node_modules/
 
 # 运维脚本的备份目录（nori-admin.bat archive 写的，含她的真实记忆，绝不入库）
 /_bak/
+
+#Nori Bundle
+public/
