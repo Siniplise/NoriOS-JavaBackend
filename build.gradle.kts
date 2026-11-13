@@ -100,6 +100,14 @@ tasks.named<JavaExec>("bootRun") {
 
 tasks.withType<JavaCompile>().configureEach {
     options.encoding = "UTF-8"
+    // ★ 字节码目标降到 21（不是工具链版本）。
+    //   工具链仍然是 JDK 25（见 java.toolchain，构建要求不变）；
+    //   但「产出物能不能跑」取决于**字节码版本**，而代码里只用到 Java 21 的 API
+    //   （虚拟线程 Thread.ofVirtual），所以没有理由让 jar 只能在 25 上跑。
+    //   --release 21 会连 API 面也一起校验（比 -source/-target 严格：后者能编过
+    //   却让 25 的新方法溜进 21 的字节码里，运行期才 NoSuchMethodError）。
+    //   收益：一个 jar 在 JDK 21 / 22 / 23 / 24 / 25 上都能直接启动。
+    options.release = 21
     // -Xlint:all 把「可能有问题」的地方提前暴露；-processing 关掉注解处理器告警噪音
     options.compilerArgs.addAll(listOf("-Xlint:all", "-Xlint:-serial", "-Xlint:-processing"))
     // log4j-core 的注解处理器会检查 GraalVM 元数据参数，不填就刷警告
@@ -118,6 +126,17 @@ tasks.withType<Test>().configureEach {
     val testData = layout.buildDirectory.dir("test-data").get().asFile
     doFirst { testData.deleteRecursively() }
     systemProperty("nori.save.dir", testData.resolve("saves").absolutePath)
+
+    // ★ 把 -Dnori.test.* 从 Gradle 的 JVM 透传进测试 JVM。
+    //   不加这段等于 TestFixtures 的「属性入口」是假的：命令行写
+    //   ./gradlew test -Dnori.test.worldPack=... 时，这个 -D 只落在 Gradle
+    //   自己的 JVM 上，fork 出去的测试 JVM 看不到，于是照旧跳过 ——
+    //   而且跳过不报错，你会以为"参数没生效是因为路径写错了"，白查很久。
+    //   环境变量（NORI_TEST_*）不需要转发，子进程天然继承。
+    listOf("nori.test.worldPack", "nori.test.scriptLines").forEach { key ->
+        providers.systemProperty(key).orNull?.let { systemProperty(key, it) }
+    }
+
     testLogging {
         events("failed", "skipped")
         exceptionFormat = TestExceptionFormat.FULL

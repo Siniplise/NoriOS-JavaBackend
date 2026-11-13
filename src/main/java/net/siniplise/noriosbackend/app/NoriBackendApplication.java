@@ -108,12 +108,29 @@ public class NoriBackendApplication {
                 System.getProperty("nori.game.driver", "<未设置>"));
     }
 
+    /**
+     * 最低运行 JDK。
+     *
+     * <h2>为什么是 21，不是构建用的 25</h2>
+     * 构建工具链是 JDK 25（见 {@code build.gradle.kts}），但**运行要求取决于字节码版本**，
+     * 而 {@code options.release = 21} 把产出固定在 21。代码里只用到 Java 21 的 API
+     * （虚拟线程 {@code Thread.ofVirtual}），没有 22+ 的东西
+     * ⇒ 没有理由让打出来的 jar 只能在 25 上跑。
+     *
+     * <p>一个 jar 要能"拷到别的机器直接起"，门槛就得跟字节码一致：
+     * 定 25 会让 21/22/23/24 的机器全部拒绝启动，而它们其实跑得动。
+     */
+    private static final int MIN_JDK = 21;
+
     private static void checkJdk() {
-        String feature = String.valueOf(Runtime.version().feature());
+        int feature = Runtime.version().feature();
         log.info("nori-backend | JVM {} ({})", Runtime.version(), System.getProperty("java.vm.name"));
-        if (!"25".equals(feature)) {
-            // 宁可启动即失败，也不要悄悄跑在别的 JDK 上（与「缺 key 显式报错」同一原则）
-            throw new IllegalStateException("expect JDK 25, but got " + feature);
+        if (feature < MIN_JDK) {
+            // 宁可启动即失败，也不要悄悄跑在别的 JDK 上（与「缺 key 显式报错」同一原则）。
+            // 低于 21 会缺虚拟线程等 API，硬跑只会在运行期炸在某个不相干的地方。
+            throw new IllegalStateException(
+                    "需要 JDK " + MIN_JDK + " 或更高，当前是 " + feature
+                            + "。这个 jar 的字节码目标是 " + MIN_JDK + "。");
         }
     }
 

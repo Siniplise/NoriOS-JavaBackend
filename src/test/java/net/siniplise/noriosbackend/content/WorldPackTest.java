@@ -104,9 +104,53 @@ class WorldPackTest {
 
         @Test
         @DisplayName("解锁批次 = 最早的 signal 工件 surfacedAt + 5 分钟余量")
-        void sigUnlockBatch() {
-            // 包里 signal_thread/message 最早的 surfacedAt 是 1790415935980，dm1 更晚（1790417690065）
-            assertThat(pack.sigUnlockBatch()).isEqualTo(1790416235980L);
+        void sigUnlockBatch() throws Exception {
+            // ★ 这里**不写死某个包的数字**。
+            //   原来写死 1790416235980L（对应旧包最早的 surfacedAt 1790415935980），
+            //   但世界包是外部数据、会换版本（2026-11-14 换到新包后这句就红了：
+            //   expected 1790416235980 but was 1790747196624）。
+            //   写死常量的测试验的是"某个特定包"，不是"这段逻辑对不对"。
+            //
+            //   现在改成：用测试自己的一段**独立解析**算出期望值，再和 WorldPack 的派生结果比。
+            //   独立解析是关键 —— 若直接调 pack 的中间结果来算期望，就成了用实现验证实现。
+            //   验的仍然是关系：取的是**最早**（不是最晚/第一个）+ 余量恰好 5 分钟。
+            long earliest = earliestSignalSurfacedAt(PACK);
+            assertThat(earliest).as("包里应当有 signal 工件的时间戳").isPositive();
+            assertThat(pack.sigUnlockBatch())
+                    .as("应当是最早的 surfacedAt(%d) + 5 分钟", earliest)
+                    .isEqualTo(earliest + 300_000L);
+        }
+
+        /**
+         * 独立递归解析世界包，找出 {@code signal_thread} / {@code signal_message} 里最早的
+         * {@code surfacedAt}（毫秒）。
+         *
+         * <p>刻意不走 {@link WorldPack} 的加载逻辑：这个数字要当**期望值**用。
+         */
+        private static long earliestSignalSurfacedAt(Path packFile) throws Exception {
+            tools.jackson.databind.JsonNode doc =
+                    new tools.jackson.databind.ObjectMapper().readTree(Files.readString(packFile));
+            long[] min = {Long.MAX_VALUE};
+            walk(doc, min);
+            return min[0] == Long.MAX_VALUE ? 0L : min[0];
+        }
+
+        private static void walk(tools.jackson.databind.JsonNode node, long[] min) {
+            if (node == null) {
+                return;
+            }
+            if (node.isObject()) {
+                String type = node.path("type").isString() ? node.path("type").asString() : "";
+                if ("signal_thread".equals(type) || "signal_message".equals(type)) {
+                    tools.jackson.databind.JsonNode ts = node.path("surfacedAt");
+                    if (ts.isNumber()) {
+                        min[0] = Math.min(min[0], ts.asLong());
+                    }
+                }
+                node.forEach(child -> walk(child, min));
+            } else if (node.isArray()) {
+                node.forEach(child -> walk(child, min));
+            }
         }
 
         @Test
