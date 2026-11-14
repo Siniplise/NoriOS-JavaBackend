@@ -4,7 +4,6 @@ import java.security.SecureRandom;
 import java.util.Base64;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.MediaType;
@@ -43,42 +42,36 @@ public class LocalArcadeController {
 
     private static final SecureRandom RANDOM = new SecureRandom();
 
-    /** 已签发的票（ticket → 签发时刻）。带上限，防止长时间运行后无限增长。 */
-    private final Map<String, Long> tickets = new ConcurrentHashMap<>();
-
-    private static final int MAX_TICKETS = 4096;
-
-    public LocalArcadeController() {
-        log.info("arcade: 本地 arcade 模式已启用（ticket / entry-status 由我们自己应答）");
+    public LocalArcadeController(ArcadeMode mode) {
+        // ★ 这行只在**真的接管**时才说"已接管"（2026-11-15 修）。
+        //   原先无论模式如何都打"本地 arcade 模式已启用"，于是日志里同时出现
+        //   「模式 = 转发上游」和「本地模式已启用」两句自相矛盾的话 ——
+        //   我照日志判断时被它误导过一次，以为参数生效了。
+        //   日志第一原则：**不能自相矛盾**，宁可少说一句。
+        if (mode != null && mode.isLocal()) {
+            log.info("arcade: 本地实现已接管（ticket / entry-status / WS 由我们自己应答）");
+        } else {
+            log.debug("arcade: 本地实现已就绪但**未启用**（仍转发上游）");
+        }
     }
 
     /**
      * 签发 WS 票。
      *
-     * <p>为什么还要记账而不是随便返回一个常量：票会进子协议
-     * （{@code arcade.v1, ticket.<票>}），上游若校验就必须是真签发的；
-     * 我们自己的 WS 也会核一次，顺手挡住乱连。
-     * 内容用随机串而非 JWT：前端不解析，没必要引入签名依赖。
+     * <p>前端只要求是**非空字符串**（原样塞进子协议 {@code ticket.<票>}，内容不解析），
+     * 所以不需要 JWT/签名，随机串就够。
+     *
+     * <p>也**不做服务端记账/核销**：本地单用户，WS 握手并不校验票；
+     * 之前那版为"以后可能校验"存了一张 Map，属于假实现（该逻辑从没被调用），已删。
+     * 哪天真要校验，应该在 WS 握手处按 sessionId 绑一次，而不是在这里攒票。
      */
     @PostMapping(path = "/api/arcade/ws-ticket", produces = MediaType.APPLICATION_JSON_VALUE)
     public Mono<Map<String, String>> ticket() {
         byte[] raw = new byte[24];
         RANDOM.nextBytes(raw);
         String ticket = Base64.getUrlEncoder().withoutPadding().encodeToString(raw);
-        if (tickets.size() >= MAX_TICKETS) {
-            // 简单清理：按时间丢掉最旧的一半。票本身很短命（连接建立后就不再需要），
-            // 这里只是防止长期运行的进程把内存慢慢吃掉。
-            long cutoff = System.currentTimeMillis() - 10 * 60_000L;
-            tickets.entrySet().removeIf(e -> e.getValue() < cutoff);
-        }
-        tickets.put(ticket, System.currentTimeMillis());
         log.debug("arcade: 签发票 {}…", ticket.substring(0, 8));
         return Mono.just(Map.of("ticket", ticket));
-    }
-
-    /** 核销一张票（一次性）。 */
-    public boolean consume(String ticket) {
-        return ticket != null && tickets.remove(ticket) != null;
     }
 
     /**

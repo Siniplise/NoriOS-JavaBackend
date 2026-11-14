@@ -1,7 +1,7 @@
 package net.siniplise.noriosbackend.arcade;
 
-import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -40,8 +40,10 @@ import tools.jackson.databind.node.ObjectNode;
  *
  * <h2>设计约束</h2>
  * <ul>
- *   <li><b>状态放在实例上</b>：一条连接一个实例，不用全局单例。
- *       我们调试时常同时开两个标签页，共享状态会互相污染。</li>
+ *   <li><b>世界状态放在实例上，而 handler 是单例</b>：{@code GatewayWebSocketConfig} 的映射里
+ *       只 {@code new} 一次，所以**所有连接共享同一个世界**（这正是上游语义：同一世界可重连、
+ *       可同时开多个标签页）。反过来说，{@code mounted} 必须用并发容器，
+ *       不能假设"只有一条连接在改它"。</li>
  *   <li><b>不认识的类型不抛错</b>：只记 debug 然后忽略。抛错会直接断连，
  *       而前端断连后是重连风暴 —— 比"少做一件事"糟得多。</li>
  *   <li><b>pong 必须回</b>：前端靠它判活；不回会被当成死连接。</li>
@@ -53,10 +55,21 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
 
     private static final JsonMapper MAPPER = JsonMapper.builder().build();
 
+    /**
+     * 新世界各运行时的初始版本号。
+     *
+     * <p>golden 里两种都出现过：新世界是 {@code 0/0}，推进过一次的世界是 {@code 1/1}
+     * （2026-10-31 第二轮录制就是 1/1，chat 甚至是 23/23 —— 版本由上游按世界单调递增）。
+     * 所以我们固定给 1 是**合法形状**，不是猜的；关键是三处（world_joined /
+     * cartridge_mounted / dispatch_ack）必须报同一个值，否则客户端会认为有未收到的推进。
+     */
+    private static final int INITIAL_VERSION = 1;
+
     private final String worldId = LocalArcadeController.newWorldId();
 
-    /** 已挂载的卡带 → 状态。目前两个：manifold.web（桌面）、chat（对话）。 */
-    private final Map<String, ObjectNode> mounted = new LinkedHashMap<>();
+    /** 已挂载的卡带 → 状态。目前两个：manifold.web（桌面）、chat（对话）。
+     *  用并发容器：handler 是单例，多连接会并发读写（见类注释的设计约束）。 */
+    private final Map<String, ObjectNode> mounted = new ConcurrentHashMap<>();
 
     public LocalArcadeWebSocket() {
         // 出生就带着这两个卡带，与 upstream 真实行为一致（golden 的 world_joined 里就有）
@@ -121,7 +134,8 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
                 String cid = node.path("cartridgeId").asString("");
                 String reqId = node.path("requestId").asString("");
                 ObjectNode state = mounted.get(cid);
-                if (state == null) {
+                boolean alreadyMounted = state != null;
+                if (!alreadyMounted) {
                     // 没预置过的卡带：给一份**最小合法 state**，而不是空对象。
                     // 空对象会让前端读 `settings.difficulty` 时抛
                     // "Cannot read properties of undefined"，整窗显示"内容加载失败"（实测）。
@@ -133,8 +147,11 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
                         mounted.put(cid, state);
                     }
                 }
-                reply.accept(mountedMsg(cid, reqId, state, false).toString());
-                reply.accept(mountedMsg(cid, reqId, state, true).toString());
+                // golden：world_joined 里已有的两条是 "already_mounted"，
+                // 第一次挂载的游戏（pictionary 记录）是 "created"。别一律写死。
+                String transition = alreadyMounted ? "already_mounted" : "created";
+                reply.accept(mountedMsg(cid, reqId, state, transition, false).toString());
+                reply.accept(mountedMsg(cid, reqId, state, transition, true).toString());
             }
             case "unmount_cartridge" -> {
                 String cid = node.path("cartridgeId").asString("");
@@ -146,13 +163,7 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
                 out.put("requestId", node.path("requestId").asString(""));
                 reply.accept(out.toString());
             }
-            case "ping" -> {
-                ObjectNode pong = MAPPER.createObjectNode();
-                pong.put("type", "pong");
-                pong.put("serverId", "nori-local-java");
-                pong.put("now", System.currentTimeMillis());
-                reply.accept(pong.toString());
-            }
+            case "ping" -> reply.accept(pong().toString());
             case "open_media" -> {
                 // 媒体通道是独立 WS；这条只在主通道上表示"我要开音频"。
                 // 我们暂不下发服务端音频帧，回一条 ack 表态即可。
@@ -188,8 +199,12 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
      * {@code success:true / committed:false} —— 语义是"收到了、但局面没变"。
      * 比回 {@code success:false} 好：后者会让前端弹"操作被拒绝"，
      * 而"没变化"是合法状态。
+     *
+     * <p>{@code headVersion} 报当前头版本（{@link #INITIAL_VERSION}）。
+     * {@code committedVersion} 只在 {@code committed:true} 时才带 —— golden 里
+     * {@code committed:false} 的那一帧确实没有它，多带一个反而与真实形状分叉。
      */
-    private void dispatchAck(JsonNode node, Consumer<String> reply) {
+    void dispatchAck(JsonNode node, Consumer<String> reply) {
         ObjectNode ack = MAPPER.createObjectNode();
         ack.put("type", "dispatch_ack");
         ack.put("worldId", worldId);
@@ -197,7 +212,7 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
         ack.put("requestId", node.path("requestId").asString(""));
         ack.put("success", true);
         ack.put("committed", false);
-        ack.put("headVersion", 1);
+        ack.put("headVersion", INITIAL_VERSION);
         ack.putObject("result");
         reply.accept(ack.toString());
         log.debug("arcade: dispatch 已确认（未执行）cartridge={} cmd={}",
@@ -205,9 +220,29 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
                 node.path("cmd").path("type").asString("?"));
     }
 
+    /** 心跳回执。{@code serverId} 照 golden 写死（客户端不解析，但契约里是这个名字）。 */
+    static ObjectNode pong() {
+        ObjectNode pong = MAPPER.createObjectNode();
+        pong.put("type", "pong");
+        pong.put("serverId", "nori-local-arcade");
+        pong.put("now", System.currentTimeMillis());
+        return pong;
+    }
+
     // ── 报文构造 ─────────────────────────────────────────────
 
-    private ObjectNode worldJoined(String mediaGrant) {
+    /**
+     * 每个卡带归属的可见性护栏。
+     *
+     * <p>golden 实测：{@code manifold.web} 是 {@code "player"}，{@code chat}（及游戏卡带）
+     * 是 {@code "ui"}。客户端会把它原样放进 {@code advance_visibility_fence} 上行，
+     * 所以不能两个卡带都写 {@code "ui"}。
+     */
+    static String fenceIdFor(String cartridgeId) {
+        return "manifold.web".equals(cartridgeId) ? "player" : "ui";
+    }
+
+    ObjectNode worldJoined(String mediaGrant) {
         ObjectNode root = MAPPER.createObjectNode();
         root.put("type", "world_joined");
         ObjectNode world = root.putObject("world");
@@ -218,9 +253,9 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
             mc.put("cartridgeId", e.getKey());
             ArrayNode rts = mc.putArray("runtimes");
             ObjectNode rt = rts.addObject();
-            rt.put("visibilityFenceId", "ui");
-            rt.put("headVersion", 1);
-            rt.put("visibleVersion", 1);
+            rt.put("visibilityFenceId", fenceIdFor(e.getKey()));
+            rt.put("headVersion", INITIAL_VERSION);
+            rt.put("visibleVersion", INITIAL_VERSION);
             rt.set("state", e.getValue());
         }
         ObjectNode sess = root.putObject("session");
@@ -229,8 +264,8 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
         return root;
     }
 
-    private ObjectNode mountedMsg(String cartridgeId, String requestId,
-                                  ObjectNode state, boolean withRequestId) {
+    ObjectNode mountedMsg(String cartridgeId, String requestId,
+                          ObjectNode state, String transition, boolean withRequestId) {
         ObjectNode root = MAPPER.createObjectNode();
         root.put("type", withRequestId ? "cartridge_mounted_ack" : "cartridge_mounted");
         root.put("worldId", worldId);
@@ -238,12 +273,12 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
         if (withRequestId) {
             root.put("requestId", requestId);
         }
-        root.put("transition", "already_mounted");
+        root.put("transition", transition);
         ArrayNode rts = root.putArray("runtimes");
         ObjectNode rt = rts.addObject();
-        rt.put("visibilityFenceId", "ui");
-        rt.put("headVersion", 1);
-        rt.put("visibleVersion", 1);
+        rt.put("visibilityFenceId", fenceIdFor(cartridgeId));
+        rt.put("headVersion", INITIAL_VERSION);
+        rt.put("visibleVersion", INITIAL_VERSION);
         rt.set("state", state);
         return root;
     }
@@ -256,8 +291,12 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
      *
      * <p>但 {@code variables} 里的几个键必须给：前端读它们时不判空
      * （`chip.heat`、`gameStats` 之类），缺了会直接抛。形状照抄 golden，值给中性默认。
+     *
+     * <p>{@code playerChatCount} 与 {@code idle}（闲屏的算力/碎片/遗产）是
+     * 2026-11-15 对照 golden 补的：三轮录制的 {@code world_joined} 里都有它们，
+     * 而 {@code IdleScreen} 会读 {@code idle.gemPowerUnlocked} 之类。空世界不等于缺字段。
      */
-    private static ObjectNode manifoldState() {
+    static ObjectNode manifoldState() {
         ObjectNode st = MAPPER.createObjectNode();
         st.putObject("facts");
         ObjectNode vars = st.putObject("variables");
@@ -276,11 +315,18 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
         chip.put("heat", 0);
         chip.put("coolAnchorMs", System.currentTimeMillis());
         vars.putArray("chipScans");
+        vars.put("playerChatCount", 0);
+        ObjectNode idle = vars.putObject("idle");
+        idle.put("maxCompute", 0);
+        idle.put("shards", 0);
+        idle.put("abdications", 0);
+        idle.put("gemPowerUnlocked", false);
+        idle.putArray("heritagesUnlocked");
         return st;
     }
 
     /** 对话卡带的初始状态：一条消息都没有，纯静音。 */
-    private static ObjectNode chatState() {
+    static ObjectNode chatState() {
         ObjectNode st = MAPPER.createObjectNode();
         st.putObject("operations");
         st.put("nextMessageId", 1);
@@ -310,7 +356,7 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
      * 真正开局时由 {@code dispatch(开始决斗)} 生成完整 game（见 docs/HANDOFF.md §6）。
      * 那需要卡带状态机，是独立的一步。
      */
-    private static ObjectNode initialStateFor(String cartridgeId) {
+    static ObjectNode initialStateFor(String cartridgeId) {
         return switch (cartridgeId) {
             // 难度取值来自 bundle：`Kr(["soldier","wizard","assassin"])`。
             // 只给**确认过**的卡带，其余回 null（空 state）——
