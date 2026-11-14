@@ -345,22 +345,59 @@ scheduleAfter(wait, () -> loop.run(() -> { ...落子... }));
 
 同一份局面，前端规则算"该玩家动"，它自己却禁用了手牌 ——
 前端的 `isMyTurn` / `legalActions` 与 `runtimeState` 不同步。
-诱因是 `[ScreenContainer] Missing screen config` 之后
-`[CakeDuelController] Destroyed` → `Attached`，重挂时漏了一次 `syncState`。
 
-两侧都不动 ⇒ 上游不再推帧 ⇒ **永远不自愈，只能 F5**。
+### 机制（2026-11-15 读 bundle 定位，不是猜的）
 
-**这不是 driver 判错**（driver 说"没轮到她"是对的），我们也改不了发行包。
-唯一的收获是**判据**：
+`NormalApp` 里 `CakeDuelController` 的 `onTransition` 是这样的：
+
+```js
+e.onTransition(({ version: i, transition: s, prev: o, next: a }) => {
+  (async () => {
+    const f = await (this.prePresentedByVersion.get(i) ?? Promise.resolve(YNe));
+    this.prePresentedByVersion.delete(i);
+    if (l === r && (this.syncState(d), await this.applyPostPresentEffects(...), ...))
+```
+
+**`syncState`（也就是 UI 拿到新局面）排在 `await f` 之后。**
+而 `f` 来自 `onHeadTransition` 里的 `waitForPrePresentedPacing(...)`，后者里有：
+
+```js
+const i = this.buildChallengeBoutEndBanner(e);
+i && (await sS(i), ...)     // sS = 入队一条 banner，等它被「推进」才 resolve
+```
+
+`sS` 的 Promise 只有在 **UI 组件调用 `advanceBanner()`**（`BANNER_DURATION` 到期）时才 resolve。
+所以链路是：
+
+```
+banner 没被渲染/推进  ⇒  sS 永不 resolve  ⇒  f 永不 resolve
+  ⇒  onTransition 的 async 体卡在 await
+  ⇒  syncState 永不执行  ⇒  UI 停在旧局面（isMyTurn/legalActions 都是旧的）
+  ⇒  玩家点不了；driver 按新局面算"该玩家动"所以也不动
+  ⇒  死锁，只能 F5（重挂时 attach 里那句 syncState 会补上）
+```
+
+**为什么 banner 会推不动**：先出现
+`[ScreenContainer] Missing screen config for cakeduel:game:N` →
+`[CakeDuelController] Destroyed` → `Attached`。窗口容器在 instanceId 与 screen 配置
+对不上的那一瞬间渲染成 `null`，banner 组件不在树上，自然没人 `advanceBanner()`。
+
+### 我们做了什么 / 没做什么
+
+- **没改**发行包（那里一行都不能动）。
+- 能做的只有：把死锁**认出来**，别在 driver 侧瞎改。判据：
 
 ```
 frontendSaysPlayerTurn == true  但  uiTurnText 不含"你的…"
 ```
 
-`tools/probe-cake-fiber.js` 一条命令就能读出来。**别只看截图** —— 我曾经把
-"手牌看着是亮的"当成可操作，实际 `cursor` 是 `not-allowed`，白绕一大圈。
+`node tools/cake-doctor.js` 一条命令就能读出这组信号。它会给"前端自己僵住"这个结论。
 
-另测：**Esc 回桌面再进卡带会丢掉当前对局**（回到难度选择页），不能当缓解。
+- **别只看截图**：我曾把"手牌看着是亮的"当成可操作，实际 `cursor` 是 `not-allowed`，
+  白绕一大圈。判据要看 `handCursor`。
+- 另测：**Esc 回桌面再进卡带会丢掉当前对局**（回到难度选择页），不能当缓解。
+- **F5 是有效的**：局面在服务端，刷新只是重挂前端；实测刷新后立刻恢复
+  （`cursor=auto`、合法动作齐全、比分与手牌都在）。
 
 ---
 
