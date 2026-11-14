@@ -124,6 +124,54 @@ class CakeduelCodenamesDriverTest {
     }
 
     @Test
+    @DisplayName("★★ 蛋糕对决：她思考期间 head 已推进 ⇒ 丢弃过期指令并按最新局面重判")
+    void discardsStaleHeadAndRedrives() {
+        // 真机 2026-11-15：v=23 轮到她 block（head=23），大脑想了 1.1 秒；
+        // 这期间上游推了 v=24（phase=review），head 变 24。
+        // 若还拿 head=23 发 ⇒ 上游期望 24，**静默丢弃**（不回 ack、不报错），
+        // 现象是"她说了话、日志说已发出，牌面却不动"。
+        List<String> sent = new ArrayList<>();
+        AtomicInteger asks = new AtomicInteger();
+        UpstreamChannels channels = new UpstreamChannels();
+        channels.register(t -> { sent.add(t); return true; });
+
+        // 第一次问：在「问她」的那一刻把局面推到她不该动（review），模拟真实竞态。
+        GameDriverService[] holder = new GameDriverService[1];
+        GameBrain brain = req -> {
+            asks.incrementAndGet();
+            if (asks.get() == 1) {
+                // 反问期间上游推进：review + 玩家（0）行动 ⇒ 她这条动作必须作废
+                holder[0].observe(transition("cakeduel", 24,
+                        "{\"phase\":\"review\",\"attackerIndex\":0,"
+                                + "\"players\":[{\"hand\":[0]},{\"hand\":[3]}],"
+                                + "\"cardList\":[\"soldier\",\"archer\",\"wizard\",\"defender\"]}"));
+            }
+            return Mono.just(GameTurnReply.parse(
+                    MAPPER.readTree("{\"ok\":true,\"actions\":[\"claim:0\"],\"lines\":[],\"emotion\":\"neutral\"}"), 50));
+        };
+
+        GameDriverService svc = new GameDriverService(brain,
+                new UpstreamChannels.InjectorHolder(channels), Runnable::run);
+        holder[0] = svc;
+        svc.setEnabled(true);
+        svc.setPacingEnabled(false);
+
+        svc.observe("{\"type\":\"cartridge_mounted\",\"cartridgeId\":\"cakeduel\","
+                + "\"runtimes\":[{\"visibilityFenceId\":\"ui\",\"headVersion\":22}]}");
+        svc.observe(transition("cakeduel", 23,
+                "{\"phase\":\"block\",\"attackerIndex\":0,"
+                        + "\"attackingClaim\":{\"claim\":\"soldier\"},"
+                        + "\"players\":[{\"hand\":[0]},{\"hand\":[3]}],"
+                        + "\"cardList\":[\"soldier\",\"archer\",\"wizard\",\"defender\"]}"));
+
+        assertThat(asks.get()).as("第一帧要问她").isEqualTo(1);
+        assertThat(sent)
+                .as("head 已经推进到 24，拿 23 发必然被静默丢弃 ⇒ 一条都不该发")
+                .isEmpty();
+        assertThat(asks.get()).as("丢弃后要按最新局面重判（review 不轮到她 ⇒ 不会再问）").isEqualTo(1);
+    }
+
+    @Test
     @DisplayName("蛋糕对决：bout_end 相位没人该动 ⇒ 不问")
     void cakeBoutEnd() {
         Harness h = harness("pass");

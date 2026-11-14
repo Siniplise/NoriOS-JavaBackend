@@ -1034,6 +1034,30 @@ public final class GameDriverService {
                             log.warn("game: 不知道 {} 的 headVersion，放弃发指令", cart);
                             return;
                         }
+                        // ★★ 发之前再看一眼 head 有没有变（2026-11-15 真机）。
+                        //
+                        //   `head` 是**问大脑那一刻**的快照，而她这一想就是 1~2 秒；
+                        //   这期间上游可能已经把局面推进了（实测 v=23 block → v=24 review，
+                        //   353ms 后 blockingClaim 就已经有值）。此时两条路都是错的：
+                        //     · 拿旧 head=23 发 ⇒ 上游期望 24，**静默丢弃**（不报错、不回 ack）
+                        //     · 拿新 head=24 发 ⇒ 相位已经变了，等于把过期动作硬塞进去
+                        //   ⇒ 唯一正确的做法是**丢掉这条并按最新局面重判**。
+                        //
+                        //   不加这一条时现象是"她说了话、日志说已发出，但牌面没动"，
+                        //   而日志里一切正常 —— 极难归因。
+                        Integer current = heads.head(cart);
+                        if (current != null && current > head) {
+                            log.info("game: 她思考期间局面已推进（head {} → {}），丢弃这条并按最新局面重判",
+                                    head, current);
+                            askedAt.remove(cart);          // 否则同样的 version 会被去重挡掉
+                            lastDrivenSig.remove(cart);    // 让重判不被指纹拦住
+                            final int nowHead = current;
+                            loop.run(() ->
+                                    // 传空 tr：这一帧的 events 已经处理过（静默窗口就是它开的），
+                                    // 重判只需要"最新缓存的 gameState + 最新 head"。
+                                    drive(cart, MAPPER.createObjectNode(), nowHead));
+                            return;
+                        }
                         boolean ok = injector.injectRaw(buildDispatch(cart, cmds.get(0), head));
                         log.info("game: {} 发出 {} → {} (head={})", ok ? "已" : "未", cart, cmds.get(0), head);
                     } catch (RuntimeException e) {
@@ -1321,7 +1345,13 @@ public final class GameDriverService {
         body.put("visibilityFenceId", fences.getOrDefault(cart, "ui"));
         body.put("cmd", cmd);
         body.put("expectedHeadVersion", headVersion);
-        body.put("requestId", UUID.randomUUID().toString());
+        String requestId = UUID.randomUUID().toString();
+        body.put("requestId", requestId);
+        // ★ 每条 dispatch 记下 requestId：上游对 headVersion 不对的 dispatch **静默丢弃**，
+        //   只有拿 requestId 去和 dispatch_ack 对账，才能区分"我们发了/被丢了/根本没发"。
+        //   2026-11-15 踩过：局面在我们发出指令之前就已经推进（blockingClaim 已被填），
+        //   没有 requestId 就只能靠时间戳猜是谁发的。
+        log.debug("game: dispatch {} head={} req={} cmd={}", cart, headVersion, requestId, cmd);
         try {
             return MAPPER.writeValueAsString(body);
         } catch (RuntimeException e) {

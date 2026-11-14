@@ -34,34 +34,40 @@ class PacerTest {
     }
 
     @Test
-    @DisplayName("★ 质疑揭示静默必须 ≥ 前两个常量之和（1000+3000），不能「留余量」留成负数")
+    @DisplayName("★ 质疑揭示静默必须覆盖完整动画（实测 7.8s，不是常量相加的 4s）")
     void afterRevealMs() {
-        // 前端 bundle 的真实常量（NormalApp-*.js → PNe）：
-        //   CHALLENGE_PRE_REVEAL_PAUSE 1000 + CHALLENGE_REVEAL_HOLD 3000 = 4000
-        //   另有 CHALLENGE_FLIP_STAGGER 400（翻牌错开）
+        // ★ 这条测试被现实纠正过两次，记下来免得又退回去：
         //
-        // ★ 这里原来断言 `>= 4000 - 500`，于是 3600 也能过测试 —— 而 3600 是**提前** 400ms，
-        //   注释却写着"留一点余量"。测试给了宽容度，缺口就被盖住了：
-        //   它只在 drive() 入口用（等完还要问大脑 ~1s，侥幸够），
-        //   一旦有第二条"回复已到手、只等动画"的路径就必然抢。
-        //   现在两条路径共用，判据必须是**硬下限**。
+        //   第一版：3600，注释写"前端 ≈4000，取 3600 留一点余量"——比 4000 短，是提前不是余量。
+        //   第二版：4400（1000 PRE_REVEAL + 3000 REVEAL_HOLD + 400 翻牌），看起来"按常量算了"。
+        //
+        //   两版都错在同一件事：**只算了「质疑!」+「揭示停留」，没算后面的横幅**。
+        //   bundle 里 BANNER_DURATION=2000 是另外两段（胜负横幅、第 N 局横幅）。
+        //
+        //   实测（tools/measure-cake-animation.js，每 150ms 采样页面文本）：
+        //     6454ms 「质疑！」 → 9609ms「失败」 → 11699ms「第 3 局」 → 12101ms 消失
+        //     → 14232ms 完全干净
+        //   ⇒ 到「第 N 局」消失 5647ms，到干净 7778ms。
+        //
+        //   所以判据不能是"照着常量算够不够"，而是**硬下限 7800**：
+        //   常量可以改，动画不会因为我们改了常量就变短。
         assertThat(Pacer.AFTER_REVEAL_MS)
-                .as("必须覆盖 PRE_REVEAL_PAUSE(1000) + REVEAL_HOLD(3000)")
-                .isGreaterThanOrEqualTo(4000);
+                .as("必须覆盖实测的完整动画 7778ms（含胜负与第N局横幅）")
+                .isGreaterThanOrEqualTo(7778);
     }
 
     @Test
     @DisplayName("★ 配置值小于动画总时长 ⇒ 自动抬到下限（不信任配置）")
     void afterRevealClampsUp() {
-        // 真机上 IDEA 配的就是 3000，比前端 4000 还短。
-        // 让人记住"不能小于 4000"不现实 ⇒ 代码兜住：配小抬起来，配大照用。
+        // 真机上 IDEA 配的就是 3000（甚至连常量算出来的 4400 都不够）。
+        // 让人记住"不能小于 7800"不现实 ⇒ 代码兜住：配小抬起来，配大照用。
         // 调大是安全的（最多显得在思考）；调小会把前端过渡顶掉，日志上却是"已发出"，极难归因。
-        assertThat(Pacer.revealMs("3000")).as("配 3000 必须被抬到 4400").isEqualTo(4400);
-        assertThat(Pacer.revealMs("3600")).as("老默认值也不够").isEqualTo(4400);
-        assertThat(Pacer.revealMs("5000")).as("配得更大就照用").isEqualTo(5000);
-        assertThat(Pacer.revealMs(null)).as("没配用默认").isEqualTo(4400);
-        assertThat(Pacer.revealMs("abc")).as("脏值退回默认，不能抛").isEqualTo(4400);
-        assertThat(Pacer.AFTER_REVEAL_MS).isGreaterThanOrEqualTo(4000);
+        assertThat(Pacer.revealMs("3000")).as("配 3000 必须被抬到下限").isEqualTo(7800);
+        assertThat(Pacer.revealMs("4400")).as("按常量算的 4400 也不够（少算了两段横幅）").isEqualTo(7800);
+        assertThat(Pacer.revealMs("9000")).as("配得更大就照用").isEqualTo(9000);
+        assertThat(Pacer.revealMs(null)).as("没配用默认").isEqualTo(7800);
+        assertThat(Pacer.revealMs("abc")).as("脏值退回默认，不能抛").isEqualTo(7800);
+        assertThat(Pacer.AFTER_REVEAL_MS).isGreaterThanOrEqualTo(7778);
     }
 
     @Test
