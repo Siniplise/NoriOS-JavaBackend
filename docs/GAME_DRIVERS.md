@@ -173,11 +173,20 @@ if (mh != null && mh.isArray()) { ... }
 | 形状 | 例 | 谁这么推 |
 |---|---|---|
 | 整块替换 | `{op:"replace", path:"/gameState", value:{…完整局面…}}` | chess（实测） |
-| 细粒度增量 | `{op:"replace", path:"/gameState/phase", value:"block"}`、`/gameState/players/0/hand` | cakeduel 等 |
+| 整块替换（**键名不同**） | `{op:"replace", path:"/game", value:{…}}` | **cakeduel**（实测 2026-11-14） |
+| 细粒度增量 | `{op:"replace", path:"/gameState/phase", value:"block"}`、`/gameState/players/0/hand` | 可能出现在任何卡带上 |
 
 旧实现只认 `path == "/gameState"` 或 `endsWith("/gameState")` ⇒ 遇到第二种**一个字段都拿不到**
 ⇒ 快照一直是 null ⇒ 所有判定直接放弃。而日志只会说一句"这一帧没有 /gameState"——
 看起来像上游没给局面，其实是**我们没接住**。
+
+**2026-11-14 更正**：这条原先写"cakeduel 推 `/gameState/phase`"——**错的**。
+抓帧实测 cakeduel 的局面键叫 **`game`**（顶层键 `config / game / settings / tutorial / lastError`），
+开局推的是 `[/config, /game, /settings]`，**一个 `/gameState` 都没有**。
+所以问题不只是"整块 vs 增量"，还有"键名各不相同"。
+现在键名清单集中在 `GameStatePatcher.STATE_KEYS = [gameState, game]`，
+patcher 与挂载读取共用一份，匹配按段且**长键优先**
+（`/gameState/phase` 不能被 `game` 先命中成 `pointer="State/phase"`）。
 
 **现在**：`GameStatePatcher` 按 JSON Pointer 把 patch **应用到缓存快照**上
 （整块替换 / 子路径 `replace` / `remove` 都支持；数组下标越界**不扩容**，宁可这条落空），
@@ -189,6 +198,39 @@ if (mh != null && mh.isArray()) { ... }
 JS 对子路径的处理是"值是个对象就浅合并进 `this.gs`"——它**根本没解析 pointer**，
 `/gameState/players/0/hand` 会被合并到错误的位置。那是权宜之计，不是意图。
 而且它不支持 `remove` ⇒ "牌从手牌里消失"永远残留在快照里，手牌越算越多。
+
+---
+
+## 0.7 ★ 四个卡带的真机验证状态（2026-11-14）
+
+| 卡带 | 局面键 | 真机验过 | 备注 |
+|---|---|---|---|
+| `chess` | `gameState`（整块） | ✅ 完整一局 | 挂载即驱动 / 换边 / 指纹去重都验过 |
+| `cakeduel` | **`game`**（整块） | ✅ 完整一轮 + 质疑揭示 | 揭示静默 4400ms，见 §0.8 |
+| `codenames` | `gameState`（整块） | ✅ 提示→猜中 | 见下 |
+| `pictionary` | `gameState`（含画布 PNG） | ✅ 带图猜词 | 她真的看懂了图（`img=yes`） |
+
+### `codenames` 的实测链路
+
+```
+我高亮「王后」「金字塔」→ 点 Send guess（数量自动=2）
+   ↓  上行 submitClue {word:"埃及", count:2}
+v=2 局面增量 1 条 → [/gameState]
+轮到她 cart=codenames 提示「埃及（2 个）」head=2 可选 27 个
+   ↓  大脑：acts=["cell:6","cell:20"]
+submitGuess cell=6 → 金字塔 → result: AGENT（猜中）
+她的话：「埃及的话，金字塔肯定有呀。塔也沾一点边，Nori猜这两个哦。」
+```
+
+**`可选 27 个` 不是格子数**：25 个未翻开的格子 + `end` + `clue` = 27。
+她猜完主动收手（`endTurn`），回合干净交回。
+
+### 一个 headless 下的 UI 坑（不是我们的 bug）
+
+森林寻宝给词界面的「数量」是个 Radix combobox：`.click()` 和真实鼠标点击都**不弹层**
+（DOM 里查不到 `role=option`，`data-radix-popper-content-wrapper` 数量为 0）。
+但**点宝箱卡片会按高亮数自动填数量** —— 所以走"点卡片 → Send guess"这条路即可，
+不必去点那个下拉框。
 
 ---
 
