@@ -38,6 +38,55 @@ TTS_PORT="${TTS_PORT:-8880}"
 STATE_DIR="${TMPDIR:-/tmp}/nori-stack"
 mkdir -p "$STATE_DIR"
 
+# ── 内存预检：这套栈会把 15G 机器顶到极限 ──────────────────────────────
+# ★ 2026-11-14 这台机器被 OOM 杀过一整轮（人格/TTS/Java/游戏全挂）。
+#   事后查到的实情：
+#     · swap 100% 满，zram 里压着 14.6G 原始数据、实际吃物理内存 4.5G
+#     · vm.swappiness = 150（常规上限 100）⇒ 内核极力把热数据换出去，
+#       然后在 zram 里压缩、再换回来，反复折腾
+#     · baloo_file_extr（KDE 文件索引）单进程 933MB，对这套栈毫无用处
+#   所以启动前先看一眼，不够就**明确报错**——总比跑到一半被 kill 好排查。
+mem_avail_mb() {
+  awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 99999
+}
+
+swap_used_pct() {
+  awk '/SwapTotal/{t=$2} /SwapFree/{f=$2} END{if(t>0) printf "%d", (t-f)*100/t; else print 0}' /proc/meminfo 2>/dev/null || echo 0
+}
+
+preflight_mem() {
+  avail="$(mem_avail_mb)"
+  sw="$(swap_used_pct)"
+  echo "  可用内存 ${avail}MB，swap 已用 ${sw}%"
+
+  # ★ swap 满要**独立报警**，不能只在"内存不足"时才提。
+  #   这台机器的 zram 压了 14.6G 原始数据、实占物理内存 4.5G；
+  #   swap 100% + MemAvailable 还有 2G 是最危险的组合：看着还有余量，
+  #   实际上任何一次突发（编译、开一局游戏）都会直接触发 OOM Killer。
+  if [ "$sw" -ge 95 ]; then
+    echo ""
+    echo "[警告] swap 已用 ${sw}%，几乎满了。"
+    echo "       zram 压缩后仍占物理内存 ⇒ 看起来'还有可用内存'，但已经在悬崖边。"
+    echo "       根因通常是 vm.swappiness 被调到 150（常规上限 100）——"
+    echo "       内核会把热数据也换出去，再在 zram 里压缩、换回来，反复折腾。"
+    echo "       root 可考虑：sysctl vm.swappiness=60"
+    echo ""
+  fi
+
+  if [ "$avail" -lt 800 ]; then
+    echo ""
+    echo "[警告] 可用内存只有 ${avail}MB。这套栈（人格+Java+游戏+Edge）至少要 1.2G。"
+    echo "       起得起但很可能中途被 OOM 杀掉，而症状是\"服务自己不见了\"，很难归因。"
+    echo ""
+    echo "       先腾内存（按收益排序，都不影响本项目）："
+    echo "         1) balooctl6 disable          # KDE 文件索引，实测单进程 933MB"
+    echo "         2) 关掉不用的日常浏览器窗口    # 33 个 msedge 进程里只有 1 个是我们的"
+    echo ""
+    echo "       继续启动？10 秒内 Ctrl-C 取消。"
+    sleep 10
+  fi
+}
+
 # ── 端口探测：用 http_code 而不是 curl 退出码 ─────────────────────────
 # ★ 这个环境里 curl 连接失败也返回 0（被包装过），
 #   所以 `if curl ...` 恒真 ⇒ 把"没起"误判成"已起"，最后打印"就绪"却一个都没跑。
@@ -129,6 +178,7 @@ echo "═══ 环境 ═══"
 echo "  .env             : ${ENV_USED:-（没找到，将只用当前环境变量）}"
 echo "  DEEPSEEK_API_KEY : $(mask "${DEEPSEEK_API_KEY:-}")"
 echo "  INWORLD_API_KEY  : $(mask "${INWORLD_API_KEY:-}")"
+preflight_mem
 echo ""
 
 if [ -z "${DEEPSEEK_API_KEY:-}" ]; then
