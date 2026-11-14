@@ -31,9 +31,63 @@
 |---|---|---|
 | 最短思考时间 | chess **2600** / codenames 1600 / cakeduel 1400 / pictionary 1200 | 从"轮到她"算起的总时长，不是额外延迟（大脑本身要 1~1.5s） |
 | 多步动作间隔 | **2200** | 森林寻宝一次产出"翻牌+收手"，连着发前端来不及播翻牌动画 |
-| 质疑揭示静默 | **3600** | 前端 `CHALLENGE_PRE_REVEAL_PAUSE 1000 + REVEAL_HOLD 3000 ≈ 4000`，这期间还禁用交互（玩家点不了） |
+| 质疑揭示静默 | **4400** | 前端 bundle 真实常量（`NormalApp-*.js` → `PNe`）：`PRE_REVEAL_PAUSE 1000 + REVEAL_HOLD 3000`，加翻牌错开 `FLIP_STAGGER 400`。这期间前端还禁用交互（玩家点不了） |
 
 **质疑静默是"等一会儿再来"而不是"跳过"**：跳过的后果是她一直不动，玩家会以为她卡了。
+
+### ★ 静默必须排在"轮到她"之前（2026-11-14 真机死锁）
+
+顺序错了会死锁，而且现象极具误导性：
+
+```
+质疑揭示那一刻：phase=attack，attackerIndex 还是**上一回合的值**
+  ⇒ 算出 actor=玩家 ⇒ 轮不到她 ⇒ return
+  ⇒ 静默分支根本没进 ⇒ 没有任何"结束后重判"的排程
+  ⇒ 上游也不再推帧 ⇒ 她永久不动
+```
+
+界面上手牌 `cursor: not-allowed`（玩家也动不了），日志只有一句
+"没轮到她（phase=attack attackerIndex=0）"——看着像判定逻辑错，
+其实是**这一刻的帧本来就是旧的**（新一轮的 `attackerIndex` 要等揭示动画之后才重算）。
+
+所以：静默检查提到 `isAgentTurn` **之前**，静默结束**无条件重判一次**。
+
+### ★ 发指令前还要二次兜（`afterRevealQuiet`）
+
+只在 `drive()` 入口挡是不够的。真实路径里她这一手的回复**可能早就在路上**
+（动画前就问过大脑），reply 回来时只判 `version` ⇒ 正好在揭示动画里把牌打出去。
+后果不只是抢跑：前端此时 `activeEffect` 禁用交互、动画自己在改视觉状态，
+指令挤进去容易把过渡顶掉 —— 表现成"卡在 Nori 正在想"，而日志上是"已发出"。
+
+`afterRevealQuiet(Runnable)` 在真正执行前再查一次剩余静默，不够就再排一轮
+（可重入，因为剩余时间会变：同一帧可能又检测到一次质疑）。
+
+**`afterRevealMs` 有硬下限**：`revealMs(raw)` 配得比 4400 小会**自动抬上来**。
+调大永远安全（最多显得在思考）；调小是破坏性的。别指望人记住这个数——
+IDEA 的 VM options 里就配过 3000，比前端 4000 还短。
+
+### ★ 局面键名因卡带而异
+
+| 卡带 | `runtimes[].state` 里的局面键 |
+|---|---|
+| chess | `gameState` |
+| **cakeduel** | **`game`**（顶层键是 `config / game / settings / tutorial / lastError`，**没有 gameState**） |
+
+集中定义在 `GameStatePatcher.STATE_KEYS`，patcher 与挂载读取共用。
+匹配按段且**长键优先**：`/gameState/phase` 不能被 `game` 先命中成 `pointer="State/phase"`。
+
+蛋糕开局推的 patch 是 `[/config, /game, /settings]`，一个 `/gameState` 都没有 ——
+只认 gameState 的话，她会**整局不动**，而日志只说"这一帧也没带 gameState"，
+看起来像上游没发数据。
+
+### ★ 判断"该谁动"别信界面文案
+
+界面「Nori 正在进攻」指的是**她那一方发起了进攻宣言**，不是在说该谁操作。
+`nX()` 里 `attackerIndex = _n(上一轮赢家)` —— 赢家转防守、**输家成为新攻击方**。
+
+客观信号是**手牌 `cursor`**：`not-allowed` = 玩家不能出牌 = 轮不到玩家。
+排障时把 `attackerIndex` + `players`（手牌数/蛋糕数）一起打出来对照，
+别只打一句"没轮到她"。
 
 **延迟之后必须重新校验**：等 2.6 秒的这段时间里局面可能已经变了
 （玩家抢先动了、上游推了别的 transition）。所以发之前要比一次 `version`，
