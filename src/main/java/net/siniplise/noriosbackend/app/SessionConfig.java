@@ -35,8 +35,19 @@ public class SessionConfig {
      */
     @Bean
     public ScriptTable scriptTable(ConfigLoader.Loaded loaded) {
-        Path file = Path.of(loaded.config().script().linesFile());
+        String configured = loaded.config().script().linesFile();
+        Path file = Path.of(configured);
         if (!Files.isRegularFile(file)) {
+            // ★ 跨平台迁移最常见的坑，值得单独一句话：
+            //   `C:/Users/x/...` 在 Windows 上是绝对路径，在 Linux/macOS 上却是**相对路径**
+            //   （没有以 / 开头）⇒ Path.of 认为它是相对的 ⇒ 跟工作目录拼在一起，
+            //   日志里出现 `.../NoriOS-JavaBackend/C:/Users/...` 这种一看就怪的路径。
+            //   只报"文件不存在"会让人去查"是不是文件名写错了"，而真正要改的是盘符。
+            if (looksLikeWindowsAbsolute(configured) && !isWindows()) {
+                log.warn("script: 台词表路径是 Windows 绝对路径，但当前系统不是 Windows —— "
+                        + "它会被当成相对路径拼到工作目录下。请把 config/nori-backend.json 里的 "
+                        + "script.linesFile 改成本机绝对路径（或相对仓库根的路径）。原值：{}", configured);
+            }
             log.warn("script: 台词表不存在 {}，台词系统以空表运行（不会主动说话）", file.toAbsolutePath());
             return ScriptTable.empty();
         }
@@ -46,6 +57,18 @@ public class SessionConfig {
             log.error("script: 台词表解析失败 {}，以空表运行: {}", file, e.toString());
             return ScriptTable.empty();
         }
+    }
+
+    /** 形如 {@code C:/x} 或 {@code C:\x}（单字母盘符 + 冒号）。 */
+    private static boolean looksLikeWindowsAbsolute(String p) {
+        return p != null && p.length() >= 3
+                && Character.isLetter(p.charAt(0))
+                && p.charAt(1) == ':'
+                && (p.charAt(2) == '/' || p.charAt(2) == '\\');
+    }
+
+    private static boolean isWindows() {
+        return System.getProperty("os.name", "").toLowerCase().contains("win");
     }
 
     @Bean
