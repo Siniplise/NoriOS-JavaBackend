@@ -35,7 +35,6 @@ public final class GameStatePatcher {
 
     private static final JsonMapper MAPPER = JsonMapper.builder().build();
 
-    /** 缓存在 {@code gameState} 里的那个键名（上游的 state 结构用它）。 */
     /**
      * 各卡带「局面」在上游 {@code runtimes[].state} 里的键名。
      *

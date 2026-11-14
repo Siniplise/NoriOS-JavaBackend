@@ -31,42 +31,52 @@
 |---|---|---|
 | 最短思考时间 | chess **2600** / codenames 1600 / cakeduel 1400 / pictionary 1200 | 从"轮到她"算起的总时长，不是额外延迟（大脑本身要 1~1.5s） |
 | 多步动作间隔 | **2200** | 森林寻宝一次产出"翻牌+收手"，连着发前端来不及播翻牌动画 |
-| 质疑揭示静默 | **7800** | **实测值**，不是常量相加。见下面 §0.8「为什么常量相加会少算 3.4 秒」。这期间前端还禁用交互（玩家点不了） |
+| 质疑揭示静默 | **11500** | 覆盖到**客户端交互真正恢复**，不是"横幅播完"。见 §0.8。这期间玩家手牌也被 `activeEffect` 禁着 |
+| 最短思考时间 | chess **2600** / codenames 1600 / cakeduel 1400 / pictionary 1200 | 从"轮到她"算起的总时长，不是额外延迟（大脑本身要 1~1.5s） |
 
 **质疑静默是"等一会儿再来"而不是"跳过"**：跳过的后果是她一直不动，玩家会以为她卡了。
 
-### ★ 为什么常量相加会少算 3.4 秒（2026-11-15 第二次更正）
+### ★ 质疑静默：横幅时长 ≠ 交互恢复（2026-11-15 第三次修正）
 
-这个数**错过两次**，两次都是拿 bundle 常量相加：
+这个数改过三次，每次都是同一个错误换了个形式：**拿某个"看起来是结束"的东西当结束了**。
+
+| 值 | 依据 | 错在哪 |
+|---|---|---|
+| 3600 | "前端 ≈4000，留点余量" | 3600 < 4000，是提前不是余量 |
+| 4400 | 常量 `1000 + 3000 + 400` | 漏了「胜负」「第 N 局」两段 `BANNER_DURATION 2000` |
+| 7800 | 实测横幅 7778ms | 那只是**视觉**结束 |
+| **11500** | `PRE_REVEAL_PAUSE 1000 + 客户端看门狗 10000` | — |
+
+**关键区别**：揭示期间 `activeEffect != null`，`GameScreen` 用它禁用手牌
+（`C = l || !s || !v || R || u != null`）。effect 没清掉，玩家点不了，
+我们推指令就是在"前端还没收尾"的中间态改局面 ⇒ 界面停在旧状态、必须 F5。
+
+而 effect 什么时候清掉，**不由横幅决定**。前端编排是：
 
 ```
-CHALLENGE_PRE_REVEAL_PAUSE 1000 + CHALLENGE_REVEAL_HOLD 3000 = 4000   ❌
+await banner("challenge")                  // 「质疑！」
+await sleep(PRE_REVEAL_PAUSE 1000)
+revealPileCards(...)
+await kNe(effect)                          // ← 等 art() 来 resolve
+await sleep(REVEAL_HOLD 3000)              // 「失败/胜利」
+banner(boutEnd)                            // 「第 N 局」
 ```
 
-那段常量只描述「暂停 + 揭示停留」。**「胜负横幅」和「第 N 局横幅」是另外两段
-`BANNER_DURATION 2000`**，两版都漏了。
+`art()` 由翻牌组件 `or()` 排定：`(张数-1) * FLIP_STAGGER(400) + 220`。
+**但它有一行早退 `if (!e || n === 0) return;` —— 牌堆为空时根本不排这个定时器**，
+于是没人 resolve，只能等 bridge 自带的 10 秒看门狗：
 
-用 `tools/measure-cake-animation.js`（每 150ms 采样页面文本）实测一条完整质疑：
+```
+[ChoreographyBridge] Watchdog: animation timed out after 10000 ms — force-completing
+```
 
-| 时刻 | 画面 |
-|---|---|
-| 6454ms | 「质疑！」 |
-| 9609ms | 「失败」（+3155） |
-| 11699ms | 「第 3 局」（+2090） |
-| 12101ms | 「第 3 局」消失（+402） |
-| 14232ms | 完全干净（+2131） |
+这句出现在用户控制台里（2026-11-15 截图）——是实测，不是推断。
 
-⇒ 到「第 N 局」消失 **5647ms**，到画面完全干净 **7778ms**。另一次实测 5741ms。
-拿 4400 去盖 7778，中间差着一整段动画。
+**所以静默取客户端最坏情况 11500**。听起来长，但那段玩家自己也被禁着手牌，
+本来就操作不了；而且台词已经提前播出（`onCardReply` 改成先说话再等落子），不是死寂。
 
-**为什么一直没被发现**：静默结束时大多"轮不到她"（质疑后通常回到玩家操作），
-看起来一切正常；只有恰好轮到她的那一次才会抢。而那一枪是**间歇性**的，
-日志上还写着"已 发出"，看上去毫无异常。
-
-铁证（02:28:45.001）：静默 4400ms → 49.403 重判，那一刻动画还差 3.8 秒才播完。
-
-**结论：动画时长要实测，不要从常量推。** 常量改了动画不会跟着变短。
-
+**这一课的有效判据**：不要问"动画看起来多长"，要问**"玩家什么时候能再次操作"**。
+前者靠眼睛，后者有明确信号（手牌 cursor / `activeEffect`）。
 
 ### ★ 静默必须排在"轮到她"之前（2026-11-14 真机死锁）
 
@@ -95,9 +105,9 @@ CHALLENGE_PRE_REVEAL_PAUSE 1000 + CHALLENGE_REVEAL_HOLD 3000 = 4000   ❌
 `afterRevealQuiet(Runnable)` 在真正执行前再查一次剩余静默，不够就再排一轮
 （可重入，因为剩余时间会变：同一帧可能又检测到一次质疑）。
 
-**`afterRevealMs` 有硬下限**：`revealMs(raw)` 配得比 7800 小会**自动抬上来**。
+**`afterRevealMs` 有硬下限**：`revealMs(raw)` 配得比 11500 小会**自动抬上来**。
 调大永远安全（最多显得在思考）；调小是破坏性的。别指望人记住这个数——
-IDEA 的 VM options 里配过 3000，后来又配过 4400，两次都不够。
+IDEA 的 VM options 里配过 3000、4400、7800，三次都不够。
 
 ### ★ 发指令前还得再看一眼 head（2026-11-15 真机）
 
@@ -255,7 +265,7 @@ JS 对子路径的处理是"值是个对象就浅合并进 `this.gs`"——它**
 | 卡带 | 局面键 | 真机验过 | 备注 |
 |---|---|---|---|
 | `chess` | `gameState`（整块） | ✅ 完整一局 | 挂载即驱动 / 换边 / 指纹去重都验过 |
-| `cakeduel` | **`game`**（整块） | ✅ 完整一轮 + 质疑揭示 | 揭示静默 **7800ms**（实测），见 §0.8 |
+| `cakeduel` | **`game`**（整块） | ✅ 完整一轮 + 质疑揭示 | 揭示静默 **11500ms**（覆盖客户端看门狗），见 §0.8 |
 | `codenames` | `gameState`（整块） | ✅ 提示→猜中 | 见下 |
 | `pictionary` | `gameState`（含画布 PNG） | ✅ 带图猜词 | 她真的看懂了图（`img=yes`） |
 
@@ -280,6 +290,37 @@ submitGuess cell=6 → 金字塔 → result: AGENT（猜中）
 （DOM 里查不到 `role=option`，`data-radix-popper-content-wrapper` 数量为 0）。
 但**点宝箱卡片会按高亮数自动填数量** —— 所以走"点卡片 → Send guess"这条路即可，
 不必去点那个下拉框。
+
+---
+
+## 0.8 ★ 分析芯片报文要清洗（"原样透传"的唯一例外）
+
+`ArcadeWebSocketProxy` 的铁律是**文本帧原样转发、不 parse 不 stringify**。
+但 `manifold.chip.*` 这三个通道必须破例，因为上游和客户端的 schema 不一致，
+而客户端是 `.strict()` 校验：
+
+```
+[arcade/client] Invalid payload for event channel "manifold.chip.status.result":
+[{ "code": "unrecognized_keys", "keys": ["scanCount"], "message": "Invalid input" }]
+```
+
+后果不是"少显示一个字段"：监听器抛错 ⇒ 这次请求的 Promise **永不 resolve**
+⇒ 界面卡在「解压中」。同一现象在旧 Node 版也踩过（那边有 `sanitizeChip`）。
+
+Java 侧的处理是 `gateway/ChipPayloadSanitizer`，由
+`ArcadeWebSocketProxy#rewriteIfChip` 挂在**下行文本帧**上：
+
+- 只处理 `manifold.chip.status` / `.status.result` / `.status.changed` / `.scan.result`；
+- 其余帧一个字节都不改（有测试钉着：局面报文、`dispatch_ack`、别的 `event` 都不许动）；
+- 解析失败 / 脏数据一律返回 `null` ⇒ 原样转发，**绝不因为清洗失败而丢帧**；
+- 干净的报文不重写（重写会改字段顺序，能少动就少动）。
+
+schema 依据是旧 Node 版验证过的那份：
+`status*: {capacity>0, heat>=0, coolEveryMs>0, nextCoolAtMs?>0, serverNowMs>0}`、
+`scan.result: {kind: readout|unsupported|fried, text}`。
+
+> **判据**：以后再遇到"某通道报 unrecognized_keys"，先看是不是**本地 exe 多带了字段**。
+> 不要改客户端、也不要把整个 WS 改成"过滤所有未知字段"——那会让局面报文也处于风险中。
 
 ---
 

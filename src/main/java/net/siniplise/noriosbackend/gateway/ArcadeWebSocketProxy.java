@@ -143,7 +143,7 @@ public class ArcadeWebSocketProxy implements WebSocketHandler {
                                         }
                                         WebSocketMessage message = toBrowserMessage(browser, frame);
                                         if (message != null) {
-                                            sink.next(message);
+                                            sink.next(rewriteIfChip(browser, frame, message));
                                         }
                                     }));
 
@@ -219,6 +219,36 @@ public class ArcadeWebSocketProxy implements WebSocketHandler {
             return browser.binaryMessage(factory -> factory.wrap(bytes));
         }
         return null;
+    }
+
+    /**
+     * 下行文本帧的**唯一**改写点：分析芯片报文要剥掉上游多带的字段。
+     *
+     * <p>这是对"文本帧原样透传"这条铁律的**白名单例外**，理由见 {@link ChipPayloadSanitizer}：
+     * 客户端 `.strict()` 校验，多一个 `scanCount` 就会抛错并让请求 Promise 永不 resolve
+     * （实测表现为卡在「解压中」）。除这三个 chip 通道外，其余帧一个字节都不改。
+     *
+     * <p><b>为什么在字符串层面换，而不是新建一个 frame</b>：帧的 {@code content()} 是引用计数的
+     * ByteBuf，自己 new 一个 TextWebSocketFrame 就要负责释放旧的那个；一旦漏了就是内存泄漏，
+     * 而这种泄漏在音频长连接上极难定位。换字符串没有这个风险。
+     */
+    private WebSocketMessage rewriteIfChip(WebSocketSession browser, WebSocketFrame frame,
+                                           WebSocketMessage original) {
+        if (!(frame instanceof TextWebSocketFrame text) || original == null) {
+            return original;
+        }
+        try {
+            String washed = ChipPayloadSanitizer.sanitize(text.text());
+            if (washed == null) {
+                return original;
+            }
+            log.debug("ws: 清洗芯片报文（剥掉客户端 schema 不认的字段）");
+            return browser.textMessage(washed);
+        } catch (RuntimeException e) {
+            // 清洗失败绝不能丢帧：宁可让客户端报它自己的错，也不能让帧消失
+            log.warn("ws: 芯片报文清洗失败，改为原样转发: {}", e.toString());
+            return original;
+        }
     }
 
     private static byte[] readBytes(DataBuffer buffer) {

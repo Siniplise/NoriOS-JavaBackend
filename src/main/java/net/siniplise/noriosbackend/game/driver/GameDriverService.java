@@ -1008,6 +1008,18 @@ public final class GameDriverService {
                              Integer version) {
         long elapsed = System.currentTimeMillis() - turnStartedAt.getOrDefault(cart, System.currentTimeMillis());
         long wait = pacing ? Pacer.waitMs(Pacer.thinkMs(cart), elapsed) : 0;
+        // ★★ 台词**先播**，不要排在揭示静默之后（2026-11-15 改）。
+        //
+        //   静默现在按客户端最坏情况取 11.5 秒（见 Pacer.AFTER_REVEAL_MS：揭示 effect
+        //   在某些情况下要等客户端 10 秒看门狗才收尾）。如果话也一起等，
+        //   玩家会看到揭晓画面之后整整十几秒**她一声不响**——观感上就是"卡死了"，
+        //   而这正是用户报的原话。
+        //
+        //   先说话不违反任何约束：语音走 TTS 独立通道，不碰卡带状态；
+        //   真正要等的是**落子**（改局面），不是"开口"。
+        if (reply.hasLines()) {
+            onSpoken.accept(reply);
+        }
         scheduleAfter(wait, () -> loop.run(() -> {
             try {
                 if (isStale(cart, version)) {
@@ -1021,9 +1033,6 @@ public final class GameDriverService {
                         if (isStale(cart, version)) {
                             log.info("game: 动画期间局面已推进，丢弃过期动作");
                             return;
-                        }
-                        if (reply.hasLines()) {
-                            onSpoken.accept(reply);   // 话先播，和象棋一致
                         }
                         var cmds = pos.toCommands(reply.actions());
                         if (cmds.isEmpty()) {
