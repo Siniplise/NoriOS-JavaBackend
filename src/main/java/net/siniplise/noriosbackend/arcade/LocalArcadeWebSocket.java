@@ -209,9 +209,25 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
                 mounted.put(cartridgeId, runtime);
                 transition = "created";
             } else {
-                // 未实现状态机的卡带：给最小合法 state（前端至少能渲染），标注 created。
-                log.info("arcade: 挂载尚未实现的卡带 {} —— 回空 state（前端会显示空界面）", cartridgeId);
-                runtime = CartridgeRuntime.stateless(cartridgeId, MAPPER.createObjectNode());
+                // ★★ 未注册状态机的卡带：**不能给空对象 `{}`**（2026-11-15 修）。
+                //
+                //   前端每个卡带的 StartScreen/GameScreen 都会**无保护**读
+                //   `state.settings.xxx`（cakeduel 那次就是 `o.settings.difficulty`，
+                //   缺了直接抛 `Cannot read properties of undefined` ⇒ 整个窗口
+                //   变成"内容加载失败"，看起来像后端挂了，实际只是少一个字段）。
+                //
+                //   ⇒ 给 golden 里 `cartridge_mounted` 的**真实形状**，
+                //     只把 `gameState` / `game` 保持 null（= 还没开局，前端停在 start 屏）。
+                //     给半成品的 game 反而更糟：它会去渲染牌桌然后崩。
+                ObjectNode seed = initialStateFor(cartridgeId);
+                if (seed.isEmpty()) {
+                    log.warn("arcade: 卡带 {} 没有已知的初始 state 形状 —— "
+                            + "前端可能停在空白界面（补形状请照 golden 的 cartridge_mounted）", cartridgeId);
+                } else {
+                    log.info("arcade: 挂载未实现状态机的卡带 {} —— 给最小合法 state（不要空对象）",
+                            cartridgeId);
+                }
+                runtime = CartridgeRuntime.stateless(cartridgeId, seed);
                 mounted.put(cartridgeId, runtime);
                 transition = "created";
             }
@@ -527,6 +543,80 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
         idle.put("abdications", 0);
         idle.put("gemPowerUnlocked", false);
         idle.putArray("heritagesUnlocked");
+        return st;
+    }
+
+    // ── 未实现状态机的卡带：最小合法 state ────────────────────
+
+    /**
+     * 未注册 {@link CartridgeEngine} 的卡带，mount 时该给什么 state。
+     *
+     * <h2>形状从哪来的</h2>
+     * <b>不是猜的</b>：全部取自 {@code golden/*}{@code /ws.jsonl} 里真实的
+     * {@code cartridge_mounted.runtimes[0].state}。chess 与 pictionary 各有一条实测记录。
+     *
+     * <h2>为什么不能返回空对象</h2>
+     * 前端读 {@code state.settings.*} 时**不判空**。cakeduel 那次踩过：
+     * 空 state ⇒ `Cannot read properties of undefined (reading 'difficulty')`
+     * ⇒ 整个游戏窗"内容加载失败"。
+     *
+     * <h2>为什么 {@code gameState}/{@code game} 必须是 null</h2>
+     * null = 还没开局，前端停在难度/开始屏。给一个半成品对局它反而会去渲染牌桌然后崩。
+     *
+     * @return 已知形状的 state；不认识的卡带返回空对象（调用方会 warn）
+     */
+    static ObjectNode initialStateFor(String cartridgeId) {
+        return switch (cartridgeId) {
+            case "chess" -> chessIdle();
+            case "pictionary" -> pictionaryIdle();
+            case "codenames" -> codenamesIdle();
+            default -> MAPPER.createObjectNode();
+        };
+    }
+
+    /** golden 实测：`settings={playerSide:white, difficulty:casual, locale:en}` + 4 个 null。 */
+    private static ObjectNode chessIdle() {
+        ObjectNode st = MAPPER.createObjectNode();
+        ObjectNode settings = st.putObject("settings");
+        settings.put("playerSide", "white");
+        settings.put("difficulty", "casual");
+        settings.put("locale", "zh-CN");   // golden 是 en（录制环境），我们是中文界面
+        st.putNull("gameState");
+        st.putNull("drawOffer");
+        st.putNull("takebackRequest");
+        st.putNull("tutorial");
+        st.putNull("debugScenarioId");
+        st.putNull("debugScenario");
+        return st;
+    }
+
+    /** golden 实测：`settings={sessionDurationMs:180000, inferenceMode:fast, locale}`. */
+    private static ObjectNode pictionaryIdle() {
+        ObjectNode st = MAPPER.createObjectNode();
+        ObjectNode settings = st.putObject("settings");
+        settings.put("sessionDurationMs", 180000);
+        settings.put("inferenceMode", "fast");
+        settings.put("locale", "zh-CN");
+        st.putNull("gameState");
+        return st;
+    }
+
+    /**
+     * codenames —— <b>没有 golden 依据</b>（录制那次没人玩过这个卡带）。
+     *
+     * <p>所以这里只放**结构性**字段（`gameState: null` + `locale`），
+     * 不放任何猜测出来的难度/时长：猜错了会让 StartScreen 显示一个不存在的选项，
+     * 比"没有默认值"更容易误导。
+     *
+     * <p>★ 待办：真机进一次森林寻宝，抓 `cartridge_mounted` 的 state 回来补全这里。
+     * 它的 StartScreen（`StartScreen-DLxN1cEa.js`）实测**不读 state**（只有主题色），
+     * 所以暂时不会因此崩。
+     */
+    private static ObjectNode codenamesIdle() {
+        ObjectNode st = MAPPER.createObjectNode();
+        ObjectNode settings = st.putObject("settings");
+        settings.put("locale", "zh-CN");
+        st.putNull("gameState");
         return st;
     }
 

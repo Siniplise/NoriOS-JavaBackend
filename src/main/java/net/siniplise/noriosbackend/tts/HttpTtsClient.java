@@ -8,9 +8,7 @@ import net.siniplise.noriosbackend.config.ConfigLoader;
 import net.siniplise.noriosbackend.contract.ArcadeFrame;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.http.MediaType;
-import org.springframework.stereotype.Component;
 import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.publisher.Mono;
 
@@ -28,7 +26,6 @@ import reactor.core.publisher.Mono;
  * <p><b>并发</b>：这里不管并发，闸门在上层（旧栈是上限 3，`NORI_TTS_PARALLEL`）。
  * 客户端保持无状态，方便上层任意调度。
  */
-@Component
 public class HttpTtsClient implements TtsClient {
 
     private static final Logger log = LoggerFactory.getLogger(HttpTtsClient.class);
@@ -40,12 +37,16 @@ public class HttpTtsClient implements TtsClient {
     private final String defaultVoice;
     private final WebClient client;
 
-    public HttpTtsClient(ObjectProvider<ConfigLoader.Loaded> configProvider) {
-        ConfigLoader.Loaded loaded = configProvider.getIfAvailable(ConfigLoader::load);
-        this.endpoint = URI.create(loaded.config().upstreams().tts() + "/tts");
-        this.defaultVoice = loaded.config().tts().voice();
+    /** 生产装配：从配置读外部桥地址与默认音色（provider=http 的回退路径）。 */
+    public HttpTtsClient(ConfigLoader.Loaded loaded) {
+        this(loaded.config().upstreams().tts(), loaded.config().tts().voice());
+    }
+
+    public HttpTtsClient(String ttsBaseUrl, String defaultVoice) {
+        this.endpoint = URI.create(ttsBaseUrl.replaceAll("/+$", "") + "/tts");
+        this.defaultVoice = defaultVoice;
         this.client = WebClient.builder().build();
-        log.info("tts: 合成端点 {}", endpoint);
+        log.info("tts: 外部桥合成端点 {}（provider=http）", endpoint);
     }
 
     @Override

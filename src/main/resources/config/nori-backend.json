@@ -29,7 +29,15 @@
     "parallel": 3,
     "gapMs": 300,
     "prefetch": true,
-    "voice": ""
+    "voice": "Xinyi",
+    "provider": "inworld",
+    "inworldBaseUrl": "https://api.inworld.ai",
+    "model": "inworld-tts-2",
+    "language": "zh-CN",
+    "deliveryMode": "STABLE",
+    "speakingRate": 0.95,
+    "temperature": 0.9,
+    "timeoutMs": 20000
   },
   "script": {
     "linesFile": "nori_script_lines.json",

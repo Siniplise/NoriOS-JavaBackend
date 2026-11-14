@@ -1,17 +1,23 @@
 package net.siniplise.noriosbackend.speech;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import net.siniplise.noriosbackend.config.ConfigLoader;
+import net.siniplise.noriosbackend.tts.InworldTtsClient;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.io.buffer.DataBuffer;
+import org.springframework.core.io.buffer.DataBufferUtils;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.server.reactive.ServerHttpRequest;
 import org.springframework.http.server.reactive.ServerHttpResponse;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -20,31 +26,32 @@ import org.springframework.web.reactive.function.client.WebClient;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Schedulers;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
- * {@code POST /nori-tts} —— 给前端 shim（{@code nori-game-voice.js}）用的 TTS 同源转发。
+ * {@code POST /nori-tts} —— 给前端 shim（{@code nori-game-voice.js}）用的 TTS 同源端点。
  *
- * <h2>为什么要有它</h2>
- * 页面从 4183 打开，但那个 shim 里写的是打 4173 的 `/nori-tts`。
- * 把它搬到我们这边之后，"浏览器 → 4173"这条就断了，4173 才能真的下线。
- *
- * <h2>两种模式（与 Node 版一致）</h2>
+ * <h2>两种模式</h2>
  * <table border="1">
  *   <caption>模式</caption>
- *   <tr><th>请求</th><th>上游</th><th>返回</th></tr>
- *   <tr><td>{@code ?stream=1}</td><td>{@code /tts.stream}</td>
- *       <td>裸 PCM（{@code audio/l16}，32kHz），**来一块转一块**</td></tr>
- *   <tr><td>默认</td><td>{@code /tts}</td><td>整段 WAV</td></tr>
+ *   <tr><th>请求</th><th>provider=inworld（默认）</th><th>provider=http（回退）</th></tr>
+ *   <tr><td>{@code ?stream=1}</td>
+ *       <td>Java 直连 {@code /tts/v1/voice:stream}，裸 PCM@32k **来一块转一块**</td>
+ *       <td>转发到外部桥 {@code /tts.stream}</td></tr>
+ *   <tr><td>默认</td><td>Java 直连合成 WAV@48k</td><td>转发到外部桥 {@code /tts}</td></tr>
  * </table>
  *
  * <p><b>为什么 stream 模式绝不能 buffer</b>：走 WAV 时上游必须收完整段才能回填 RIFF 长度，
- * 实测首字节 ≈ 收完耗时（1617ms 对 1617ms）⇒ 首声响=整段合成完。
- * 走 {@code /tts.stream} 首块只要 0.6~1.3s。一旦我们在中间攒齐再发，这个优势就没了。
+ * 首响≈整段合成完；走裸 PCM 首块只要 0.5s 级。一旦在中间攒齐再发，这个优势就没了。
  *
- * <h2>为什么要并发闸门</h2>
- * TTS 上游是单机 Python 桥，同时被我们的台词队列和前端 shim 请求会互相拖慢甚至 OOM。
- * Node 版用 {@code ttsLock} 串行化，这里用等价的信号量（{@code tts.parallel}）。
- * 拿不到就等——**不拒绝**：拒了前端就是"这句没声音"，等只是慢一点。
+ * <p><b>并发闸门</b>：前端 shim 与台词队列共用同一份候选额度（{@code tts.parallel}），
+ * 拿不到就等（不拒绝）——拒了就是"这句没声音"，等只是慢一点。
+ *
+ * <h2>provider=http 的兼容承诺</h2>
+ * 回退路径的请求体**原样转发**（不解析、不改写），与旧行为完全一致；
+ * 只有 inworld 直连模式才需要解析 {@code {"text","voice"}}。
  */
 @RestController
 @RequestMapping("/nori-tts")
@@ -52,49 +59,166 @@ public class NoriTtsProxyController {
 
     private static final Logger log = LoggerFactory.getLogger(NoriTtsProxyController.class);
 
-    /** 上游超时。与 Node 版 {@code NORI_TTS_TIMEOUT_MS} 默认值一致。 */
-    private static final Duration UPSTREAM_TIMEOUT = Duration.ofMillis(25_000);
+    private static final JsonMapper MAPPER = JsonMapper.builder().build();
 
-    private final String base;
+    /** 与旧 Python 桥一致：单次合成上限（有效字符另算，这里先用原始长度兜底）。 */
+    private static final int MAX_TEXT_CHARS = 2000;
+
+    /** 外部桥转发超时（与 Node 版默认一致）。 */
+    private static final Duration BRIDGE_TIMEOUT = Duration.ofMillis(25_000);
+
+    private final boolean inworldProvider;
+    private final InworldTtsClient inworld;
+    private final String bridgeBase;
+    private final int timeoutMs;
+    private final int totalParallel;
     private final Semaphore lock;
-    /** 复用同一个 client（每请求 new 一个会白白丢连接池）。 */
-    private final WebClient client = WebClient.builder().build();
+    private final WebClient bridgeClient = WebClient.builder().build();
 
-    public NoriTtsProxyController(ConfigLoader.Loaded loaded) {
-        String u = loaded.config().upstreams().tts();
-        this.base = (u == null || u.isBlank()) ? "http://127.0.0.1:8880" : u.replaceAll("/+$", "");
-        // 与台词队列共用同一个 upstream，所以并发数不能按"前端 + 后端"各算一份
-        this.lock = new Semaphore(Math.max(1, loaded.config().tts().parallel()));
-        log.info("tts: /nori-tts 转发目标 {}（并发上限 {}）", base, lock.availablePermits());
+    public NoriTtsProxyController(ConfigLoader.Loaded loaded, InworldTtsClient inworld) {
+        String provider = loaded.config().tts().provider();
+        this.inworldProvider = !"http".equalsIgnoreCase(provider);
+        this.inworld = inworld;
+        String base = loaded.config().upstreams().tts();
+        this.bridgeBase = (base == null || base.isBlank())
+                ? "http://127.0.0.1:8880" : base.replaceAll("/+$", "");
+        this.timeoutMs = loaded.config().tts().timeoutMs() <= 0
+                ? 20_000 : loaded.config().tts().timeoutMs();
+        this.totalParallel = Math.max(1, loaded.config().tts().parallel());
+        this.lock = new Semaphore(totalParallel);
+        log.info("tts: /nori-tts provider={}（{}；并发上限 {}）",
+                inworldProvider ? "inworld(Java 直连)" : "http(外部桥 " + bridgeBase + ")",
+                inworldProvider ? "stream=PCM@32k / wav=WAV@48k" : "原样转发",
+                totalParallel);
     }
 
     @PostMapping
     public Mono<Void> tts(ServerWebExchange exchange) {
-        ServerHttpRequest request = exchange.getRequest();
-        ServerHttpResponse out = exchange.getResponse();
-        boolean stream = hasStreamParam(request);
-        String url = base + (stream ? "/tts.stream" : "/tts");
+        return inworldProvider ? synthesizeLocally(exchange) : forward(exchange);
+    }
 
-        // ★ 必须丢到 boundedElastic：tryAcquire 会阻塞，在事件循环上等就把整个服务卡住了
-        return Mono.fromCallable(() -> lock.tryAcquire(UPSTREAM_TIMEOUT.toMillis(),
-                        TimeUnit.MILLISECONDS))
-                .subscribeOn(reactor.core.scheduler.Schedulers.boundedElastic())
-                .flatMap(acquired -> {
-                    if (!acquired) {
-                        return fail(out, HttpStatus.SERVICE_UNAVAILABLE, "tts busy");
-                    }
+    /** 运维健康端点：只报供应商/参数/密钥是否就绪，不回显密钥。 */
+    @GetMapping("/health")
+    public Mono<Map<String, Object>> health() {
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("service", "nori-tts");
+        if (inworldProvider) {
+            out.putAll(inworld.diagnostics());
+        } else {
+            out.put("provider", "http");
+            out.put("bridge", bridgeBase);
+        }
+        out.put("parallel", totalParallel);
+        return Mono.just(out);
+    }
+
+    // ── Java 直连（provider=inworld）──────────────────────────
+
+    private Mono<Void> synthesizeLocally(ServerWebExchange exchange) {
+        boolean stream = hasStreamParam(exchange.getRequest());
+        return readBody(exchange)
+                .flatMap(bodyText -> {
+                    JsonNode body;
                     try {
-                        return forward(exchange, url, stream)
-                                .doFinally(sig -> lock.release());
+                        body = MAPPER.readTree(bodyText);
                     } catch (RuntimeException e) {
-                        lock.release();
-                        return fail(out, HttpStatus.BAD_GATEWAY, "tts forward failed");
+                        return failJson(exchange, HttpStatus.BAD_REQUEST, "bad json");
                     }
+                    if (!body.isObject()) {
+                        return failJson(exchange, HttpStatus.BAD_REQUEST, "body must be an object");
+                    }
+                    String text = body.path("text").asString("").strip();
+                    String voice = body.path("voice").asString("").strip();
+                    if (text.isEmpty()) {
+                        return failJson(exchange, HttpStatus.BAD_REQUEST, "empty text");
+                    }
+                    if (text.length() > MAX_TEXT_CHARS) {
+                        return failJson(exchange, HttpStatus.PAYLOAD_TOO_LARGE,
+                                "text too long (max " + MAX_TEXT_CHARS + ")");
+                    }
+                    return Mono.fromCallable(() -> lock.tryAcquire(timeoutMs, TimeUnit.MILLISECONDS))
+                            .subscribeOn(Schedulers.boundedElastic())
+                            .flatMap(acquired -> {
+                                if (!acquired) {
+                                    return failJson(exchange, HttpStatus.SERVICE_UNAVAILABLE, "tts busy");
+                                }
+                                Mono<Void> work = stream
+                                        ? streamOut(exchange, text, voice)
+                                        : wavOut(exchange, text, voice);
+                                return work.doFinally(signal -> lock.release());
+                            });
                 });
     }
 
-    private Mono<Void> forward(ServerWebExchange exchange, String url, boolean stream) {
-        var spec = client
+    private Mono<Void> wavOut(ServerWebExchange exchange, String text, String voice) {
+        ServerHttpResponse out = exchange.getResponse();
+        return inworld.wav48kBytes(text, voice)
+                .timeout(Duration.ofMillis(timeoutMs))
+                .flatMap(bytes -> {
+                    out.setStatusCode(HttpStatus.OK);
+                    out.getHeaders().setContentType(MediaType.parseMediaType("audio/wav"));
+                    out.getHeaders().set("access-control-allow-origin", "*");
+                    out.getHeaders().setCacheControl("no-store");
+                    out.getHeaders().setContentLength(bytes.length);
+                    return out.writeWith(Mono.just(out.bufferFactory().wrap(bytes)));
+                })
+                .onErrorResume(error -> {
+                    log.warn("tts: 整段合成失败: {}", error.toString());
+                    return failJson(exchange, HttpStatus.BAD_GATEWAY, "tts: " + message(error));
+                });
+    }
+
+    private Mono<Void> streamOut(ServerWebExchange exchange, String text, String voice) {
+        ServerHttpResponse out = exchange.getResponse();
+        out.setStatusCode(HttpStatus.OK);
+        out.getHeaders().setContentType(MediaType.parseMediaType("audio/l16"));
+        out.getHeaders().set("x-nori-encoding", "PCM");
+        out.getHeaders().set("x-nori-sample-rate", "32000");
+        out.getHeaders().set("access-control-allow-origin", "*");
+        out.getHeaders().setCacheControl("no-store");
+        // ★ 一旦开始写就回不了 4xx：出错只能截断（与旧 Python 桥同一语义）。
+        Flux<DataBuffer> body = inworld.streamPcm32k(text, voice)
+                .timeout(Duration.ofMillis(timeoutMs))
+                .map(bytes -> out.bufferFactory().wrap(bytes))
+                .onErrorResume(error -> {
+                    log.warn("tts: 流式合成中断（响应已提交则只能截断）: {}", error.toString());
+                    return Flux.empty();
+                });
+        return out.writeWith(body);
+    }
+
+    private Mono<String> readBody(ServerWebExchange exchange) {
+        return DataBufferUtils.join(exchange.getRequest().getBody())
+                .map(buffer -> {
+                    try {
+                        return buffer.toString(StandardCharsets.UTF_8);
+                    } finally {
+                        DataBufferUtils.release(buffer);
+                    }
+                })
+                .defaultIfEmpty("");
+    }
+
+    // ── 外部桥转发（provider=http）────────────────────────────
+
+    private Mono<Void> forward(ServerWebExchange exchange) {
+        boolean stream = hasStreamParam(exchange.getRequest());
+        String url = bridgeBase + (stream ? "/tts.stream" : "/tts");
+
+        // ★ 必须丢到 boundedElastic：tryAcquire 会阻塞，在事件循环上等就把整个服务卡住了
+        return Mono.fromCallable(() -> lock.tryAcquire(BRIDGE_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS))
+                .subscribeOn(Schedulers.boundedElastic())
+                .flatMap(acquired -> {
+                    if (!acquired) {
+                        return failJson(exchange, HttpStatus.SERVICE_UNAVAILABLE, "tts busy");
+                    }
+                    return forwardUnlocked(exchange, url, stream)
+                            .doFinally(signal -> lock.release());
+                });
+    }
+
+    private Mono<Void> forwardUnlocked(ServerWebExchange exchange, String url, boolean stream) {
+        var spec = bridgeClient
                 .post()
                 .uri(url)
                 .header(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
@@ -102,9 +226,9 @@ public class NoriTtsProxyController {
 
         return spec.exchangeToMono(response -> {
                     ServerHttpResponse out = exchange.getResponse();
-                    // 上游没通（Python 桥没起）：我们自己回 502，别让前端拿到空 200
+                    // 上游没通（外部桥没起）：我们自己回 502，别让前端拿到空 200
                     if (!response.statusCode().is2xxSuccessful()) {
-                        return fail(out, HttpStatus.BAD_GATEWAY,
+                        return failJson(exchange, HttpStatus.BAD_GATEWAY,
                                 "tts upstream " + response.statusCode().value());
                     }
                     out.setStatusCode(response.statusCode());
@@ -124,14 +248,16 @@ public class NoriTtsProxyController {
                     out.getHeaders().setContentType(MediaType.parseMediaType("audio/wav"));
                     return out.writeWith(response.bodyToFlux(DataBuffer.class));
                 })
-                .timeout(UPSTREAM_TIMEOUT)
+                .timeout(BRIDGE_TIMEOUT)
                 .onErrorResume(e -> {
                     log.warn("tts: /nori-tts 转发失败（{}）: {}", stream ? "stream" : "wav", e.toString());
-                    return fail(exchange.getResponse(), HttpStatus.BAD_GATEWAY, "tts upstream error");
+                    return failJson(exchange, HttpStatus.BAD_GATEWAY, "tts upstream error");
                 });
     }
 
-    /** {@code ?stream=1} 才走 PCM 分块（与 Node 版同一个判据）。 */
+    // ── 小工具 ────────────────────────────────────────────────
+
+    /** {@code ?stream=1} 才走裸 PCM（与 Node 版同一个判据）。 */
     static boolean hasStreamParam(ServerHttpRequest request) {
         return hasStreamParam(request.getURI().getRawQuery());
     }
@@ -149,15 +275,34 @@ public class NoriTtsProxyController {
         return false;
     }
 
-    /** 写一个纯文本错误（响应头若已提交就只能放弃）。 */
-    private static Mono<Void> fail(ServerHttpResponse out, HttpStatus status, String text) {
+    /** 写一个 JSON 错误（响应头若已提交就只能放弃 —— 流式模式下这是预期行为）。 */
+    private static Mono<Void> failJson(ServerWebExchange exchange, HttpStatus status, String message) {
+        ServerHttpResponse out = exchange.getResponse();
         if (out.isCommitted()) {
             return Mono.empty();
         }
+        byte[] bytes;
+        try {
+            var node = MAPPER.createObjectNode();
+            node.put("error", message);
+            bytes = node.toString().getBytes(StandardCharsets.UTF_8);
+        } catch (RuntimeException e) {
+            bytes = ("{\"error\":\"" + message.replace("\"", "'") + "\"}")
+                    .getBytes(StandardCharsets.UTF_8);
+        }
         out.setStatusCode(status);
         out.getHeaders().set("access-control-allow-origin", "*");
-        out.getHeaders().setContentType(MediaType.TEXT_PLAIN);
-        byte[] bytes = text.getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        return out.writeWith(Flux.just(out.bufferFactory().wrap(bytes)));
+        out.getHeaders().setContentType(MediaType.APPLICATION_JSON);
+        return out.writeWith(Mono.just(out.bufferFactory().wrap(bytes)));
     }
+
+    private static String message(Throwable error) {
+        String text = error.getMessage();
+        if (text == null || text.isBlank()) {
+            text = error.getClass().getSimpleName();
+        }
+        String oneLine = text.replace('\n', ' ').trim();
+        return oneLine.length() > 200 ? oneLine.substring(0, 200) + "…" : oneLine;
+    }
+
 }

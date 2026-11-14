@@ -38,6 +38,20 @@ BOOT = "--boot" in sys.argv
 WS_PATH = "/api/arcade/web/v1"
 SUBPROTO = "arcade.v1"
 
+# 各卡带的 state 形状（全部来自 golden 的 cartridge_mounted 实测，不是猜的）：
+#   board    = "还没开局"那个字段的名字（null 表示未开局）
+#   settings = 前端**无保护读取**的键，缺了会抛 `Cannot read properties of undefined`
+# ★ 之前一套断言套所有卡带 ⇒ 对 chess/pictionary 报假失败，害人改错地方。
+STATE_SPEC = {
+    "cakeduel": {"board": "game", "settings": ["difficulty", "roundsToWin", "seed"]},
+    "chess": {"board": "gameState",
+              "settings": ["playerSide", "difficulty", "locale"]},
+    "pictionary": {"board": "gameState",
+                   "settings": ["sessionDurationMs", "inferenceMode", "locale"]},
+    # codenames 没有 golden 依据（录制那次没人玩过）；只要求"有 settings 对象"
+    "codenames": {"board": "gameState", "settings": []},
+}
+
 results = []
 
 
@@ -278,12 +292,32 @@ def main():
           if cm else "超时")
     check("收到 cartridge_mounted_ack", bool(cma), "" if cma else "超时")
     if isinstance(state, dict):
-        settings = state.get("settings") or {}
-        diff = settings.get("difficulty") if isinstance(settings, dict) else None
-        check("state.settings.difficulty 合法", isinstance(diff, str),
-              ("difficulty=%s" % diff) if isinstance(diff, str) else "缺失 → 前端 StartScreen 会抛异常")
-        check("state.game 存在", "game" in state,
-              "game=null（未开局，正确）" if state.get("game") is None else "game=%s" % type(state.get("game")).__name__)
+        # ★★ 断言必须**按卡带**，不能一套套所有卡带（2026-11-15 修）。
+        #   之前一律断言 `state.game` 和 `state.settings.difficulty`，
+        #   但 golden 实测：
+        #     cakeduel   → game        + settings{difficulty,roundsToWin,seed}
+        #     chess      → gameState   + settings{playerSide,difficulty,locale}
+        #     pictionary → gameState   + settings{sessionDurationMs,inferenceMode,locale}
+        #   ⇒ 对 chess/pictionary 报"缺 game / 缺 difficulty"是**探针的错**，
+        #     不是代码的错。这种假失败比漏报更坏：会让人去改本来对的东西。
+        spec = STATE_SPEC.get(CART, {"board": None, "settings": []})
+        board_key = spec["board"]
+        if board_key:
+            check("state 有「未开局」的 %s 字段" % board_key, board_key in state,
+                  "%s=null（未开局，正确）" % board_key if state.get(board_key) is None
+                  else "%s=%s" % (board_key, type(state.get(board_key)).__name__))
+        else:
+            check("state 至少要有个 dict 形状", bool(state), "键=%s" % ",".join(state.keys()))
+
+        settings = state.get("settings")
+        if not isinstance(settings, dict):
+            check("state.settings 是对象", False,
+                  "缺失 → 前端读 settings.xxx 会抛 'Cannot read properties of undefined'")
+        else:
+            missing = [k for k in spec["settings"] if k not in settings]
+            check("state.settings 必需键齐备", not missing,
+                  ("缺=%s（前端无保护读取，缺了炸窗）" % missing) if missing
+                  else "含 %s" % ",".join(sorted(settings.keys())))
     elif cm:
         check("mount 返回了 state", False, "runtimes[0].state 不存在")
 

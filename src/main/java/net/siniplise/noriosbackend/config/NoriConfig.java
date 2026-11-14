@@ -65,9 +65,31 @@ public record NoriConfig(
     public record Llm(String baseUrl, String model, int timeoutMs, boolean routeEnabled) {
     }
 
-    /** TTS：并发闸门、句间留白、预取开关、默认音色。 */
+    /**
+     * TTS：并发闸门、句间留白、预取开关、默认音色，以及**供应商**。
+     *
+     * <h2>provider 为什么要做成开关</h2>
+     * <ul>
+     *   <li>{@code inworld}（默认）：**Java 直连** Inworld REST（不再经 8880 Python 桥）；
+     *       密钥只从 {@code secrets.inworldKeyEnv} 指定的环境变量读。</li>
+     *   <li>{@code http}：退回旧的"外部桥"路径（{@code upstreams.tts} 指向 8880），
+     *       一个配置项秒级回滚 —— 与 {@code nori.arcade.local} 同一套保守做法。</li>
+     * </ul>
+     *
+     * @param provider         {@code inworld} / {@code http}
+     * @param inworldBaseUrl   Inworld REST 根地址（默认 {@code https://api.inworld.ai}）
+     * @param model            模型 id（{@code inworld-tts-2}）
+     * @param language         BCP-47 语言（{@code zh-CN}）
+     * @param deliveryMode     情绪权重（STABLE/BALANCED/CREATIVE；Nori 只用 STABLE）
+     * @param speakingRate     语速（0.5~1.5，调好的 0.95 别动）
+     * @param temperature      表现力（0~2，调好的 0.9 别动）
+     * @param timeoutMs        单次合成上限（含连接等待；大于上游 18s、小于代理 25s）
+     */
     @JsonIgnoreProperties(ignoreUnknown = true)
-    public record Tts(int parallel, int gapMs, boolean prefetch, String voice) {
+    public record Tts(int parallel, int gapMs, boolean prefetch, String voice,
+                      String provider, String inworldBaseUrl, String model,
+                      String language, String deliveryMode,
+                      double speakingRate, double temperature, int timeoutMs) {
     }
 
     /**
