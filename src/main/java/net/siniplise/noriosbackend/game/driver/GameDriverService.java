@@ -62,6 +62,15 @@ public final class GameDriverService {
     /** 已问过的 (卡带 → 版本)，防同一回合重复问。 */
     private final Map<String, Integer> askedAt = new LinkedHashMap<>();
 
+    /** 大脑连续失败次数（按卡带）。用来给"主动重试"限流，见 {@link #fail}。 */
+    private final Map<String, Integer> brainRetries = new LinkedHashMap<>();
+
+    /** 大脑失败后最多主动重试几次。超过就停下来（确定性失败重试也没用）。 */
+    private static final int MAX_BRAIN_RETRIES = 2;
+
+    /** 重试间隔基数（第 n 次等 n 倍）。别太短：大脑失败常常是瞬时资源冲突。 */
+    private static final long FAIL_RETRY_MS = 1_500;
+
     /**
      * 已驱动过的 (卡带 → 局面指纹)，防**同一局面**问两次。
      *
@@ -768,6 +777,8 @@ public final class GameDriverService {
     /** 记下"轮到她"的时刻，以及这一回合对应的 version（延迟后用来判断动作是否过期）。 */
     private void rememberTurn(String cart, Integer version) {
         turnStartedAt.put(cart, System.currentTimeMillis());
+        // 新的一回合 ⇒ 上一回合的失败计数作废，否则偶发失败会长期压低重试预算
+        brainRetries.remove(cart);
         if (version != null) {
             turnVersion.put(cart, version);
         }
@@ -865,6 +876,16 @@ public final class GameDriverService {
             JsonNode hand = p.get("hand");
             sb.append('手').append(hand != null && hand.isArray() ? hand.size() : 0);
             sb.append("/蛋").append(intOrNull(p, "cakes"));
+            // ★ 把 claimBlacklist 也打出来（2026-11-15）。
+            //   为什么必须要这个：真机上出现「Java 判该玩家动、前端却禁用手牌，
+            //   两边都不动」的死锁。前端 `isMyTurn = legalActions.length > 0`，
+            //   而 legalActions 只有"该你动 且 有可声明动作"时非空 —— 如果攻击方的
+            //   claimBlacklist 把手牌全禁了，那就只剩 pass，前端会算成"没有可出的牌"。
+            //   不打出这个长度，就只能猜是规则不一致还是真的无牌可出。
+            JsonNode bl = p.get("claimBlacklist");
+            if (bl != null && bl.isArray() && !bl.isEmpty()) {
+                sb.append("/禁").append(bl.size());
+            }
         }
         return sb.append(']').toString();
     }
@@ -924,12 +945,38 @@ public final class GameDriverService {
         return (fen == null || fen.isBlank()) ? null : "chess|" + fen;
     }
 
+    /**
+     * 问大脑失败。
+     *
+     * <p><b>只清标记是不够的</b>：清了之后要等"下一帧"才会重问，而局面静止时上游
+     * **根本不会再推帧**（2026-11-15 实测：`大脑失败` 之后日志再也没有新的 v=xxx，
+     * 她整局不动，玩家只能 F5）。所以这里必须**主动排一次重试**。
+     *
+     * <p>为什么限制次数：如果失败原因是确定性的（比如线程归属、参数非法），
+     * 无限重试只会把日志刷满、把 loop 拖住。给 2 次足够覆盖"偶发超时/瞬时冲突"。
+     * 超过之后把坑记在 {@link #brainRetries} 里，等下一次真实局面推进（version 变化）再清零。
+     */
     private void fail(String cart, Integer version, Throwable error) {
-        log.warn("game: 大脑失败 cart={} : {}", cart, error.toString());
-        // 清掉标记，让下一帧能重试（否则这一回合永远不动了）
-        if (version != null) {
-            loop.run(() -> askedAt.remove(cart));
+        log.warn("game: 大脑失败 cart={} v={} : {}", cart, version, error.toString());
+        if (version == null) {
+            return;
         }
+        int tries = brainRetries.merge(cart, 1, Integer::sum);
+        loop.run(() -> {
+            // 清标记，否则同一个 version 会被去重挡掉，重试也进不来
+            askedAt.remove(cart);
+            lastDrivenSig.remove(cart);
+        });
+        if (tries > MAX_BRAIN_RETRIES) {
+            log.warn("game: 大脑连续失败 {} 次（cart={}），停止自动重试；"
+                    + "下一次局面推进时会重新尝试。这一回合她不会出手", tries, cart);
+            return;
+        }
+        long delay = FAIL_RETRY_MS * tries;
+        log.info("game: {}ms 后重试问大脑（第 {}/{} 次）", delay, tries, MAX_BRAIN_RETRIES);
+        scheduleAfter(delay, () -> loop.run(() ->
+                // 空 tr 足够：drive() 只用它看"悔棋/和棋"这类请求，重问靠的是缓存的 gameState
+                drive(cart, MAPPER.createObjectNode(), version)));
     }
 
     /**
@@ -1008,17 +1055,19 @@ public final class GameDriverService {
                              Integer version) {
         long elapsed = System.currentTimeMillis() - turnStartedAt.getOrDefault(cart, System.currentTimeMillis());
         long wait = pacing ? Pacer.waitMs(Pacer.thinkMs(cart), elapsed) : 0;
-        // ★★ 台词**先播**，不要排在揭示静默之后（2026-11-15 改）。
+        // ★★ 台词要提前播（别整段等揭示静默），但**必须回到属主线程**。
         //
-        //   静默现在按客户端最坏情况取 11.5 秒（见 Pacer.AFTER_REVEAL_MS：揭示 effect
-        //   在某些情况下要等客户端 10 秒看门狗才收尾）。如果话也一起等，
-        //   玩家会看到揭晓画面之后整整十几秒**她一声不响**——观感上就是"卡死了"，
-        //   而这正是用户报的原话。
+        //   2026-11-15 踩过：为了"别哑着"把它挪到 scheduleAfter 之前，结果它跑在
+        //   reactor-http-epoll 线程上，而 SpeechQueue 是 loop 独占资源：
+        //     java.lang.IllegalStateException: SpeechQueue 只能由属主线程 [nori-loop-main] 访问，
+        //     当前线程是 [reactor-http-epoll-4]
+        //   更糟的是它发生在**回调整体**里，异常一路冒到 subscribe 的 error 分支 ⇒
+        //   fail() ⇒ 这一回合一条指令都没发 ⇒ 她永久不动 ⇒ 必须 F5。
+        //   也就是说"改个说话时机"直接把卡带弄死了 —— 任何碰 SpeechQueue 的调用都必须在 loop 里。
         //
-        //   先说话不违反任何约束：语音走 TTS 独立通道，不碰卡带状态；
-        //   真正要等的是**落子**（改局面），不是"开口"。
+        //   正确做法：loop.run 排队（不阻塞、不等待），顺序上仍先于 scheduleAfter 的落子。
         if (reply.hasLines()) {
-            onSpoken.accept(reply);
+            loop.run(() -> onSpoken.accept(reply));
         }
         scheduleAfter(wait, () -> loop.run(() -> {
             try {

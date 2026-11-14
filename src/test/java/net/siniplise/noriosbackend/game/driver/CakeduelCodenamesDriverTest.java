@@ -172,6 +172,85 @@ class CakeduelCodenamesDriverTest {
     }
 
     @Test
+    @DisplayName("★★ 台词必须在属主线程播（SpeechQueue 是 loop 独占的，跨线程会抛异常并让回合整个失败）")
+    void speaksOnLoopThread() {
+        // 2026-11-15 真机事故：
+        //   为了"别整段哑着"，把 onSpoken 从 loop.run 里挪到外面 ⇒ 它跑在
+        //   reactor-http-epoll 线程上 ⇒
+        //     java.lang.IllegalStateException: SpeechQueue 只能由属主线程 [nori-loop-main] 访问
+        //   异常一路冒到 subscribe 的 error 分支 ⇒ fail() ⇒ **这一回合一条指令都没发**
+        //   ⇒ 她永久不动 ⇒ 只能 F5。
+        //
+        //   所以这条测试钉的是"说话时的线程必须是 loop"，而不是"有没有说话"。
+        //   用 Runnable::run 那种同步直跑的装配测不出来 —— 必须自己包一层 loop 记录进出。
+        List<String> sent = new ArrayList<>();
+        List<Boolean> spokenInLoop = new ArrayList<>();
+        java.util.concurrent.atomic.AtomicBoolean inLoop = new java.util.concurrent.atomic.AtomicBoolean(false);
+
+        UpstreamChannels channels = new UpstreamChannels();
+        channels.register(t -> { sent.add(t); return true; });
+        GameBrain brain = req -> Mono.just(GameTurnReply.parse(
+                MAPPER.readTree("{\"ok\":true,\"actions\":[\"claim:0\"],\"lines\":[\"看我的\"],"
+                        + "\"emotion\":\"happy\"}"), 50));
+
+        // 模拟真实 loop：进出时置标志，等价于"只有这一条线程有资格碰 SpeechQueue"
+        GameDriverService.LoopExecutor loop = task -> {
+            inLoop.set(true);
+            try {
+                task.run();
+            } finally {
+                inLoop.set(false);
+            }
+        };
+        GameDriverService svc = new GameDriverService(brain,
+                new UpstreamChannels.InjectorHolder(channels), loop);
+        svc.setEnabled(true);
+        svc.setPacingEnabled(false);
+        svc.setOnSpoken(r -> spokenInLoop.add(inLoop.get()));
+
+        primeHead(svc, "cakeduel");
+        svc.observe(transition("cakeduel", 3, CAKE_HER_TURN));
+
+        assertThat(spokenInLoop).as("她说了话").isNotEmpty();
+        assertThat(spokenInLoop).as("★ 每一句都必须在 loop 线程里播")
+                .allMatch(Boolean::booleanValue);
+        assertThat(sent).as("说话不该影响落子").hasSize(1);
+    }
+
+    @Test
+    @DisplayName("★★ 问大脑失败后必须主动重试（只清标记会等一个永远不来的'下一帧'）")
+    void retriesAfterBrainFailure() {
+        // 真机现象：fail() 只清 askedAt 等下一帧，而局面静止时上游根本不推帧
+        // ⇒ 她整局不动，玩家只能 F5。所以失败后要自己排一次重试。
+        AtomicInteger asks = new AtomicInteger();
+        List<String> sent = new ArrayList<>();
+        UpstreamChannels channels = new UpstreamChannels();
+        channels.register(t -> { sent.add(t); return true; });
+
+        GameBrain brain = req -> {
+            int n = asks.incrementAndGet();
+            if (n == 1) {
+                return Mono.error(new IllegalStateException("模拟瞬时失败"));
+            }
+            return Mono.just(GameTurnReply.parse(
+                    MAPPER.readTree("{\"ok\":true,\"actions\":[\"claim:0\"],\"lines\":[],"
+                            + "\"emotion\":\"neutral\"}"), 50));
+        };
+
+        GameDriverService svc = new GameDriverService(brain,
+                new UpstreamChannels.InjectorHolder(channels), Runnable::run);
+        svc.setEnabled(true);
+        svc.setPacingEnabled(false);
+
+        primeHead(svc, "cakeduel");
+        svc.observe(transition("cakeduel", 3, CAKE_HER_TURN));
+
+        // pacing 关掉 ⇒ scheduleAfter 直接执行 ⇒ 重试是同步发生的，不用 sleep
+        assertThat(asks.get()).as("第一次失败后应当自动重问，而不是干等下一帧").isGreaterThanOrEqualTo(2);
+        assertThat(sent).as("重试成功后要真的发出指令").isNotEmpty();
+    }
+
+    @Test
     @DisplayName("蛋糕对决：bout_end 相位没人该动 ⇒ 不问")
     void cakeBoutEnd() {
         Harness h = harness("pass");
