@@ -539,11 +539,11 @@ legacy  → persona loaded .../Nori System Prompt V4.4.md 8975 chars
 | 序 | 事 | 状态 |
 |---|---|---|
 | ~~A~~ | scriptline 契约（transient/memory/importance） | ✅ **已合并落地**（2026-11-15） |
-| **B** | 超时三方打架（P0-1） | ← 下一刀，半小时的活 |
+| ~~B~~ | 超时三方打架（P0-1） | ✅ **已落地**（2026-11-15，见 §19） |
 | C | JSON 解析失败时没设 `last_ok=null` ⇒ 前端会用旧画面硬 dispatch | 待做 |
-| D | 并发无锁 ⇒ `save()` 互相覆盖 | 待做 |
-| E | `clueMode` 静默失效（25503 不读这个字段） | 待做，见 §17 |
-| F | 记忆污染：58 张里 45 张是重复摸头卡 | 待清理（数据问题，不是代码） |
+| ~~D~~ | 并发无锁 ⇒ `save()` 互相覆盖 | ✅ **已落地**（2026-11-15，见 §19） |
+| ~~E~~ | `clueMode` 静默失效（25503 不读这个字段） | ✅ **已落地**（2026-11-15，见 §19） |
+| F | 记忆污染：58 张里 45 张是重复摸头卡（现在 60 张里 45 + 2 张自检卡） | 待清理（数据问题，不是代码） |
 | P1 | `proposedCut` 断链 ⇒ `chat.speechCut` 永远不来 | 待评估影响面 |
 
 ★ 它那句总结值得抄进脑子里：
@@ -599,3 +599,49 @@ python3 tools/persona_contract_check.py 25503 --llm
 | 启动日志的 persona 路径 | 改了没重启，你以为生效了 |
 
 退出码 0 = 没有"接不上"的项。**这是给 DSH 的验收闸门。**
+
+---
+
+## 19 · 2026-11-15 已落地：B / D / E（DSH 执行）
+
+> 改动文件：`01_runtime/persona/n_llm.js`（100,935 B / 1,498 行 → **109,758 B / 1,627 行**）。
+> 改前备份：`01_runtime/persona/_bak/pre-25503-hardening-20261115_062911/n_llm.js`。
+> 线上 25503 **已重启生效**（06:36，`nori.sh stop persona && nori.sh start persona`）。
+
+### 19.1 改了什么
+
+| 刀 | 改动 |
+|---|---|
+| **B** 超时 | `callLLM` 新增 `timeoutMs`（AbortController + setTimeout 中止 fetch，默认 0=不超时）。`gameTurn` 加内部预算 `GAME_TURN_BUDGET_MS`（默认 **6500ms**，env 可调 2000~7500），预算从**请求到达时刻**算（同局排队也算）；每轮只给剩余预算；到点 abort 后**不再重试**，直接返回 `ok:true` + `legal[0]` 兜底（没删兜底），`reason="上游超时，按兜底走法"`。 |
+| **D** 并发/落盘 | `/game-turn` 加**同 game 串行队列**（不同 game 仍并行；排队等待计入预算）。`save()` 改为 **500ms 合并落盘 + `.tmp`→rename 原子写**（Windows rename 失败回退直写）+ **去掉缩进**（minified）；SIGINT/SIGTERM/`exit` 时 `flushSave()`。 |
+| **E** clueMode | 读 `body.clueMode`（旧版从不读）；为 true 时在 user 消息**末尾**加硬约束（必须输出 `clue` 字段，否则本回合作废）。 |
+| 观测 | `gameLog` 条目新增 `timeout / clueMode / ptok`；`GAME-TURN` 日志新增 `ptok` 与 `TIMEOUT(兜底)` 标记；启动日志新增 `turn-budget / save-coalesce`。 |
+| V4.4 | **没动** `PERSONA_PATHS`。默认仍 `prompts/public/personality_prompt.md`（14,057 字符）；**没有**任何自动 fallback；`NORI_PERSONA_SRC=legacy` 仍是唯一（手动）回 V4.4 的开关。 |
+
+### 19.2 验收（2026-11-15 06:36~06:39，线上 + 隔离实例）
+
+- `python3 tools/persona_contract_check.py 25503 --llm` → **16 ✓ / 1 ⚠**（⚠ 是"persona 来源需看启动日志"这条人工项；日志已确认 `personality_prompt.md 14057 chars`）。`clueMode=true` 实测返回 `{"word":"科研","count":2}`。
+- **超时**（隔离 25504 + 假上游 sleep 20s）：`/game-turn` wall **6.52s** 返回（< Java 8s），日志只有 `upstream timeout (6499ms)` 一次 abort、无重试风暴；响应 `ok:true / actions=["pass"] / reason=上游超时…`。
+- **并发**（隔离 25505 + 假上游 300ms）：同 game 并发 5 发串行，wall 1.53s，`gameLog` 5 条齐全；排队 ms 依次 304/609/912/1216/1519（都 < 6.5s）。
+- **落盘**：同 10 次 `save()` 的目录写事件 **18 vs 旧版 44**（≈2 次真实落盘 vs 10 次）；SIGTERM 时 5s 合并窗口内的待写卡被 flush（实测卡还在、无 `.tmp` 残留）；state 415KB → **267KB**。
+- **延迟不退化**：线上同一局面 5 次 `/game-turn`，wall **0.72~1.22s**（median 0.93），与 §3.1 基线 0.67~1.08s 同量级。
+- **V4.4 三种启动都验过**：默认→`personality_prompt.md`；`NORI_PERSONA_SRC=legacy`→`V4.4.md 8975` + 醒目提示；删掉 `personality_prompt.md`→`★★ persona MISSING`（**不回退** V4.4）。
+- 未验：验收 #5 台词链（需 4183 全栈起来）；F 数据清理（45 张重复摸头卡 + 2 张 `__contract_probe` 自检卡仍在 state）。
+
+### 19.3 新开关 / 回滚
+
+| 开关 | 默认 | 作用 |
+|---|---|---|
+| `NORI_GAME_TURN_BUDGET_MS` | 6500 | `/game-turn` 内部预算（clamp 2000~7500） |
+| `NORI_SAVE_COALESCE_MS` | 500 | 落盘合并窗口（clamp 0~5000） |
+| `NORI_PERSONA_SRC=legacy` | 未设置 | 手动回 V4.4（仅对照，不是默认） |
+
+回滚：`cp _bak/pre-25503-hardening-20261115_062911/n_llm.js n_llm.js` 后重启。
+
+### 19.4 注意（会变的行为）
+
+1. **改完必须重启**（已做）；`/reload` 不碰 `PERSONA`。
+2. **`/state` 读内存不受影响**，但别再假设"`save()` 之后磁盘立刻有新状态"（有 ≤500ms 合并窗口；退出会 flush）。
+3. 并发队列只串**同一个 game**；pictionary/codenames 等不同 game 仍并行。
+4. `/game-turn` 的 `ms` 现在从**请求到达**算起（含排队），比旧版只算 LLM 耗时更接近 Java 看到的墙钟。
+5. **P0-2 的账变大了**：PERSONA 换成 14,057 字符后，线上实测 `ptok≈11,000/回合`（任务书 §4 当时估的是 ~6k）。对局热路径裁剪人格摘要的收益相应变大；但**不要**退回 V4.4（§14 已写明理由）。

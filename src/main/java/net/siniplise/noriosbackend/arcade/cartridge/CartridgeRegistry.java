@@ -19,6 +19,9 @@ public class CartridgeRegistry {
 
     public CartridgeRegistry() {
         register(new CakeduelEngine());
+        // 象棋：规则全部复用 game/chess/（Board + MoveGen + San，共 800+ 行），
+        // ChessEngine 只负责协议与 state 形状。
+        register(new ChessEngine());
     }
 
     /** @return false = id 已被占用（先注册的优先） */
