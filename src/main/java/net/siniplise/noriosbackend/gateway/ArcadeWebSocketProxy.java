@@ -20,6 +20,7 @@ import org.springframework.web.reactive.socket.HandshakeInfo;
 import org.springframework.web.reactive.socket.WebSocketHandler;
 import org.springframework.web.reactive.socket.WebSocketMessage;
 import org.springframework.web.reactive.socket.WebSocketSession;
+import reactor.core.Disposable;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.Sinks;
@@ -59,6 +60,28 @@ public class ArcadeWebSocketProxy implements WebSocketHandler {
     /** 单帧上限：音频块 11KB。留足余量，但不无限大（防内存放大）。 */
     private static final int MAX_FRAME_BYTES = 4 * 1024 * 1024;
 
+    /** WS 连接序号：只用于日志配对"打开/关闭"。 */
+    private static final java.util.concurrent.atomic.AtomicLong WS_SEQ =
+            new java.util.concurrent.atomic.AtomicLong();
+
+    /** 当前活跃的 WS 连接数。归零 = 所有客户端都掉了。 */
+    private static final java.util.concurrent.atomic.AtomicInteger ACTIVE_WS =
+            new java.util.concurrent.atomic.AtomicInteger();
+
+    /** 活跃 WS 连接数（给管理端点看，用来判断"浏览器是不是全掉了"）。 */
+    public static int activeConnections() {
+        return ACTIVE_WS.get();
+    }
+
+    /** 日志里只留可读部分：ticket token 又长又没用。 */
+    private static String shortPath(String path) {
+        if (path == null) {
+            return "?";
+        }
+        int q = path.indexOf('?');
+        return q < 0 ? path : path.substring(0, q);
+    }
+
     private final URI upstream;
     private final HttpClient httpClient;
     private final MediaHub mediaHub;
@@ -83,6 +106,20 @@ public class ArcadeWebSocketProxy implements WebSocketHandler {
         String path = info.getUri().getRawPath()
                 + (info.getUri().getRawQuery() == null ? "" : "?" + info.getUri().getRawQuery());
         List<String> protocols = WsHeaders.requestedProtocols(info.getHeaders());
+
+        // ★ 连接生命周期打点（2026-11-15 补）。
+        //
+        //   起因：用户报"卡死必须 F5"，而日志里**只有"ws: 升级"，没有任何关闭记录**
+        //   ⇒ 无法判断"是他那个客户端掉线了"还是"服务端还在推、只是他界面没更新"。
+        //   这两种情况的处理完全不同，没有这行日志就只能猜。
+        //
+        //   为什么用短 id：一个页面会同时开 arcade + media 两条，加上我自己的 headless，
+        //   一次刷新就是 4 条。没有 id 就没法把"开"和"关"配上对。
+        //   为什么打 active 计数：突然归零 = 全部掉线（服务端问题）；
+        //   只少一个 = 单个客户端掉线。
+        final String connId = "ws-" + (WS_SEQ.incrementAndGet());
+        final int active = ACTIVE_WS.incrementAndGet();
+        log.info("ws: 打开 {}（{}，active={}）", connId, shortPath(path), active);
 
         var spec = WebsocketClientSpec.builder().maxFramePayloadLength(MAX_FRAME_BYTES);
         if (!protocols.isEmpty()) {
@@ -174,8 +211,27 @@ public class ArcadeWebSocketProxy implements WebSocketHandler {
 
                     // sendObject 负责把 WebSocketFrame 交给 WS 编码器；send() 只收 ByteBuf，不能用
                     Mono<Void> up = outbound.sendObject(toUpstream).then();
-                    // 任一方向结束就收整条连接：半开的 WS 会让对端以为还活着
-                    return Mono.when(down, up).doFinally(signal -> {
+                    // ★★ 这里必须是"**任一方向结束就收整条连接**"（2026-11-15 真机修）。
+                    //
+                    //   原来写的是 `Mono.when(down, up)`，而 `Mono.when` 的语义是
+                    //   "**两个都**完成" —— 和上面那句注释的意思**正好相反**。后果很致命：
+                    //
+                    //     上游关掉它那一侧 ⇒ down 完成，但 up 还挂着（浏览器不一定会立刻发东西）
+                    //       ⇒ Mono.when 永不触发 ⇒ conn.dispose() 永不执行
+                    //       ⇒ **浏览器那一侧一直挂着**，它以为连接还活着
+                    //     客户端的重连逻辑第一句是"transport 状态是 open 就 return"
+                    //       ⇒ 它永远不重连
+                    //     ⇒ 界面冻结在最后一帧，只能 F5
+                    //
+                    //   这就是"卡死必须刷新"的真因：不是某个判断算错，而是
+                    //   **之后所有状态都收不到了**。比 driver 侧那些问题更靠底层。
+                    //
+                    //   为什么不用 `Mono.firstWithSignal`：对 `Mono<Void>` 来说"空完成"
+                    //   不算它认的信号，会一路等到全部完成 —— 又回到原样。
+                    //   为什么不用 `Flux.merge(...).next()` 直接收：那样会把上游的**错误**
+                    //   当成正常完成吞掉，`onErrorResume` 就再也收不到、日志也不会报。
+                    Mono<Void> eitherDone = firstTermination(down, up);
+                    return eitherDone.doFinally(signal -> {
                         if (channel != null) {
                             channels.unregister(channel);
                             injected.tryEmitComplete();
@@ -183,15 +239,65 @@ public class ArcadeWebSocketProxy implements WebSocketHandler {
                         conn.dispose();
                     });
                 })
+                // ★ 关闭日志与计数只放在**最外层**：它连"连上游就失败"的情况也覆盖。
+                //   原先写在内层 doFinally 里，一旦 connect 失败（还没进 flatMap）就永远不会执行
+                //   ⇒ ACTIVE_WS 只增不减 ⇒ 这个指标几小时后就没意义了。
                 .doFinally(signal -> {
                     if (registered != null) {
                         mediaHub.close(registered);
                     }
+                    log.info("ws: 关闭 {}（{}，signal={}，active={}）",
+                            connId, shortPath(path), signal, ACTIVE_WS.decrementAndGet());
                 })
                 .onErrorResume(error -> {
                     log.error("ws: 连上游失败 {}: {}", upstreamUrl, error.toString());
                     return browser.close();
                 });
+    }
+
+    /**
+     * 两个方向谁先结束就结束整条连接，**并显式取消另一个方向**。
+     *
+     * <h2>为什么不能直接写 {@code Mono.when(a, b)}</h2>
+     * {@code when} 的语义是"**两个都**完成"。而 WS 代理要的是"**任一**方向结束就收连接"。
+     * 写反的后果不是慢一点，而是**永久挂住**：
+     * <pre>
+     *   上游关掉自己那侧 ⇒ down 完成，up 还挂着（浏览器不一定会立刻再发东西）
+     *     ⇒ when 永不触发 ⇒ conn.dispose() 不执行
+     *     ⇒ 浏览器那侧看起来还活着 ⇒ 它不会重连（客户端的第一句就是"open 就 return"）
+     *     ⇒ 界面冻结在最后一帧，只能 F5
+     * </pre>
+     * 这就是 2026-11-15 用户说的"卡死必须刷新"的真因 —— 比 driver 层那些问题更靠底层：
+     * 之后所有状态都收不到了。
+     *
+     * <h2>为什么也不直接用 {@code Flux.merge(..).next()}</h2>
+     * <ul>
+     *   <li>{@code Mono<Void>} 的"空完成"不是 {@code firstWithSignal} 认的信号，
+     *       会等到全部完成 —— 等于没修。</li>
+     *   <li>{@code materialize().next()} 能抓到完成，但会把**错误**变成普通数据项 ⇒
+     *       错误被当成"正常结束"吞掉，{@code onErrorResume} 收不到、
+     *       日志里再也没有"连上游失败"。</li>
+     *   <li>实测：{@code merge(...).next()} 完成后，**另一侧的订阅并没有被取消**
+     *       （用 {@code doOnCancel} 挂了标志，500ms 内一直是 false）。
+     *       对长连接来说这不该留着 —— 所以这里显式持有两个 {@link Disposable}。</li>
+     * </ul>
+     *
+     * <p>所以：用一个 {@link Sinks.One} 收第一个结束信号（错误照原样转发），
+     * 在它结束时把两个方向的订阅都 dispose 掉。写成 {@code Mono.defer} 是为了保持惰性
+     * ——方法被调用时不该有副作用，只有真正被订阅时才连上去。
+     */
+    static Mono<Void> firstTermination(Mono<Void> a, Mono<Void> b) {
+        return Mono.defer(() -> {
+            Sinks.One<Void> first = Sinks.one();
+            // 注意 next 用空 lambda 而不是 null：Reactor 对 null consumer 的处理不稳定
+            Disposable da = a.subscribe(v -> { }, first::tryEmitError, first::tryEmitEmpty);
+            Disposable db = b.subscribe(v -> { }, first::tryEmitError, first::tryEmitEmpty);
+            return first.asMono().doFinally(signal -> {
+                // 谁先结束就把另一个也收掉，不留半开订阅
+                da.dispose();
+                db.dispose();
+            });
+        });
     }
 
     /**
