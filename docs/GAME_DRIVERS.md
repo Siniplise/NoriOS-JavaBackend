@@ -31,7 +31,7 @@
 |---|---|---|
 | 最短思考时间 | chess **2600** / codenames 1600 / cakeduel 1400 / pictionary 1200 | 从"轮到她"算起的总时长，不是额外延迟（大脑本身要 1~1.5s） |
 | 多步动作间隔 | **2200** | 森林寻宝一次产出"翻牌+收手"，连着发前端来不及播翻牌动画 |
-| 质疑揭示静默 | **11500** | 覆盖到**客户端交互真正恢复**，不是"横幅播完"。见 §0.8。这期间玩家手牌也被 `activeEffect` 禁着 |
+| 质疑揭示静默 | **11500** | 覆盖到**客户端交互真正恢复**，不是"横幅播完"。见下面「质疑静默：横幅时长 ≠ 交互恢复」。这期间玩家手牌也被 `activeEffect` 禁着 |
 | 最短思考时间 | chess **2600** / codenames 1600 / cakeduel 1400 / pictionary 1200 | 从"轮到她"算起的总时长，不是额外延迟（大脑本身要 1~1.5s） |
 
 **质疑静默是"等一会儿再来"而不是"跳过"**：跳过的后果是她一直不动，玩家会以为她卡了。
@@ -265,7 +265,7 @@ JS 对子路径的处理是"值是个对象就浅合并进 `this.gs`"——它**
 | 卡带 | 局面键 | 真机验过 | 备注 |
 |---|---|---|---|
 | `chess` | `gameState`（整块） | ✅ 完整一局 | 挂载即驱动 / 换边 / 指纹去重都验过 |
-| `cakeduel` | **`game`**（整块） | ✅ 完整一轮 + 质疑揭示 | 揭示静默 **11500ms**（覆盖客户端看门狗），见 §0.8 |
+| `cakeduel` | **`game`**（整块） | ✅ 完整一轮 + 质疑揭示 | 揭示静默 **11500ms**（覆盖客户端看门狗），见「质疑静默：横幅时长 ≠ 交互恢复」 |
 | `codenames` | `gameState`（整块） | ✅ 提示→猜中 | 见下 |
 | `pictionary` | `gameState`（含画布 PNG） | ✅ 带图猜词 | 她真的看懂了图（`img=yes`） |
 
@@ -293,7 +293,78 @@ submitGuess cell=6 → 金字塔 → result: AGENT（猜中）
 
 ---
 
-## 0.8 ★ 分析芯片报文要清洗（"原样透传"的唯一例外）
+## 0.8 ★ 碰 SpeechQueue 的调用必须在 loop 线程（我把卡带弄死过一次）
+
+`onSpoken.accept(reply)` 看着只是"说句话"，实际动的是 `SpeechQueue` —— **loop 独占资源**。
+
+2026-11-15 为了"揭示期别整段哑着"，我把它从 `loop.run(...)` 里挪到外面。它于是跑在
+`reactor-http-epoll-*` 上：
+
+```
+game: 大脑失败 cart=cakeduel :
+  java.lang.IllegalStateException: SpeechQueue 只能由属主线程 [nori-loop-main] 访问，
+  当前线程是 [reactor-http-epoll-4]
+```
+
+异常没有停在原地，而是冒到 `subscribe` 的 error 分支 ⇒ `fail()` ⇒
+**这一回合一条指令都没发** ⇒ 她永久不动 ⇒ 必须 F5。
+
+**判据**：日志里出现 `SpeechQueue 只能由属主线程` **就等于** 那个回合废了，
+不用再往下找别的解释。时间线也吻合：重启后第一次出现即是第一次卡死。
+
+现在的写法（提前说话但不跨线程）：
+
+```java
+if (reply.hasLines()) {
+    loop.run(() -> onSpoken.accept(reply));   // 排队，不阻塞
+}
+scheduleAfter(wait, () -> loop.run(() -> { ...落子... }));
+```
+
+六处 `onSpoken` 全部核对在 loop 内。测试 `speaksOnLoopThread` 用"进出置标志"的
+假 loop 钉住线程归属 —— 用 `Runnable::run` 那种同步直跑的装配**测不出来**。
+
+## 0.9 ★ 失败必须主动重试（等"下一帧"是个陷阱）
+
+原 `fail()` 只清 `askedAt`，等下一帧重问。但**局面静止时上游根本不推帧**
+（实测：`大脑失败` 之后日志再无新的 `v=xxx`）⇒ 一次失败 = 永久卡死。
+
+现在按 1.5s / 3s 重试两次，超过就停（确定性失败重试没用），
+"轮到她"时清零计数。测试 `retriesAfterBrainFailure` 钉住这条。
+
+## 0.10 ★ 一种"前端自己僵住"的卡死（发行包问题，driver 无解）
+
+真机上出现过：
+
+| 信号 | 值 |
+|---|---|
+| `game` | `{phase:attack, attackerIndex:0, gameEnded:null}`（前端与 Java **完全一致**） |
+| 按前端自己的规则 `Bs` | `0` ⇒ 该**玩家**动 |
+| 界面文案 | 「Nori 正在进攻」（=`isMyTurn === false`） |
+| 手牌 `cursor` | `not-allowed` |
+
+同一份局面，前端规则算"该玩家动"，它自己却禁用了手牌 ——
+前端的 `isMyTurn` / `legalActions` 与 `runtimeState` 不同步。
+诱因是 `[ScreenContainer] Missing screen config` 之后
+`[CakeDuelController] Destroyed` → `Attached`，重挂时漏了一次 `syncState`。
+
+两侧都不动 ⇒ 上游不再推帧 ⇒ **永远不自愈，只能 F5**。
+
+**这不是 driver 判错**（driver 说"没轮到她"是对的），我们也改不了发行包。
+唯一的收获是**判据**：
+
+```
+frontendSaysPlayerTurn == true  但  uiTurnText 不含"你的…"
+```
+
+`tools/probe-cake-fiber.js` 一条命令就能读出来。**别只看截图** —— 我曾经把
+"手牌看着是亮的"当成可操作，实际 `cursor` 是 `not-allowed`，白绕一大圈。
+
+另测：**Esc 回桌面再进卡带会丢掉当前对局**（回到难度选择页），不能当缓解。
+
+---
+
+## 0.11 ★ 分析芯片报文要清洗（"原样透传"的唯一例外）
 
 `ArcadeWebSocketProxy` 的铁律是**文本帧原样转发、不 parse 不 stringify**。
 但 `manifold.chip.*` 这三个通道必须破例，因为上游和客户端的 schema 不一致，
