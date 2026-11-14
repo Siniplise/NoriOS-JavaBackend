@@ -250,6 +250,36 @@ async function cmdClick(frag, selector) {
   } finally { c.close(); }
 }
 
+/**
+ * 按**绝对坐标**点击。
+ *
+ * <p>为什么需要它：page 上的 click 是按选择器点元素中心，而棋盘画在 canvas 上
+ * （整块一块画布，格子不是 DOM 元素）⇒ 选择器点不到某个格子，只能按坐标打。
+ * canvas 也不吃合成的 .click()，必须发真实鼠标事件（Input.dispatchMouseEvent）。
+ *
+ * @param frag 标签 url 片段
+ * @param x    CSS 像素 x
+ * @param y    CSS 像素 y
+ */
+async function cmdTap(frag, x, y) {
+  const list = await httpJson('/json/list');
+  const t = pickByUrl(list, frag);
+  if (!t) throw new Error('没找到 url 含 "' + frag + '" 的标签');
+  const c = await attach(t.id);
+  try {
+    const px = Number(x), py = Number(y);
+    if (!Number.isFinite(px) || !Number.isFinite(py)) throw new Error('坐标不是数字: ' + x + ',' + y);
+    // 先移动再按下：有些 SPA 在 mousePressed 之前依赖 mousemove 做的 hover 态
+    await c.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: px, y: py });
+    for (const type of ['mousePressed', 'mouseReleased']) {
+      await c.send('Input.dispatchMouseEvent', {
+        type, x: px, y: py, button: 'left', clickCount: 1,
+      });
+    }
+    console.log('已点击 (' + px + ',' + py + ')');
+  } finally { c.close(); }
+}
+
 /** 输入：聚焦 → 逐字发 keyDown/char/keyUp（让 React 的 onChange 正常触发）。 */
 async function cmdType(frag, selector, text) {
   const list = await httpJson('/json/list');
@@ -285,8 +315,15 @@ async function main() {
       case 'open': return await cmdOpen(args[0]);
       case 'close': return await cmdClose(args[0]);
       case 'eval': return await cmdEval(args[0], args.slice(1).join(' '));
+      // evalf：从文件读表达式。
+      // ★ 为什么要它：探游戏局面要写多行 JS（含引号、反引号、正则），
+      //   在 shell 里传参必然被各层引号规则撕碎（fish 直接报"引号不全"）。
+      //   写进 .js 文件再读，绕开所有转义问题。
+      case 'evalf': return await cmdEval(args[0], fs.readFileSync(args[1], 'utf8'));
       case 'shot': return await cmdShot(args[0], args[1]);
       case 'click': return await cmdClick(args[0], args[1]);
+      // tap：按绝对坐标点（canvas 棋盘这类"没有 DOM 格子"的目标只能这么点）
+      case 'tap': return await cmdTap(args[0], args[1], args[2]);
       case 'type': return await cmdType(args[0], args[1], args.slice(2).join(' '));
       case 'size': return await cmdSize(args[0], args[1], args[2]);
       default:

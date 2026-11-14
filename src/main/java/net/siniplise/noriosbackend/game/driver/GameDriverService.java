@@ -62,6 +62,15 @@ public final class GameDriverService {
     /** 已问过的 (卡带 → 版本)，防同一回合重复问。 */
     private final Map<String, Integer> askedAt = new LinkedHashMap<>();
 
+    /**
+     * 已驱动过的 (卡带 → 局面指纹)，防**同一局面**问两次。
+     *
+     * <p>与 {@link #askedAt} 的分工：那个看 version（上游广播多份、重连补发），
+     * 这个看局面本身。挂载恢复时先驱动一次，随后补来的 transition 可能 version 更大
+     * 但局面没变 —— 只有指纹能挡住。
+     */
+    private final Map<String, String> lastDrivenSig = new LinkedHashMap<>();
+
     /** 玩家执的颜色（从 game_start / settings 记下来）。 */
     private final Map<String, String> playerSides = new LinkedHashMap<>();
 
@@ -309,6 +318,7 @@ public final class GameDriverService {
             // 新局：版本会从头开始，旧 head 留着会让新局所有指令被拒
             heads.reset(cart);
             askedAt.remove(cart);
+            lastDrivenSig.remove(cart);
             lastStates.remove(cart);
             if ("pictionary".equals(cart)) {
                 // 新一局会画新词：不清掉的话，同一张图在新局里给出同样的答案会被当"重复"挡掉
@@ -333,9 +343,22 @@ public final class GameDriverService {
                 log.info("game: 挂载 {} → head 已重置，等待 /gameState", cart);
             }
             rememberPlayerSide(cart, msg);
+            // ★ 挂载后立刻判一拍：**刷新页面 / 恢复对局时上游只发 mount，不发 transition**。
+            //   2026-11-14 抓帧实测：一次完整重载 28 帧里 runtime_transition **0 条**，
+            //   对局状态全在 cartridge_mounted 的 runtimes[].state.gameState 里。
+            //   而 drive() 原先只在 runtime_transition 分支被调用
+            //   ⇒ 重载那一刻若正好轮到她，就再也没有任何东西会推她，棋盘永久停住
+            //   （界面显示"Nori 的回合"、走法列表不动，看起来像她卡了）。
+            //   这里补一拍：状态已拿到 + 轮到她 ⇒ 照常问。
+            //   传空对象而不是 null：drive() 会用 tr 处理"悔棋/和棋"这类非走子请求，
+            //   挂载帧里没有那些字段，空对象等价于"没有待处理请求"。
+            if (enabled && isDrivenCart(cart) && mountedState != null) {
+                drive(cart, MAPPER.createObjectNode(), mountedHead);
+            }
         } else if ("cartridge_unmounted".equals(type) && cart != null) {
             heads.reset(cart);
             askedAt.remove(cart);
+            lastDrivenSig.remove(cart);
             playerSides.remove(cart);
         }
     }
@@ -375,6 +398,20 @@ public final class GameDriverService {
             return;
         }
 
+        // ★ 局面指纹去重（2026-11-14 加）：同一局面不重复问。
+        //   为什么 version 去重不够：挂载时若带着非空 gameState 就会先驱动一次
+        //   （重载恢复对局需要它，见 mount 分支），随后上游可能再补一条
+        //   runtime_transition —— 它的 version 更大（局面版本推进了）但 fen 没变
+        //   ⇒ version 判据放行 ⇒ 同一局面问两次 ⇒ 可能连发两条指令。
+        //   上游对重复指令的处理是好是坏不该由我们赌，这里直接挡掉。
+        //   只用 chess 的 fen 做指纹：其它卡带的 gameState 里带 madeAtMs 这类时间戳，
+        //   每次推送都不同，"相同局面"判定会失效 ⇒ 宁可不启用，也别做个假的。
+        String sig = stateSignature(cart, gameState);
+        if (sig != null && sig.equals(lastDrivenSig.get(cart))) {
+            noteSkip(cart, version, "这一局面已经问过（fingerprint 相同，不重复驱动）");
+            return;
+        }
+
         // 三个"事后驱动"的卡带共用同一个套路：判是否轮到她 → 构造请求 → 问 → 回 loop 发指令。
         // 差异只在"怎么判"和"回答怎么变成 cmd"，所以按卡带分派、其余逻辑复用。
         Integer head = heads.head(cart);
@@ -391,6 +428,7 @@ public final class GameDriverService {
             }
             rememberTurn(cart, version);
             markAsked(cart, version);
+            rememberSig(cart, sig);
             ChessDriver.Turn turn = plan.get();
             log.info("game: 轮到她 cart=chess head={} 合法 {} 步", head, turn.request().legalIds().size());
             brain.turn(turn.request()).subscribe(
@@ -417,6 +455,7 @@ public final class GameDriverService {
             }
             rememberTurn(cart, version);
             markAsked(cart, version);
+            rememberSig(cart, sig);
             var pos = CakeduelPosition.from(gameState, phase, CakeduelRules.AGENT_INDEX);
             GameTurnRequest req = pos.toRequest("");
             log.info("game: 轮到她 cart=cakeduel phase={} head={} 合法 {} 个", phase.phase(), head,
@@ -444,6 +483,7 @@ public final class GameDriverService {
                 }
                 rememberTurn(cart, version);
                 markAsked(cart, version);
+                rememberSig(cart, sig);
                 GameTurnRequest req = spec.toRequest("");
                 log.info("game: 轮到她给词 cart=codenames side={} 目标 {} 个 → {} | head={}",
                         spec.side(), spec.targets().size(), spec.targets(), head);
@@ -464,6 +504,7 @@ public final class GameDriverService {
             pendingCodenamesClue = null;
             rememberTurn(cart, version);
             markAsked(cart, version);
+            rememberSig(cart, sig);
             GameTurnRequest req = pos.toGuessRequest(clue.get(), "");
             log.info("game: 轮到她 cart=codenames 提示「{}」head={} 可选 {} 个", clue.get().display(), head,
                     req.legalIds().size());
@@ -774,6 +815,31 @@ public final class GameDriverService {
         if (version != null) {
             askedAt.put(cart, version);
         }
+    }
+
+    /** 记下"这个局面已经驱动过"。sig 为 null（该卡带不启用指纹）时什么都不做。 */
+    private void rememberSig(String cart, String sig) {
+        if (sig != null) {
+            lastDrivenSig.put(cart, sig);
+        }
+    }
+
+    /**
+     * 局面指纹：用来挡住"同一局面问两次"。
+     *
+     * <p>只有能稳定标识局面的卡带才返回非 {@code null}——宁可不对某个卡带启用，
+     * 也不要给个会误判的指纹（误判的后果是"该动的时候不动"，比重复问更糟）。
+     *
+     * <p>为什么 chess 用 {@code fen}：它是国际象棋标准局面串，同局面必然同串、
+     * 差一步必然不同串。而诸如 {@code fullMoveNumber}/{@code moveHistory[].madeAtMs}
+     * 这些字段每次推送都可能变，拿它们做指纹等于没做。
+     */
+    private static String stateSignature(String cart, JsonNode gs) {
+        if (gs == null || !"chess".equals(cart)) {
+            return null;
+        }
+        String fen = text(gs, "fen");
+        return (fen == null || fen.isBlank()) ? null : "chess|" + fen;
     }
 
     private void fail(String cart, Integer version, Throwable error) {
@@ -1337,6 +1403,52 @@ public final class GameDriverService {
                 }
                 if (side == null) {
                     side = text(gs, "playerSide");
+                }
+            }
+        }
+        // ★ 主路径之二：transition.events[]（2026-11-14 抓帧实测）。
+        //   新开一局时上游发的是
+        //     runtime_transition { patches:["/gameState"], events:[{type:"game_start", playerSide:"white"}] }
+        //   —— playerSide **只在事件里**：transition 顶层、settings、runtimes 全都没有。
+        //   （上面几段读的都是 mount 帧的形状：runtimes[].state.settings.playerSide。）
+        //
+        //   不读这里会怎样：换边后（"再来一局"改执白/执黑）我们仍拿上一局的阵营判断，
+        //   于是她被要求替**我方**走棋。现象极难归因 —— 人格日志说"我走了 e2e4"、
+        //   obey=true，但棋盘上什么都没变（上游把"white 的着法"在 black 该走时丢弃）。
+        //   比"她不动"更难查的那种。
+        if (side == null) {
+            JsonNode events = node.get("events");
+            if (events != null && events.isArray()) {
+                for (JsonNode ev : events) {
+                    String et = text(ev, "type");
+                    if (!"game_start".equals(et) && !"game_over".equals(et)) {
+                        continue;
+                    }
+                    side = text(ev, "playerSide");
+                    if (side != null) {
+                        break;
+                    }
+                }
+            }
+        }
+        // 主路径之三：子路径增量。有的卡带把设置拆开发（`/settings` 或 `/settings/playerSide`）
+        if (side == null) {
+            JsonNode patches = node.get("patches");
+            if (patches != null && patches.isArray()) {
+                for (JsonNode pt : patches) {
+                    String path = text(pt, "path");
+                    if (path == null) {
+                        continue;
+                    }
+                    JsonNode val = pt.get("value");
+                    if ("/settings/playerSide".equals(path) && val != null && val.isString()) {
+                        side = val.asString();
+                    } else if ("/settings".equals(path) && val != null && val.isObject()) {
+                        side = text(val, "playerSide");
+                    }
+                    if (side != null) {
+                        break;
+                    }
                 }
             }
         }

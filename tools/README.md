@@ -1,5 +1,35 @@
 # tools/ —— 运维脚本
 
+## cdp-game.js（驱动游戏走一局）★ 验 driver / 卡带就靠它
+
+棋盘画在 canvas 上（格子不是 DOM 元素），所以「选择器点格子」和「合成 .click()」
+都不行，只能发真实鼠标事件 + 自己算像素。手算踩过两次错：换视角后同一列 x 变了、
+rank 上下顺序记反——两次都表现为"点了没反应"，看着像界面卡死。
+
+```sh
+tools/start-cdp-edge.sh                 # 起独立 profile 的 headless Edge（CDP 9333）
+node tools/cdp-game.js enter            # 走到游戏桌面（介绍页/登录门都能进）
+node tools/cdp-game.js cart 国际象棋     # 点 dock 打开卡带
+node tools/cdp-game.js chess-start white|black   # 开局（white=玩家执白）
+node tools/cdp-game.js chess-state      # 读回合 / 走法
+node tools/cdp-game.js sq e2 e4         # ★ 按**代数记谱**走子，不用算坐标
+```
+
+`sq` 的坐标是**查表**得来的（先读棋盘边缘 a~h / 1~8 标签，判断当前视角），
+所以白/黑视角翻转后照样对。要排障就先 `node tools/cdp-game.js geom`。
+
+## 其余 CDP 工具（排障用）
+
+| 脚本 | 干什么 |
+|---|---|
+| `cdp-drive.js` | 通用：`tabs/open/close/eval/evalf/shot/click/tap/type/size`。`evalf` 从文件读表达式（躲开 shell 引号）；`tap` 按绝对坐标点（canvas 只能这么点） |
+| `cdp-tabs-detail.js` | 列每个标签的**真实视口尺寸**。同一 url 可能有两个标签，`eval` 和 `size` 命中的可能不是同一个 —— 表现是"size 说 1600，eval 里还是 772" |
+| `cdp-ws-check.js` | 抓页面实际连的 WebSocket 地址。**判它在 4183（经我们）还是 4174（直连游戏）**：直连则 driver 永远收不到帧，而界面一切正常 |
+| `cdp-ws-frames.js` | 抓上下行帧（`Network.webSocketFrame*`）。driver 的所有判断都建立在"上游帧长什么样"上，靠猜代价极高 |
+
+`cdp-ws-frames.js` 输出 jsonl，配合两个小解析器看帧：
+`FRAME_OUT=build/frames/x.jsonl node tools/cdp-ws-frames.js 4183 20 chess`
+
 ## persona-stub.js（25503 临时替身）★ 用来验 Java，不验智能
 
 真人格服务（`n_llm.js`）是个黑盒：它一慢一怪，你分不清是**我们请求发错了**

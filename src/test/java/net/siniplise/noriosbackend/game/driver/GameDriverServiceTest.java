@@ -24,6 +24,8 @@ class GameDriverServiceTest {
     private static final JsonMapper MAPPER = JsonMapper.builder().build();
     /** 玩家执白、轮到黑方 ⇒ 该她动。 */
     private static final String AFTER_E4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1";
+    /** 同上但局面真的推进了：白方已走 Nf3，仍轮到黑方（她该动）。 */
+    private static final String AFTER_NF3 = "rnbqkbnr/pppp1ppp/8/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - 1 2";
     /** 玩家执白、轮到白方 ⇒ 不该她动。 */
     private static final String START = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
 
@@ -123,12 +125,29 @@ class GameDriverServiceTest {
     }
 
     @Test
-    @DisplayName("新版本 ⇒ 可以再问（局面推进了）")
+    @DisplayName("新版本 + 局面真的推进了 ⇒ 可以再问")
     void allowsNextVersion() {
         Harness h = harness(AFTER_E4, 5, "e7e5");
         h.driver().observe(transition(5, AFTER_E4));
-        h.driver().observe(transition(6, AFTER_E4));
+        // ★ 必须换 fen 才叫"局面推进"。原来这里传的是**同一个 fen**、只把 version
+        //   从 5 加到 6 —— 那不是新局面，是同一局面重发。上游真会这么发
+        //   （广播副本 / 重连补发），而重发时再问一次会连发两条指令 ⇒ 已被指纹去重挡住。
+        //   这里改用真实推进：e4 之后再 Nf3，轮次回到黑方、盘面不同。
+        h.driver().observe(transition(6, AFTER_NF3));
         assertThat(h.asks().get()).isEqualTo(2);
+    }
+
+    @Test
+    @DisplayName("★ 同一局面只问一次（version 变了、盘面没变 ⇒ 不重复驱动）")
+    void dedupesSamePosition() {
+        Harness h = harness(AFTER_E4, 5, "e7e5");
+        h.driver().observe(transition(5, AFTER_E4));
+        h.driver().observe(transition(6, AFTER_E4));
+        h.driver().observe(transition(7, AFTER_E4));
+        // 只递增 version 不改盘面 = 同一局面重发。若只按 version 去重，
+        // 这里会问三次、发三条 move —— 上游多出来的那两条要么被拒、要么真的走了重复的棋。
+        assertThat(h.asks().get()).as("同一 fen ⇒ 只问一次").isEqualTo(1);
+        assertThat(h.sent()).hasSize(1);
     }
 
     @Test
@@ -207,6 +226,45 @@ class GameDriverServiceTest {
         h.driver().observe("[]");
         h.driver().observe("{\"type\":\"unknown\"}");
         assertThat(h.asks().get()).isZero();
+    }
+
+    // ── 挂载即驱动 / 换边识别（2026-11-14 真机抓帧补的两个洞）────────────
+
+    @Test
+    @DisplayName("★ 挂载帧里已轮到她 ⇒ 当场就问（重载后上游只发 mount，不发 transition）")
+    void drivesOnMount() {
+        // 实测：一次完整重载 28 帧里 runtime_transition **0 条**，
+        // 对局状态全在 cartridge_mounted 的 runtimes[].state.gameState 里。
+        // 而 drive() 原先只在 runtime_transition 分支跑 ⇒ 重载那一刻若轮到她，
+        // 再也没有东西会推她，棋盘永久停在"Nori 的回合"。
+        Harness h = harness(AFTER_E4, 5, "e7e5");
+        h.driver().observe("{\"type\":\"cartridge_mounted\",\"cartridgeId\":\"chess\","
+                + "\"transition\":\"already_mounted\","
+                + "\"runtimes\":[{\"visibilityFenceId\":\"ui\",\"headVersion\":5,\"visibleVersion\":5,"
+                + "\"state\":{\"settings\":{\"playerSide\":\"white\"},"
+                + "\"gameState\":{\"fen\":\"" + AFTER_E4 + "\",\"status\":\"playing\"}}}]}");
+        assertThat(h.asks().get()).as("挂载时轮到她，必须问一次").isEqualTo(1);
+        assertThat(h.sent()).as("并且把着法发回上游").hasSize(1);
+    }
+
+    @Test
+    @DisplayName("★ 换边靠 transition.events[game_start] 识别（playerSide 只在事件里）")
+    void sideFromGameStartEvent() {
+        // 真机换边（"再来一局"改执白）后上游只发 events[{type:game_start, playerSide:white}]，
+        // transition 顶层 / settings / runtimes 全都没有 playerSide。
+        // 不读事件 ⇒ 仍用上一局的阵营 ⇒ 她被要求替**我方**走棋：
+        // 人格日志说"我走了 e2e4"、obey=true，棋盘却纹丝不动（上游丢掉非法一侧的着法）。
+        Harness h = harness(START, 3, "e2e4");
+        // 开局：她执黑、轮到白方（玩家）⇒ 不该她动
+        h.driver().observe("{\"type\":\"runtime_transition\",\"cartridgeId\":\"chess\",\"version\":3,"
+                + "\"transition\":{\"patches\":[{\"path\":\"/gameState\",\"value\":"
+                + "{\"fen\":\"" + START + "\",\"status\":\"playing\"}}],"
+                + "\"events\":[{\"type\":\"game_start\",\"playerSide\":\"white\"}]}}");
+        assertThat(h.asks().get()).as("玩家执白、轮白方 ⇒ 不该她动").isZero();
+
+        // 随后她这一侧该走了（turn=black），必须问 —— 若阵营记错成 black，这里就会 0
+        h.driver().observe(transition(4, AFTER_E4));
+        assertThat(h.asks().get()).as("轮到黑方 ⇒ 她该动").isEqualTo(1);
     }
 
     // ── 开关：必须能用 -Dnori.game.driver=on 打开 ──────────────────────
