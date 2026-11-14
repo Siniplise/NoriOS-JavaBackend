@@ -124,3 +124,65 @@ tools\nori-admin.bat reset-scriptstate :: 删台词闸门 sqlite（每句固定�
 
 - `diag_ws.js` —— 独立 WS 探针，用来确认子协议握手（`Server sent no subprotocol` 就是没回选）。
 - `golden/` —— 帧录制/回放工具。**录制产物含真实对话与记忆，绝不入库**（见 `.gitignore`）。
+
+---
+
+## 蛋糕对决「卡住」时：先跑这一条
+
+```sh
+node /home/siniplise/WorkBuddy/NoriOS-JavaBackend/tools/cake-doctor.js
+```
+
+它会顺序做完三件事并**直接给结论**：读前端 fiber 的真实状态 → 扫 Java 日志的失败计数
+→ 对比两边，告诉你"是前端僵住 / 是回合废了 / 还是本来就轮不到你"。
+
+### ⚠ 所有命令都要带路径
+
+这些脚本不是全局安装的。在 `~` 里直接 `node tools/xxx.js` 会报
+`Cannot find module '/home/<你>/tools/xxx.js'`。两种写法都行：
+
+```sh
+cd /home/siniplise/WorkBuddy/NoriOS-JavaBackend
+node tools/cake-doctor.js
+
+# 或者从任何目录用绝对路径
+node /home/siniplise/WorkBuddy/NoriOS-JavaBackend/tools/cake-doctor.js
+```
+
+### 想分开看细节时的三个工具
+
+| 工具 | 看什么 |
+|---|---|
+| `probe-cake-fiber.js` | 前端真实状态：`frontendSaysPlayerTurn` / `uiTurnText` / `handCursor` / 合法动作 |
+| `watch-console.js <frag> <秒>` | 带时间戳抓 console，判 `ChoreographyBridge` watchdog 有没有超时、有没有 `Invalid payload` |
+| `cake-pick-card.js <frag> <第几张>` | 按手牌 `<img>` 找可点容器派发真实鼠标事件（比手算坐标可靠） |
+
+共享的前端读取表达式在 `cake-state-expression.js`。
+**别用"读源码 split 字符串"的方式复用它** —— 分隔符写错一次，整段变成 undefined，
+而报错只会说"页面求值失败"，看起来像页面卡死（真踩过）。
+
+### 判断"谁该动"的三个信号必须一起看
+
+| 字段 | 说明 |
+|---|---|
+| `frontendSaysPlayerTurn` | 按**前端自己的规则**复算：该不该玩家动 |
+| `uiTurnText` | 界面真实文案（「你的进攻回合」/「Nori 正在进攻」…） |
+| `handCursor` | 手牌 `cursor`。`auto`=能点，`not-allowed`=不能点 |
+
+- `frontendSaysPlayerTurn=true` 但文案不含「你的…」⇒ **前端自己僵住了**
+  （`isMyTurn` 与 `runtimeState` 不同步）。这类只能 F5，driver 无解，见
+  `docs/GAME_DRIVERS.md` §0.10。
+- `handCursor` **不要靠截图判断**。手牌图像画出来是亮的，`cursor` 也可能是
+  `not-allowed`（踩过，白绕一圈）。
+
+### 日志里出现这两句就等于"回合已废"
+
+```sh
+grep -c "SpeechQueue 只能由属主线程" build/java-run.log   # 必须为 0
+grep -c "大脑失败" build/java-run.log                      # 必须为 0
+```
+
+非 0 说明有代码在非 loop 线程碰了语音队列，异常吞掉了整回合的指令 ⇒ 她永久不动。
+见 `docs/GAME_DRIVERS.md` §0.8 / §0.9。
+
+
