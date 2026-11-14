@@ -120,15 +120,60 @@
 | 进程 | Node，端口 25503，`nori-persona-proxy` v2 | 单线程 |
 | 上游 | `https://api.deepseek.com/v1` | `NORI_LLM_UP` 可覆盖 |
 | 默认模型 | `deepseek-flash` | `NORI_LLM_MODEL` 可覆盖 |
-| `PERSONA` | **8975 字符**（22KB 文件） | 每回合全文进 system prompt |
+| `PERSONA` | **14,057 字符**（30 节）· 2026-11-15 起 | 换掉了 8,975 字符的 V4.4，见 §3.2 |
+| 标准记忆 | **一份恒定底座** `standard_memory.md`（1,150 字符）· 同上 | 不再按 act 分片 |
 | `turns` | 8 | |
 | `memories` | 58 条 | |
 | `links` | **1500 条**（已达上限，按权重裁剪） | 只有 `working.slice(-6)` 进 prompt |
 | `gameLog` | 200 条（上限，滚动） | |
 | `working` | 24 条 | 只取最后 6 条进 prompt |
-| `notes` | 840 字符 | |
 | 状态文件 | **411 KB** `nori_llm_state.json` | 每次 `save()` 全量重写 |
 | 日志 | `nori_llm.log` 97KB | 最近无 error |
+
+### 3.2 ★★ 「脱离 V4.4」其实早就做了，但没落到运行时（2026-11-15 查清）
+
+用户问过一句「4.4 那个不是脱离了吗」。查证结果：**做了，但落在临时验证目录里，从没合并**。
+
+| | 路径 | 大小 | 时间 | PERSONA 读什么 |
+|---|---|---|---|---|
+| 脱离版（做完就放那了） | `_arch/_tmp_verify/_v44cleanup_probe/n_llm.js` | 99,769 | 2026-10-16 22:22 | `prompts/public/personality_prompt.md` ✅ 无 fallback |
+| 实际在跑的 | `Cleaned_Space_Current/01_runtime/persona/n_llm.js` | 92,108 | 2026-11-08 08:57 | `Nori System Prompt V4.4.md` ❌ 还有 3 条 Windows 路径 fallback |
+
+**铁证**：`nori_llm.log` 里每次启动都是
+```
+persona loaded .../persona/Nori System Prompt V4.4.md 8975 chars
+```
+一次 `fallback` 都没有 —— 说明它一直在读 V4.4，从来没读过拆分后的材料。
+
+**为什么会这样**：脱离是在 `_arch/_tmp_verify/_v44cleanup_probe` 这个"临时验证"目录里做的验证，
+验完没有搬回 `01_runtime/persona`。两份差异只有 160 行，`PERSONA_PATHS` 那 6 行是核心。
+
+**2026-11-15 已合并**（见 §14），合并时确认：旧版相对脱离版**没有任何新版独有的实质代码**
+（`diff | grep '^-' | grep -E "function |const |url ==="` 为空），即脱离版是严格超集。
+
+### 3.3 同一个合并顺带修掉的真 bug：`transient` 从不生效
+
+旧版 `grep -c transient n_llm.js` = **1**，而那 1 次是个无关注释 —— 也就是它**根本不认这个字段**。
+
+但 Java 侧 `HttpPersonaClient.writeScriptLine` 一直在发：
+
+```java
+if (write.transientOnly()) { body.put("transient", true); }
+```
+
+后果（旧版）：摸头、重复手势这类频敏交互，每次都建一张 **`importance: 0.9`** 的记忆卡
+（旧代码里 importance 是写死的 0.9）⇒ 长期记忆被"唔…"这种一次性台词挤满。
+
+合并后实测：
+
+```
+① transient:true  → {"memAdded":0}   记忆数 58 → 58   ✅ 只上屏不建卡
+② 普通（带 memory）→ {"memAdded":1}   记忆数 58 → 59   ✅ 正常建卡
+```
+
+★ **所以任务书里"记得发 transient"这句要反过来读**：现在不是"别忘了发"，而是
+"**25503 现在才真正认它**"。改 25503 时别把这个语义再弄丢。
+
 
 ### 3.1 `/game-turn` 延迟实测（2026-11-15，4 次真实调用）
 
@@ -257,21 +302,25 @@ function save() {
 
 ---
 
-### P1-3 `PERSONA` 的来源等级没标清（合规问题）
+### P1-3 ~~`PERSONA` 的来源等级没标清~~ → 已解决（2026-11-15）
 
-`n_llm.js:53-59` 读的是 `Nori System Prompt V4.4.md`，
-拼进 prompt 时的措辞是：
-```
-【身份本体 · 以下是 Nori System Prompt V4.4 原文 —— 这就是你自己，不是设定说明】
-```
+原来这条写的是"`V4.4` 是 C 级材料，别叫它官方"。
+**现在已经不是它了** —— 合并后 `PERSONA` 读 `prompts/public/personality_prompt.md`（30 节、14,057 字符），
+`PERSONA_PATHS` 里没有 V4.4、也没有任何文件 fallback（见 §3.2）。
 
-**事实**：按项目既有定级（见用户级记忆「官方区分铁律」），
-`V4.4` 是**社区从视频转写的 C 级材料**，不是官方发布物。
-代码里叫它"原文/身份本体"没问题（对 LLM 来说就该这么说），
-但**文档、注释、日志里不能称它为"官方 prompt"** —— 项目里这个错犯过两次。
+仍然要守的两条：
 
-**建议**：在 `n_llm.js` 顶部与本文档都标注来源等级；
-若要换/补材料，A 级（部署产物）或 B 级（录屏）才算 authoritative。
+1. **`prompts/public/*` 是我们自己写的材料**（社区整理 + 本项目重写），
+   文档/注释里**不要称它为"官方 prompt"** —— 这个错项目里犯过两次。
+   判据永远是：「这份材料是谁产出的？」
+2. **删掉 V4.4 fallback 是有意的**（`_arch/135 §三`：留着等于没脱离 ——
+   文件一缺就悄悄退回单体提示词，行为上看不出来）。
+   ⇒ 所以 `personality_prompt.md` 缺失时的告警必须是**醒目**的，
+   不要把它降级成一行普通 log。当前实现已经这么做了：
+   ```
+   ★★ persona MISSING — 已脱离 V4.4，**不回退旧文件**；请检查 prompts/public/personality_prompt.md
+   ```
+
 
 ---
 
@@ -350,3 +399,75 @@ function save() {
 如果只是想先做一件：**P0-1**（半小时的活，消掉最坏情况的不确定性），
 然后按上表的目标继续。
 
+
+---
+
+## 14 · 2026-11-15 已合并：脱离版落地
+
+### 做了什么
+
+```sh
+SRC=Cleaned_Space_Current/01_runtime/persona
+BAK=/home/siniplise/WorkBuddy/NoriOSNew/_arch/_tmp_verify/_v44cleanup_probe
+
+# ① 备份原文件（保留，别删）
+cp -a $SRC/n_llm.js  $SRC/_bak/pre-v44merge-<ts>/
+
+# ② 覆盖源码
+cp $BAK/n_llm.js  $SRC/n_llm.js
+
+# ③ 搬 prompts/public（只搬正式材料，不搬 .before-* 备份）
+mkdir -p $SRC/prompts/public
+# personality_prompt.md / standard_memory.md / world.md / game.md / world_lore_spoiler.md
+```
+
+`Nori System Prompt V4.4.md` **仍然留在目录里**（没删）—— 代码不再引用它，
+留着是为了对照与历史追溯。**但不要把它放回 `PERSONA_PATHS`。**
+
+### 合并后实测（隔离目录 + 25504 端口，不碰真实状态）
+
+```
+persona loaded         prompts/public/personality_prompt.md 14057 chars
+standard memory loaded act=1 standard_memory.md 1150 chars
+stdFile = standard_memory.md     notesLen = 1150
+```
+
+对比合并前：
+```
+persona loaded         Nori System Prompt V4.4.md 8975 chars
+stdFile = nori_standard_memory_game_edition_v1.md   ← 而且这个文件根本不存在
+notesLen = 840
+```
+
+★ 顺带发现：旧版 `STANDARD_FILES[1]` 指向的 `nori_standard_memory_game_edition_v1.md`
+**在目录里不存在** ⇒ 旧版一直在静默回落到通用文件。这也是"按 act 分片"早就名存实亡的证据。
+
+### 回滚方式（两条，都不需要改文件）
+
+| 要回滚什么 | 怎么做 |
+|---|---|
+| 标准记忆回到按 act 分片 | `NORI_STANDARD_SRC=legacy` 启动 |
+| 整体回到合并前 | 把 `_bak/pre-v44merge-<ts>/n_llm.js` 拷回来，重启 |
+
+### ⚠ 合并后必须重启 25503，且 `/reload` 不生效
+
+`PERSONA` 只在**启动时读一次**。改完不重启 = 什么都没变，而且看不出来
+（日志里还是老的 `persona loaded`）。
+
+### 代价（如实记录）
+
+prompt 从 8,975 字符涨到 14,057 字符（**+5,082 字符 ≈ +2.5k tokens**），
+每一次聊天与对局都会多这些。换来的是：**她不再带着后期剧情的认知说早期台词**
+（用户 2026-10-07 给的根本理由：「V4.4 太全了，不能跟进剧情」）。
+
+如果将来成本敏感，正确的做法是**按需裁剪**（对局热路径用精简版），
+而不是退回 V4.4 —— 那等于把"她会剧透后期"这个问题再装回去。
+
+### 本沙箱验证的边界
+
+`/game-turn` **无法在这个沙箱验证**：`callLLM` 用 `fetch`（undici），
+内存紧张时 `WebAssembly.instantiate()` OOM，进程直接崩。
+这是**环境问题不是代码问题** —— 同一个错误之前用 Node WebSocket 探针时也撞过。
+
+⇒ 真实 25503 重启后请自己跑一次对局确认（`tools/arcade_probe.py <port> cakeduel --play`）。
+若启动时看到 `WebAssembly.instantiate(): Out of memory`，那是内存不足，别怀疑代码。
