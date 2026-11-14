@@ -20,7 +20,7 @@ Java 版把**4173 这一层**整体替换，其余三个进程先原样保留（
 ```
 浏览器 ──► 4183 nori-backend (Spring Boot 4 + WebFlux)  ──► 4174 exe
                 │  ├── /v1/*    ──► 25503 persona（先透传，后续可内聚）
-                │  └── /nori-tts ──► 8880 TTS
+                │  └── /nori-tts ──► Java 直连 Inworld（可回退 8880 外部桥）
                 └── /nori-*   自建业务
 ```
 
@@ -79,8 +79,8 @@ Java 版把**4173 这一层**整体替换，其余三个进程先原样保留（
 **关键：这层的帧是我们（代理）自己生成的**，不是上游发的（[实测] + [H] §3.4）：
 
 ```
-整段模式： POST 8880/tts → WAV@48k → decode → resample 48k→32k → 切 5760 采样 → 组帧
-流式模式： POST 8880/tts.stream → 裸 PCM@32k（省掉 resample）→ 切 5760 → 组帧
+整段模式： 直连 Inworld WAV@48k（或外部桥 8880）→ decode → resample 48k→32k → 切 5760 → 组帧
+流式模式： 直连 Inworld PCM@32k（或外部桥 /tts.stream）→ 切 5760 → 组帧
 ```
 
 ## 4. 卡带（cartridge）状态机

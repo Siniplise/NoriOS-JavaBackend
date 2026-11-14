@@ -35,7 +35,7 @@ class ConfigLoaderTest {
         assertThat(loaded.config().ports().game()).isEqualTo(NoriPorts.GAME_DEFAULT);
         assertThat(loaded.config().ports().admin()).isEqualTo(NoriPorts.ADMIN_DEFAULT);
         assertThat(loaded.config().memory().store()).isEqualTo("sqlite");
-        assertThat(loaded.config().tts().parallel()).isEqualTo(3);
+        assertThat(loaded.config().tts().parallel()).isEqualTo(2);
         assertThat(loaded.config().speech().dedupeMs()).isEqualTo(2_500);
         assertThat(loaded.config().touch().gateEnabled()).isTrue();
         assertThat(loaded.unknownKeys()).isEmpty();
@@ -54,7 +54,7 @@ class ConfigLoaderTest {
 
         assertThat(loaded.config().ports().game()).isEqualTo(5_000);
         assertThat(loaded.config().ports().admin()).isEqualTo(NoriPorts.ADMIN_DEFAULT);
-        assertThat(loaded.config().tts().parallel()).isEqualTo(3);
+        assertThat(loaded.config().tts().parallel()).isEqualTo(2);
         assertThat(loaded.source()).isEqualTo(file.toAbsolutePath().toString());
     }
 

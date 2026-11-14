@@ -126,12 +126,15 @@ JS 侧的用户实测：重玩到 `virus.cleared` 时 `s4_after_d2` 不响——
 
 ---
 
-## 2 · TTS：先整段、不流式
+## 2 · TTS：Java 直连 Inworld（2026-11-15 起）
 
-### 为什么不做流式
+> 详细设计与回退开关见 **`docs/TTS_JAVA_DIRECT.md`**。这里只留与台词队列相关的那半。
 
-用户明确把前端流式关了（Inworld 流式延迟太大），实测 4 次 `/nori-tts` 全是整段 WAV。
-所以 `HttpTtsClient` 只做 `POST 8880/tts`，**流式留待需要时再加**。
+- 内部台词走 `TtsClient`（默认 `InworldTtsClient`）：直接请求 **PCM@32k**，
+  跳过 WAV 解码与 48k→32k 重采样。
+- `/nori-tts`（前端 shim）：默认返回 WAV@48k；`?stream=1` 返回裸 PCM@32k。
+- 旧的 `8880 Python 桥` 仍保留为回退路径：配置 `tts.provider=http` 即恢复转发。
+- 并发闸门只有一道（`tts.parallel`，默认 **2**，等价替换旧 min(3, 2)）。
 
 ### 入队即预取，取出即推帧
 

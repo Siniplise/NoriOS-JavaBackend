@@ -95,10 +95,4 @@ public class HttpTtsClient implements TtsClient {
         return oneLine.length() > 120 ? oneLine.substring(0, 120) + "…" : oneLine;
     }
 
-    /** TTS 侧的显式错误：带上 HTTP 状态与上游原话，便于区分「没起」和「合成失败」。 */
-    public static final class TtsException extends RuntimeException {
-        public TtsException(String message) {
-            super(message);
-        }
-    }
 }

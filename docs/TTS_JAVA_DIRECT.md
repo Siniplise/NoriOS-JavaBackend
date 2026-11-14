@@ -1,0 +1,133 @@
+# TTS · Java 直连 Inworld（去 8880 Python 桥）
+
+> 状态：**2026-11-15 06:3x 已实现并冒烟通过**。基线 `ee45eb9` 起（那条提交被并行线顺手带上了
+> 本线的前半部分代码，本文记录**最终设计**与剩余事项）。
+>
+> 一句话：`Java → 8880 Python(aiohttp + inworld-tts SDK) → api.inworld.ai`
+> 变成 `Java → api.inworld.ai`。少一个进程、少一份 Python 运行时依赖。
+
+---
+
+## 1 · 链路与文件
+
+```
+浏览器 / 台词队列
+   │
+   ├─ 内部台词（SpeechQueue → SpeechService → TtsClient）── 要 PCM@32k（直接切帧，无解码/重采样）
+   │
+   └─ /nori-tts（前端 shim）── 默认 WAV@48k；?stream=1 裸 PCM@32k
+          │
+          ▼
+   tts/InworldTtsClient  ── 直连 https://api.inworld.ai
+          ├─ POST /tts/v1/voice        整段（JSON {"audioContent": base64}）
+          └─ POST /tts/v1/voice:stream NDJSON，每行 result.audioContent
+```
+
+| 文件 | 职责 |
+|---|---|
+| `tts/InworldTtsClient.java` | REST 客户端 + 响应解析 + **唯一并发闸门** + 请求体构造 |
+| `tts/WavPatcher.java` | 回填流式 WAV 的 RIFF/data 长度（Inworld 用 `0xFFFFFFFF` 占位） |
+| `tts/TtsException.java` | 统一显式错误（带状态码/上游原话） |
+| `config/TtsConfig.java` | provider 选择（`@Primary TtsClient`）：inworld / http |
+| `speech/NoriTtsProxyController.java` | `/nori-tts`（inworld 时本地合成；http 时旧转发）、`GET /nori-tts/health` |
+| `tts/HttpTtsClient.java` | **回退路径**：provider=http 时继续走外部桥（8880） |
+
+---
+
+## 2 · 配置（`config` 的 `tts` 段）
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `provider` | `inworld` | `inworld`=Java 直连；`http`=旧外部桥（秒级回退） |
+| `inworldBaseUrl` | `https://api.inworld.ai` | |
+| `model` | `inworld-tts-2` | |
+| `voice` | `Xinyi` | 旧克隆音色已失效；候选 Xinyi/Mei/Xiaoyin/Jing |
+| `language` | `zh-CN` | |
+| `deliveryMode` | `STABLE` | Nori 只用 STABLE（BALANCED/CREATIVE 太情绪化） |
+| `speakingRate` | `0.95` | 已调好，别动 |
+| `temperature` | `0.9` | 已调好，别动 |
+| `timeoutMs` | `20000` | 单次合成上限 |
+| `parallel` | **`2`** | 见 §3；旧实际并发 = min(Java 3, Python 2) = 2 |
+| `voice`/`gapMs`/`prefetch` | — | 原有行为不变 |
+
+环境变量覆盖：`NORI_TTS_PROVIDER` / `NORI_INWORLD_BASE_URL` / `NORI_INWORLD_MODEL` /
+`NORI_INWORLD_LANGUAGE` / `NORI_INWORLD_DELIVERY_MODE` / `NORI_INWORLD_SPEAKING_RATE` /
+`NORI_INWORLD_TEMPERATURE` / `NORI_TTS_TIMEOUT_MS` / `NORI_TTS_PARALLEL`。
+
+**密钥**：`secrets.inworldKeyEnv`（默认 `INWORLD_API_KEY`）指向的环境变量，只从 env 读；
+缺失时**显式报错**（`TtsException`），不静默降级；`/nori-tts/health` 只报
+`keyConfigured: true/false`，**绝不回显值**。鉴权头是 `Authorization: Basic <INWORLD_API_KEY>`
+（key 本身就是 base64 凭据，不要再编码一次）。
+
+---
+
+## 3 · 并发：去掉 8880 后闸门从"两道"变"一道"
+
+旧链路：`NoriTtsProxyController Semaphore(tts.parallel=3)` → `8880 concurrency=2`
+⇒ 实际并发 = min(3,2) = **2**。
+
+现在 8880 下线，如果只留接口层的 3，就会**静默放宽到 3**（表现为偶发 429/502，很难归因）。
+处理（按 `PARALLEL_LANES.md` §1.1 的保守选项）：
+
+1. 默认配置 `tts.parallel` 从 3 改为 **2**（等效替换）；
+2. `InworldTtsClient` 内置 **Semaphore(tts.parallel)**：内部台词队列与 `/nori-tts`
+   **共用同一个闸门**（旧 Python 的 concurrency 就是全局的）；
+3. 想放宽到 3+：显式改 `tts.parallel`，并观察 Inworld 的 429/延迟。
+
+> 注意：`SpeechService` 的预取会并发起多个 `synthesize32k`；闸门在 client 里，
+> 所以并发上限对"内部 + 端点"合并生效。
+
+---
+
+## 4 · 流式：顺序与响应头
+
+- `?stream=1` 必须**先拿到第一块，再写响应头**（`switchOnFirst`）：
+  上游 401/429/超时在写头之前 ⇒ 回 **502 JSON**；一旦开始吐 ⇒ 只能截断 + 日志。
+  否则客户端看到"200 + 半截音频"，比直接 502 难查。
+- 响应头（前端 shim 依赖，丢了会按 48k 播 32k ⇒ 音调不对）：
+  `x-nori-encoding: pcm`、`x-nori-sample-rate: 32000`（= `ArcadeFrame.OUT_RATE`）。
+- 整段 WAV 端点请求 `WAV@48k`，返回前用 `WavPatcher` 回填 RIFF/data 长度。
+
+## 5 · 不要碰（与并行线的边界）
+
+- `speech/SpeechQueue.java`：有线程守卫（只能在 `nori-loop-main` 上访问）。
+  TTS 改动**不碰它**；需要"合成完通知谁"走 `loop.run(() -> ...)`。
+- `GameDriverService.java`、`SessionRuntime.observeUpstreamFrame`：三方共用的禁区（见 `PARALLEL_LANES.md`）。
+- `arcade/**`、`game/**`、25503 目录：不属于本线。
+
+---
+
+## 6 · 验证
+
+已做（2026-11-15）：
+
+```sh
+# 单测（javac + JUnit launcher；未跑 gradle）
+# TTS 线 + 配置 + Spring 装配：48/48
+```
+
+| 用例 | 结果 |
+|---|---|
+| 请求体形状/鉴权（假上游） | ✅ `audioEncoding=PCM, sampleRateHertz=32000`、`Basic test-key` |
+| WAV 长度回填 | ✅ RIFF/data 与真实长度一致 |
+| NDJSON 流式（坏行/空行/半行） | ✅ |
+| 并发闸门 | ✅ 4 个并发请求，上游同时在飞 ≤ 2 |
+| 密钥缺失/5xx/空 audioContent | ✅ 显式 `TtsException` |
+| Spring 装配（HttpProxyTest 起全上下文） | ✅ |
+
+**真链路冒烟**（真 key、真 `api.inworld.ai`，一句 `你好呀，我是 Nori。`）：
+
+```
+PCM@32k samples=60303  tookMs=7309（冷连接）  estAudioMs=1884
+WAV bytes=189114       tookMs=1852（热连接）  riffSize/dataSize 回填正确
+```
+
+## 7 · 还差什么（下一步）
+
+1. **真机验证**：IDEA 重启（新代码 + 继承 `INWORLD_API_KEY`）→ 开游戏听台词；
+   `curl localhost:4183/nori-tts/health` 应返回 `provider=inworld`、`keyConfigured=true`。
+2. 真机确认后：`tools/start-all.sh` 去掉 8880 启动、`docs/ARCHITECTURE.md` 的 TTS 箭头改直连；
+   在本机停掉 8880（**先保留 `provider=http` 回退一个版本**）。
+3. 前端 `nori-game-voice.js` 目前 `streamMode` 默认 `off`（全整段）；直连后首字节/总耗时数据
+   再决定是否恢复流式。
+4. 不在本线范围：`/game-turn` 的 `clueMode`、25503 超时打架（见 `PARALLEL_LANES.md` §2）。

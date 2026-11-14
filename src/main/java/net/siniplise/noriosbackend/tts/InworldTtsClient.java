@@ -7,6 +7,8 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Function;
 import net.siniplise.noriosbackend.config.ConfigLoader;
@@ -21,6 +23,7 @@ import org.springframework.http.MediaType;
 import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Schedulers;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -72,6 +75,9 @@ public class InworldTtsClient implements TtsClient {
     private final double speakingRate;
     private final double temperature;
     private final int timeoutMs;
+    /** ★ 唯一真正的上游并发闸门（8880 下线后，它代替了 Python 侧 concurrency=2）。 */
+    private final Semaphore gate;
+    private final int gatePermits;
 
     /** 生产装配：从一层配置 + 进程环境变量构造。 */
     public InworldTtsClient(ConfigLoader.Loaded loaded) {
@@ -94,9 +100,15 @@ public class InworldTtsClient implements TtsClient {
         this.speakingRate = tts.speakingRate() <= 0 ? 0.95 : tts.speakingRate();
         this.temperature = tts.temperature() < 0 ? 0.9 : tts.temperature();
         this.timeoutMs = tts.timeoutMs() <= 0 ? 20_000 : tts.timeoutMs();
-        log.info("tts: Inworld 直连 {} model={} voice={} lang={} key={}（{}）",
+        // ★ 旧链路是"Java 闸门(3) → Python 闸门(2)"，实际并发 = min(3,2) = 2。
+        //   8880 下线后只剩这一道 ⇒ 默认 parallel 也调成 2，**等效替换**而不是悄悄放宽到 3。
+        //   （项目默认配置 tts.parallel=2；想放宽要显式改配置并观察 Inworld 的 429。）
+        this.gatePermits = Math.max(1, tts.parallel());
+        this.gate = new Semaphore(gatePermits, true);
+        log.info("tts: Inworld 直连 {} model={} voice={} lang={} key={}（{}）并发={}",
                 baseUrl, model, defaultVoice, language,
-                SecretRef.isPresent(env, keyEnvName) ? "已配置" : "未配置", keyEnvName);
+                SecretRef.isPresent(env, keyEnvName) ? "已配置" : "未配置", keyEnvName,
+                gatePermits);
     }
 
     /** 运维/健康端点用：只报"哪个供应商、什么参数、key 有没有配"，**绝不回显 key**。 */
@@ -164,10 +176,10 @@ public class InworldTtsClient implements TtsClient {
                     .map(InworldTtsClient::textAndRelease)
                     .timeout(Duration.ofMillis(timeoutMs));
         });
-        return splitLines(rawLines)
+        return withPermit(splitLines(rawLines)
                 .concatMap(InworldTtsClient::decodeStreamLine)
                 .onErrorMap(TimeoutException.class,
-                        e -> new TtsException("Inworld TTS 超时（" + timeoutMs + "ms）"));
+                        e -> new TtsException("Inworld TTS 超时（" + timeoutMs + "ms）")));
     }
 
     // ── 请求 ──────────────────────────────────────────────────
@@ -176,7 +188,7 @@ public class InworldTtsClient implements TtsClient {
         if (text == null || text.isBlank()) {
             return Mono.error(new IllegalArgumentException("text 不能为空"));
         }
-        return Mono.defer(() -> {
+        return withPermit(Mono.defer(() -> {
             String key = apiKey();
             ObjectNode body = buildBody(text, voice, encoding, sampleRate);
             return http.post()
@@ -195,7 +207,28 @@ public class InworldTtsClient implements TtsClient {
                     .map(InworldTtsClient::decodeAudioContent)
                     .timeout(Duration.ofMillis(timeoutMs));
         }).onErrorMap(TimeoutException.class,
-                e -> new TtsException("Inworld TTS 超时（" + timeoutMs + "ms）"));
+                e -> new TtsException("Inworld TTS 超时（" + timeoutMs + "ms）")));
+    }
+
+    /** 并发闸门：拿不到许可就等（不拒绝）；等不到才显式失败，绝不无限堆积。 */
+    private <T> Mono<T> withPermit(Mono<T> task) {
+        return Mono.defer(() -> Mono
+                .fromCallable(() -> gate.tryAcquire(timeoutMs, TimeUnit.MILLISECONDS))
+                .subscribeOn(Schedulers.boundedElastic())
+                .flatMap(acquired -> acquired
+                        ? task.doFinally(signal -> gate.release())
+                        : Mono.error(new TtsException(
+                                "TTS 并发已满（上限 " + gatePermits + "，等待超时）"))));
+    }
+
+    private Flux<byte[]> withPermit(Flux<byte[]> task) {
+        return Mono.defer(() -> Mono
+                .fromCallable(() -> gate.tryAcquire(timeoutMs, TimeUnit.MILLISECONDS))
+                .subscribeOn(Schedulers.boundedElastic()))
+                .flatMapMany(acquired -> acquired
+                        ? task.doFinally(signal -> gate.release())
+                        : Flux.error(new TtsException(
+                                "TTS 并发已满（上限 " + gatePermits + "，等待超时）")));
     }
 
     private String apiKey() {

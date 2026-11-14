@@ -8,6 +8,7 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import net.siniplise.noriosbackend.config.ConfigLoader;
 import net.siniplise.noriosbackend.tts.InworldTtsClient;
+import net.siniplise.noriosbackend.tts.TtsException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.io.buffer.DataBuffer;
@@ -170,21 +171,39 @@ public class NoriTtsProxyController {
 
     private Mono<Void> streamOut(ServerWebExchange exchange, String text, String voice) {
         ServerHttpResponse out = exchange.getResponse();
-        out.setStatusCode(HttpStatus.OK);
-        out.getHeaders().setContentType(MediaType.parseMediaType("audio/l16"));
-        out.getHeaders().set("x-nori-encoding", "PCM");
-        out.getHeaders().set("x-nori-sample-rate", "32000");
-        out.getHeaders().set("access-control-allow-origin", "*");
-        out.getHeaders().setCacheControl("no-store");
-        // ★ 一旦开始写就回不了 4xx：出错只能截断（与旧 Python 桥同一语义）。
+        // ★ 关键顺序（PARALLEL_LANES §1.4）：**先拿到第一块，再写响应头**。
+        //   否则上游 401/429 会先变成 200，然后客户端看到"半截音频"——比 502 更难查。
+        //   switchOnFirst 在收到第一个信号时才决定：有值 ⇒ 设头并继续；出错 ⇒ 不设头，走 502。
         Flux<DataBuffer> body = inworld.streamPcm32k(text, voice)
                 .timeout(Duration.ofMillis(timeoutMs))
-                .map(bytes -> out.bufferFactory().wrap(bytes))
-                .onErrorResume(error -> {
-                    log.warn("tts: 流式合成中断（响应已提交则只能截断）: {}", error.toString());
-                    return Flux.empty();
+                .switchOnFirst((signal, flux) -> {
+                    if (signal.hasError()) {
+                        return Flux.error(signal.getThrowable());
+                    }
+                    if (!signal.hasValue()) {
+                        // 上游一块都没有：不写头，交给外面回 502（"空音频"是失败）
+                        return Flux.error(new TtsException("Inworld TTS 没有返回任何音频"));
+                    }
+                    out.setStatusCode(HttpStatus.OK);
+                    out.getHeaders().setContentType(MediaType.parseMediaType("audio/l16"));
+                    out.getHeaders().set("x-nori-encoding", "pcm");
+                    out.getHeaders().set("x-nori-sample-rate", "32000");
+                    out.getHeaders().set("access-control-allow-origin", "*");
+                    out.getHeaders().setCacheControl("no-store");
+                    byte[] first = signal.get();
+                    return Flux.concat(
+                            Flux.just(out.bufferFactory().wrap(first)),
+                            flux.map(bytes -> out.bufferFactory().wrap(bytes)));
                 });
-        return out.writeWith(body);
+        return out.writeWith(body).onErrorResume(error -> {
+            if (out.isCommitted()) {
+                // 头已发 ⇒ 只能截断（与旧 Python 桥、以及"一旦开写不能回 4xx"的语义一致）
+                log.warn("tts: 流式合成中断（响应已提交，截断）: {}", error.toString());
+                return Mono.empty();
+            }
+            log.warn("tts: 流式合成失败（未提交，回 502）: {}", error.toString());
+            return failJson(exchange, HttpStatus.BAD_GATEWAY, "tts: " + message(error));
+        });
     }
 
     private Mono<String> readBody(ServerWebExchange exchange) {

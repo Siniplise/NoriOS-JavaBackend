@@ -10,13 +10,10 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.atomic.AtomicReference;
-import net.siniplise.noriosbackend.config.ConfigLoader;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.support.StaticListableBeanFactory;
-import org.springframework.beans.factory.ObjectProvider;
 
 /**
  * TTS 客户端：请求体、WAV 解码、重采样、错误分类。
@@ -70,25 +67,7 @@ class HttpTtsClientTest {
     }
 
     private static HttpTtsClient clientFor(String upstreamBase) {
-        ConfigLoader.Loaded loaded = ConfigLoader.load();
-        // 换成假上游（withGameExe 只改游戏上游，所以这里直接改配置里的 tts 地址）
-        ConfigLoader.Loaded custom = replaceTts(loaded, upstreamBase);
-        StaticListableBeanFactory factory = new StaticListableBeanFactory();
-        factory.addBean("loaded", custom);
-        ObjectProvider<ConfigLoader.Loaded> provider = factory.getBeanProvider(ConfigLoader.Loaded.class);
-        return new HttpTtsClient(provider);
-    }
-
-    private static ConfigLoader.Loaded replaceTts(ConfigLoader.Loaded loaded, String ttsUrl) {
-        var cfg = loaded.config();
-        var up = cfg.upstreams();
-        var next = new net.siniplise.noriosbackend.config.NoriConfig(cfg.ports(),
-                new net.siniplise.noriosbackend.config.NoriConfig.Upstreams(
-                        up.gameExe(), up.legacyProxy(), ttsUrl, up.persona()),
-                cfg.paths(), cfg.secrets(), cfg.llm(), cfg.tts(), cfg.script(), cfg.speech(),
-                cfg.touch(), cfg.memory(), cfg.save(), cfg.obs());
-        return new ConfigLoader.Loaded(next, loaded.effectiveJson(), loaded.effectiveTree(),
-                loaded.unknownKeys(), loaded.source());
+        return new HttpTtsClient(upstreamBase, "");
     }
 
     @Test
