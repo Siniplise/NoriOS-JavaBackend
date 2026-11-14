@@ -456,3 +456,114 @@ node .../tools/cake-pick-card.js 4183 0     # 出牌
 
 **目标是把 `dispatch` 从"回执"变成"真执行 + 广播"**，
 其余（握手、静态资源、卡带归属）都已经就位。做完这一件，蛋糕对决就能脱离 exe 真打了。
+
+---
+
+# 12 · 2026-11-15 06:0x · DSH 完成 §11：dispatch 已"真执行 + 广播"
+
+> 工作树改动（未提交，基线 `2d2fc42`）。**验证方式：javac + JUnit launcher（未跑 gradle）**，
+> 62 个测试全绿：25 个新增 + 37 个既有验收测试（HttpProxy / LocalStaticHandler /
+> ChipPayloadSanitizer / ModRegistry / ArcadeMode，含完整 Spring 装配）。
+
+## 12.1 新增/改动
+
+| 文件 | 作用 |
+|---|---|
+| `arcade/cartridge/CartridgeEngine.java` | 服务端状态机接口：`initialState / reduce / agentCommand / recoveryCommand / actingIndex`；`CommandRejected` 对应 `command_rejected` |
+| `arcade/cartridge/CakeduelEngine.java` | 蛋糕对决权威引擎（约 1100 行）：startGame/reset/play/debugLoadScenario、四相位、claim/pass/challenge/concede、bout/game 结算、难度 AI、Nori tell、debug 场景 |
+| `arcade/cartridge/CartridgeRegistry.java` | `cartridgeId → engine`，目前只有 cakeduel |
+| `arcade/cartridge/JsonDiffs.java` | JSON 值语义深比较 + **顶层 patch**（remove/add/replace，按 key 排序；与 upstream 一致） |
+| `arcade/CartridgeRuntime.java` | state + head/visible 版本 + commit 语义（版本 +1、events 补 `version/index`、空 patch 空 events ⇒ `committed:false`） |
+| `arcade/LocalArcadeWebSocket.java` | dispatch 改成**执行 → 广播 transition + fence → 回 ack**；`advance_visibility_fence`；`expectedHeadVersion` 校验（`version_mismatch`）；她的回合自动走；mount 广播 + ack；卸下 `_ack` |
+| `gateway/GatewayWebSocketConfig.java` | 本地模式把 `CartridgeRegistry` 注入 WS |
+
+**她的回合怎么解决**：§11 没提，但不处理就永远轮不到玩家之外的人。
+参考实现是异步 task + pacing；本地没有外接大脑，服务端用参考实现同款**确定性规则 AI**
+（按 `settings.difficulty` 决定诈/挡/质疑，见 `CakeduelEngine#agentCommand`），
+每个动作单独发一条 `runtime_transition`，同步走完（最多 8 步防规则 bug 自走）。
+
+## 12.2 真值核对（这是这轮最值钱的部分）
+
+1. **Python 对照夹具逐步回放全过**：`NoriLocalMaster/rust/.../fixtures/reducer_transcripts/cakeduel.json`
+   的 16 步（ok/error/committed/result/events/完整 state/版本推进）逐字段一致 ——
+   只在洗牌区做 mask（夹具 README 明确：Rust RNG ≠ Python RNG，deck/hand/cardIds 不可比）。
+   测试：`CakeduelFixtureReplayTest`（夹具不在时自动 skip）。
+2. **golden 开局逐帧核对**：固定 seed=`1793419161859` 重放 startGame，
+   patches 路径顺序 `/config,/game,/settings`、`/config`、`/settings` 逐字节一致（含 gameId/seed），
+   `/game` 除 deck/discard/hand 外一致，events 类型/顺序/version/index 一致。
+3. **自打整局压力测试**：三种难度各 20 局，玩家随机合法动作 + 她走规则 AI，
+   800 步内全部分出胜负、她从未卡住（`CakeduelEngineTest#fullGamesAlwaysFinish`）。
+
+## 12.3 已知差异 / 没做的（诚实记录）
+
+- **线协议按 Python 版**：state 原样下发（cardList 全名、settings/config 带 seed）。
+  没有实现 Rust 新版那套"给浏览器重新编号、隐藏对手手牌/牌堆"的投影 ——
+  录制时（`server: uvicorn`）的 exe 就是原样发的，前端也按那份写。想加投影是独立一步。
+- **教程局**：只按参考实现把 `tutorial` 置为 `{"step":"free_play"}`；
+  真机前端可能期望完整教程步骤表（B 版是 `settings.seed=20260709` + 首步）。没验，别当已支持。
+- **pick 相位**：special 卡整块剔除后引擎不会进入 pick；恢复版前端也从不下发 pick 动作。
+  若将来实现 special，这里需要补 `pickIndices` 动作与 `pick_made` 事件。
+- **她的语气/台词**：目前只有确定性的动作 + `tell` 事件；接 LLM/SpeechQueue 是另一条链路
+  （`GameDriverService`），不在本轮范围。所以 `cake-doctor` 的"大脑失败"天然为 0。
+- **动画节奏**：同步连发 transition 没有 pacing 延迟；若真机上出现横幅/翻牌跳帧，
+  再按参考实现加 `Task::agent_turns` 那种延迟节拍。
+
+## 12.4 怎么验
+
+```sh
+# IDEA 里直接启动（ArcadeMode 已自动探测：4174 连不上走本地）
+# 进桌面 → 开蛋糕对决 → 开始决斗（difficulty 任选）→ 打
+# 卡住先跑：
+node tools/cake-doctor.js
+node tools/cdp-net-fail.js 4183 15
+```
+
+**下一刀不变**：把 chess / codenames / pictionary 也按 `CartridgeEngine` 落成权威状态机
+（现在挂载它们仍是空 state），然后是 §6 第三步桌面 facts/芯片，最后删 4174。
+
+---
+
+## 12 · 另一条线：25503 人格代理（不归本文档管，但有单独任务书）
+
+本文档讲的是 **4183 这一侧**（arcade 协议、卡带、静态托管）。
+但"她说话"和"她下棋"还有一半在 **25503（`n_llm.js`，Node 单进程）**：
+
+| 端点 | 谁调 | 作用 |
+|---|---|---|
+| `POST /game-turn` | `game/HttpGameBrain` | 对局每回合"她怎么走"（**热路径**） |
+| `POST /nori-scriptline` | `persona/HttpPersonaClient` | 台词记账（零 LLM） |
+| `POST /nori-chip` / `/game-note` / `/act` / `GET /state` | 各处 | 侧路 |
+
+**改造 25503 请看 `docs/PERSONA_25503_HANDOFF.md`** —— 里面有：
+- Java 侧依赖的**字段级契约**（改字段名会静默失效，不报错）
+- 实测延迟基线（`/game-turn` 0.7~1.1s，**目前不慢**）
+- 问题清单 P0~P2，每条带可验判据
+- 改造边界（哪些不能碰）与 6 条验收标准
+
+★ 一句话区分两份文档：
+**`HANDOFF.md` = 卡带与协议（4183）；`PERSONA_25503_HANDOFF.md` = 人格与大脑（25503）。**
+
+## 13 · 本轮已验证的接线（2026-11-15）
+
+`tools/arcade_probe.py` 一条命令跑完整链路（不需要浏览器）：
+
+```sh
+# 协议 + 开局 + 打完一整局
+/usr/bin/python3 tools/arcade_probe.py 4185 cakeduel --play
+
+# 协议 + 触发剧情（验证她真的会说话）
+/usr/bin/python3 tools/arcade_probe.py 4185 cakeduel --boot
+```
+
+实测结果（4174 全程停着）：
+- 握手 / 挂载 / dispatch / fence / ping —— 全通
+- `startGame` → `committed:true` + `runtime_transition`（patches `/config,/game,/settings`）
+- 打完一局：18 步提交、**0 次被拒**、走到 `gameEnded`
+- `client.emitFact boot.completed` → `GET /nori-line` 出现台词
+  （`s1_desktop#0「欢迎回来，我等你好久了。」`）
+
+★ **这一条是补上的关键接线**：`LocalArcadeWebSocket` 原本**不把上行帧交给
+`SessionRuntime.observeUpstreamFrame`**（转发模式下由 `ArcadeWebSocketProxy` 调）。
+本地模式下没人调 ⇒ 前端上报 `boot.completed` 却没人接 ⇒ 冷开场不播、
+`/nori-line` 永远空 ⇒ 观感是"Nori 一句话都不说"，**且日志里没有任何错误**。
+修法：`LocalArcadeWebSocket` 注入 `SessionRuntime`，`dispatch()` 一开始就喂给它。

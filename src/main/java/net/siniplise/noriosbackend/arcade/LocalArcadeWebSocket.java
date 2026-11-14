@@ -1,8 +1,12 @@
 package net.siniplise.noriosbackend.arcade;
 
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
+import net.siniplise.noriosbackend.arcade.cartridge.CartridgeEngine;
+import net.siniplise.noriosbackend.arcade.cartridge.CartridgeEngine.CommandRejected;
+import net.siniplise.noriosbackend.arcade.cartridge.CartridgeRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.web.reactive.socket.WebSocketHandler;
@@ -20,33 +24,26 @@ import tools.jackson.databind.node.ObjectNode;
  * 本地 arcade 服务端：自己应答 `/api/arcade/web/v1`，不再转给上游 exe。
  *
  * <h2>协议从哪来的</h2>
- * 全部来自 `golden/*&#47;ws.jsonl` 的真实帧（2026-10-31 录制），不是猜的。
- * 开机握手顺序（抓包确认）：
- * <pre>
- *   c2s {"type":"open_my_web_world","locale":"zh-CN"}
- *   s2c {"type":"world_joined","world":{worldId,mountedCartridges},"session":{isAdmin,mediaGrant}}
- *   c2s {"type":"open_media","grant":"..."}                    ← 走 /media 那条通道
- *   c2s {"type":"mount_cartridge","cartridgeId":"manifold.web","requestId":"..."}
- *   s2c {"type":"cartridge_mounted",worldId,cartridgeId,transition,runtimes:[{visibilityFenceId,headVersion,visibleVersion,state}]}
- *   s2c {"type":"cartridge_mounted_ack", 同上 + requestId}
- *   c2s {"type":"ping"}  →  s2c {"type":"pong","serverId":...,"now":&lt;ms&gt;}
- * </pre>
+ * 全部来自 `golden/*}{@code /ws.jsonl}` 的真实帧（2026-10-31 录制，Python 后端），不是猜的。
+ * 开机握手、挂卡带、dispatch、runtime_transition、visibility fence 的形状都逐帧对过。
  *
- * <h2>为什么先只做到"能进界面"</h2>
- * 完整 arcade 服务端还要处理 dispatch、事件广播、四个卡带的状态机。
- * 这一步的目标是**让页面不再卡在 logo**：世界能连上、桌面能渲染。
- * 因此状态给的是**合法的空世界**（facts 为空 = 什么都没解锁），
- * 而不是伪造一份假进度 —— 假进度会让后续排查建立在谎话上。
+ * <h2>这一层负责什么</h2>
+ * <ul>
+ *   <li>握手/挂载/卸载/ping/media 通道（照 golden）；</li>
+ *   <li>dispatch 的**执行**：交给 {@link CartridgeRuntime}（含版本、patch、events），
+ *       成功则广播 {@code runtime_transition} + {@code visibility_fence_advanced}；</li>
+ *   <li>她的回合：本地模式没有外接大脑，靠 {@link CartridgeEngine#agentCommand}
+ *       自动走（确定性规则 AI，见 HANDOFF §11）；</li>
+ *   <li>没实现状态机的卡带一律回 {@code committed:false}，绝不假装执行。</li>
+ * </ul>
  *
  * <h2>设计约束</h2>
  * <ul>
- *   <li><b>世界状态放在实例上，而 handler 是单例</b>：{@code GatewayWebSocketConfig} 的映射里
- *       只 {@code new} 一次，所以**所有连接共享同一个世界**（这正是上游语义：同一世界可重连、
- *       可同时开多个标签页）。反过来说，{@code mounted} 必须用并发容器，
- *       不能假设"只有一条连接在改它"。</li>
- *   <li><b>不认识的类型不抛错</b>：只记 debug 然后忽略。抛错会直接断连，
- *       而前端断连后是重连风暴 —— 比"少做一件事"糟得多。</li>
- *   <li><b>pong 必须回</b>：前端靠它判活；不回会被当成死连接。</li>
+ *   <li><b>世界状态放在实例上，而 handler 是单例</b>：映射里只 {@code new} 一次，
+ *       所以所有连接共享同一个世界（上游语义：可重连、可多开）。</li>
+ *   <li><b>不认识的类型不抛错</b>：只记 debug 然后忽略 —— 断连会引发前端重连风暴。</li>
+ *   <li><b>pong 必须回</b>：前端靠它判活。</li>
+ *   <li><b>WS 收连接用 firstTermination</b>，不用 {@code Mono.when}（HANDOFF §5 的坑）。</li>
  * </ul>
  */
 public class LocalArcadeWebSocket implements WebSocketHandler {
@@ -55,26 +52,54 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
 
     private static final JsonMapper MAPPER = JsonMapper.builder().build();
 
-    /**
-     * 新世界各运行时的初始版本号。
-     *
-     * <p>golden 里两种都出现过：新世界是 {@code 0/0}，推进过一次的世界是 {@code 1/1}
-     * （2026-10-31 第二轮录制就是 1/1，chat 甚至是 23/23 —— 版本由上游按世界单调递增）。
-     * 所以我们固定给 1 是**合法形状**，不是猜的；关键是三处（world_joined /
-     * cartridge_mounted / dispatch_ack）必须报同一个值，否则客户端会认为有未收到的推进。
-     */
-    private static final int INITIAL_VERSION = 1;
+    /** 她的回合最多连走几步（防止规则 bug 时无限自走）。 */
+    private static final int MAX_AGENT_STEPS = 8;
 
+    private final CartridgeRegistry registry;
     private final String worldId = LocalArcadeController.newWorldId();
 
-    /** 已挂载的卡带 → 状态。目前两个：manifold.web（桌面）、chat（对话）。
-     *  用并发容器：handler 是单例，多连接会并发读写（见类注释的设计约束）。 */
-    private final Map<String, ObjectNode> mounted = new ConcurrentHashMap<>();
+    /**
+     * 剧情的旁路观察者（{@code SessionRuntime}）。
+     *
+     * <h2>为什么必须在这里调</h2>
+     * 转发模式下，{@code ArcadeWebSocketProxy} 会把每条上行帧交给
+     * {@code session.observeUpstreamFrame(...)} —— 剧情钩子（{@code client.emitFact}）、
+     * 我画你猜的笔画、森林寻宝的提示词都靠它记账。
+     *
+     * <p><b>本地模式下这条链断了</b>（我们自己应答，不经过代理）⇒ 前端上报
+     * {@code boot.completed} 却没人接 ⇒ 冷开场不播、{@code /nori-line} 永远是空的
+     * ⇒ 观感就是"Nori 一句话都不说"，而且**日志里没有任何错误**，极难归因。
+     *
+     * <p>可以为 {@code null}（单测/无会话场景），为空时只是不记账，不影响协议应答。
+     */
+    private final net.siniplise.noriosbackend.app.SessionRuntime observer;
+
+
+    /** 已挂载的卡带 → 运行时（state + 版本 + 引擎）。 */
+    private final Map<String, CartridgeRuntime> mounted = new ConcurrentHashMap<>();
+
+    /** 所有活动连接的出站口；提交后要广播给每个连接。 */
+    /** 测试可直接往里塞 outbox 观察广播。 */
+    final Set<Consumer<String>> outboxes = ConcurrentHashMap.newKeySet();
+
+    /** 她的回合串行化：多连接同时 dispatch 时不能交错执行 agent 动作。 */
+    private final Object agentLock = new Object();
 
     public LocalArcadeWebSocket() {
-        // 出生就带着这两个卡带，与 upstream 真实行为一致（golden 的 world_joined 里就有）
-        mounted.put("manifold.web", manifoldState());
-        mounted.put("chat", chatState());
+        this(new CartridgeRegistry(), null);
+    }
+
+    public LocalArcadeWebSocket(CartridgeRegistry registry) {
+        this(registry, null);
+    }
+
+    public LocalArcadeWebSocket(CartridgeRegistry registry,
+                                net.siniplise.noriosbackend.app.SessionRuntime observer) {
+        this.registry = registry;
+        this.observer = observer;
+        // 出生就带着这两个卡带，与上游真实行为一致（golden 的 world_joined 里就有）
+        mounted.put("manifold.web", CartridgeRuntime.stateless("manifold.web", manifoldState()));
+        mounted.put("chat", CartridgeRuntime.stateless("chat", chatState()));
     }
 
     @Override
@@ -83,8 +108,16 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
         final String mediaGrant = randomGrant();
 
         // 出站用 Sinks 而不是多次调 send()：send() 只能调用一次（第二次抛 "already sent"），
-        // 而一个连接上要发很多条响应。
+        // 而一个连接上要发很多条响应（含广播）。
         final Sinks.Many<WebSocketMessage> out = Sinks.many().unicast().onBackpressureBuffer();
+        final Consumer<String> outbox = text -> {
+            try {
+                out.tryEmitNext(session.textMessage(text));
+            } catch (RuntimeException e) {
+                log.debug("arcade: 向 {} 写出失败（连接可能已关）: {}", session.getId(), e.toString());
+            }
+        };
+        outboxes.add(outbox);
 
         final Mono<Void> send = session.send(out.asFlux());
         final Mono<Void> recv = session.receive()
@@ -92,16 +125,15 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
                     if (msg.getType() != WebSocketMessage.Type.TEXT) {
                         return;   // 文本通道里不该有二进制帧：忽略，不断连
                     }
-                    dispatch(msg.getPayloadAsText(), mediaGrant,
-                            m -> out.tryEmitNext(session.textMessage(m)));
+                    dispatch(msg.getPayloadAsText(), mediaGrant, outbox);
                 })
                 .then()
                 .doFinally(signal -> out.tryEmitComplete());
 
-        // ★ 这里刻意**不**用 `Mono.when`（它在别处害过一次：等待"两个都完成"）。
-        //   本处 recv 的 doFinally 必然会 complete sink ⇒ send 也会完成，
-        //   所以 when 恰好能落地；但依赖这种隐式链太脆，显式取先结束的那个更清楚。
-        return firstTermination(send, recv);
+        return firstTermination(send, recv).doFinally(signal -> {
+            outboxes.remove(outbox);
+            log.info("arcade: 本地 WS 断开 {}", session.getId());
+        });
     }
 
     /** 谁先结束就收整条连接，并取消另一边。语义与 `ArcadeWebSocketProxy#firstTermination` 一致。 */
@@ -120,6 +152,18 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
     // ── 消息分发 ─────────────────────────────────────────────
 
     private void dispatch(String text, String mediaGrant, Consumer<String> reply) {
+        // ★★ 先喂给剧情观察者，再做协议应答（2026-11-15 接线）。
+        //
+        //   顺序不能颠倒：observeUpstreamFrame 内部会把处理排进 SessionLoop 队列，
+        //   而我们下面的 reply.accept 是同步写出的 —— 先记账，保证她的话不会晚于回执。
+        //   它本身是旁路（失败不影响转发），所以不必 try/catch 包起来也不会中断协议。
+        if (observer != null && text != null && text.length() >= 16) {
+            try {
+                observer.observeUpstreamFrame(text);
+            } catch (RuntimeException e) {
+                log.warn("arcade: 上行观察失败（不影响协议应答）: {}", e.toString());
+            }
+        }
         JsonNode node;
         try {
             node = MAPPER.readTree(text);
@@ -130,48 +174,18 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
         String type = node.path("type").asString("");
         switch (type) {
             case "open_my_web_world" -> reply.accept(worldJoined(mediaGrant).toString());
-            case "mount_cartridge" -> {
-                String cid = node.path("cartridgeId").asString("");
-                String reqId = node.path("requestId").asString("");
-                ObjectNode state = mounted.get(cid);
-                boolean alreadyMounted = state != null;
-                if (!alreadyMounted) {
-                    // 没预置过的卡带：给一份**最小合法 state**，而不是空对象。
-                    // 空对象会让前端读 `settings.difficulty` 时抛
-                    // "Cannot read properties of undefined"，整窗显示"内容加载失败"（实测）。
-                    state = initialStateFor(cid);
-                    if (state == null) {
-                        log.info("arcade: 挂载未知卡带 {} —— 回空 state（前端会显示空界面）", cid);
-                        state = MAPPER.createObjectNode();
-                    } else {
-                        mounted.put(cid, state);
-                    }
-                }
-                // golden：world_joined 里已有的两条是 "already_mounted"，
-                // 第一次挂载的游戏（pictionary 记录）是 "created"。别一律写死。
-                String transition = alreadyMounted ? "already_mounted" : "created";
-                reply.accept(mountedMsg(cid, reqId, state, transition, false).toString());
-                reply.accept(mountedMsg(cid, reqId, state, transition, true).toString());
-            }
-            case "unmount_cartridge" -> {
-                String cid = node.path("cartridgeId").asString("");
-                mounted.remove(cid);
-                ObjectNode out = MAPPER.createObjectNode();
-                out.put("type", "cartridge_unmounted");
-                out.put("worldId", worldId);
-                out.put("cartridgeId", cid);
-                out.put("requestId", node.path("requestId").asString(""));
-                reply.accept(out.toString());
-            }
+            case "mount_cartridge" -> mount(node, reply);
+            case "unmount_cartridge" -> unmount(node, reply);
             case "ping" -> reply.accept(pong().toString());
             case "open_media" -> {
                 // 媒体通道是独立 WS；这条只在主通道上表示"我要开音频"。
-                // 我们暂不下发服务端音频帧，回一条 ack 表态即可。
+                // 服务端音频我们还没实现，回一条 ack 表态即可。
                 ObjectNode ack = MAPPER.createObjectNode();
                 ack.put("type", "media_opened");
                 reply.accept(ack.toString());
             }
-            case "dispatch" -> dispatchAck(node, reply);
+            case "dispatch" -> handleDispatch(node, reply);
+            case "advance_visibility_fence" -> handleFence(node, reply);
             case "event" -> {
                 // 上行 fact（剧情推进靠它）。多数 channel 上游也不回执，所以不回。
                 // 但必须留日志：否则"剧情不动"时无从判断是前端没发还是我们没接。
@@ -181,43 +195,278 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
         }
     }
 
+    void mount(JsonNode node, Consumer<String> reply) {
+        String cartridgeId = node.path("cartridgeId").asString("");
+        String requestId = node.path("requestId").asString("");
+        CartridgeRuntime runtime = mounted.get(cartridgeId);
+        String transition;
+        if (runtime != null) {
+            transition = "already_mounted";
+        } else {
+            CartridgeEngine engine = registry.engine(cartridgeId);
+            if (engine != null) {
+                runtime = CartridgeRuntime.of(engine);
+                mounted.put(cartridgeId, runtime);
+                transition = "created";
+            } else {
+                // 未实现状态机的卡带：给最小合法 state（前端至少能渲染），标注 created。
+                log.info("arcade: 挂载尚未实现的卡带 {} —— 回空 state（前端会显示空界面）", cartridgeId);
+                runtime = CartridgeRuntime.stateless(cartridgeId, MAPPER.createObjectNode());
+                mounted.put(cartridgeId, runtime);
+                transition = "created";
+            }
+        }
+        broadcast(mountedMsg(cartridgeId, "", transition, false));
+        reply.accept(mountedMsg(cartridgeId, requestId, transition, true).toString());
+    }
+
+    void unmount(JsonNode node, Consumer<String> reply) {
+        String cartridgeId = node.path("cartridgeId").asString("");
+        String requestId = node.path("requestId").asString("");
+        if (!"chat".equals(cartridgeId)) {
+            mounted.remove(cartridgeId);
+            ObjectNode unmounted = MAPPER.createObjectNode();
+            unmounted.put("type", "cartridge_unmounted");
+            unmounted.put("worldId", worldId);
+            unmounted.put("cartridgeId", cartridgeId);
+            broadcast(unmounted);
+        }
+        ObjectNode ack = MAPPER.createObjectNode();
+        ack.put("type", "cartridge_unmounted_ack");
+        ack.put("worldId", worldId);
+        ack.put("cartridgeId", cartridgeId);
+        ack.put("requestId", requestId);
+        reply.accept(ack.toString());
+    }
+
+    // ── dispatch：真执行 + 广播 ──────────────────────────────
+
+    void handleDispatch(JsonNode node, Consumer<String> reply) {
+        String cartridgeId = node.path("cartridgeId").asString("");
+        String requestId = node.path("requestId").asString("");
+        String actor = node.path("actor").asString("player");
+        JsonNode cmd = node.get("cmd");
+        CartridgeRuntime runtime = mounted.get(cartridgeId);
+        if (runtime == null) {
+            reply.accept(dispatchFailure(cartridgeId, requestId, 0,
+                    "Cartridge is not mounted", "dispatch_error").toString());
+            return;
+        }
+        // expectedHeadVersion：前端带乐观锁。对不上就拒绝并回当前快照，让前端重新同步
+        // （上游是静默丢弃 —— 那会变成"她为什么不动"的谜，我们不学）。
+        if (node.has("expectedHeadVersion")) {
+            long expected = node.path("expectedHeadVersion").asLong();
+            if (expected != runtime.headVersion()) {
+                ObjectNode failure = dispatchFailure(cartridgeId, requestId, runtime.headVersion(),
+                        "Version mismatch: expected " + expected + ", head is " + runtime.headVersion(),
+                        "version_mismatch");
+                ArrayNode runtimes = failure.putArray("runtimes");
+                runtimes.add(runtime.snapshot());
+                reply.accept(failure.toString());
+                return;
+            }
+        }
+        CartridgeRuntime.Commit commit;
+        try {
+            commit = runtime.dispatch(actor, cmd);
+        } catch (CommandRejected rejected) {
+            reply.accept(dispatchFailure(cartridgeId, requestId, runtime.headVersion(),
+                    rejected.getMessage(), "command_rejected").toString());
+            return;
+        } catch (RuntimeException e) {
+            log.error("arcade: {} dispatch 内部错误: {}", cartridgeId, e.toString());
+            reply.accept(dispatchFailure(cartridgeId, requestId, runtime.headVersion(),
+                    "Local runtime dispatch error", "dispatch_error").toString());
+            return;
+        }
+        // 顺序与 upstream 一致：先广播 transition + fence，再回 ack。
+        if (commit.committed()) {
+            broadcast(transitionMessage(cartridgeId, commit));
+            broadcast(fenceMessage(cartridgeId, runtime));
+        }
+        reply.accept(dispatchSuccess(cartridgeId, requestId, runtime.headVersion(),
+                commit.committed(), commit.result()).toString());
+        if (commit.committed()) {
+            runAgentTurns(cartridgeId);
+        }
+    }
+
     /**
-     * dispatch 的回执。
+     * 她的回合：没有外接大脑时用确定性规则 AI 自动走。
      *
-     * <p><b>形状必须扁平</b>（照 golden 里的真实帧，2026-11-15 踩过）：
-     * <pre>
-     * {"type":"dispatch_ack","worldId","cartridgeId","requestId",
-     *  "success":true,"committed":false,"headVersion":23,"result":{...}}
-     * </pre>
-     * 我一开始把 success/committed 嵌进一个 {@code ack} 子对象里，
-     * 结果客户端 Zod 校验直接拒收（`invalid_union / path:["success"]`），
-     * 然后**超时重发三次**、最后 `dispatch_ack_lost`，表现为游戏窗口"加载失败"。
-     * 客户端代码里读的是 `n.ack.success` —— 那个 `ack` 是它自己在传输层包的一层，
-     * **不是协议里的字段**。这个坑只有对着 golden 帧才看得出来。
-     *
-     * <p>我们**还没执行指令**（那需要卡带状态机），所以回
-     * {@code success:true / committed:false} —— 语义是"收到了、但局面没变"。
-     * 比回 {@code success:false} 好：后者会让前端弹"操作被拒绝"，
-     * 而"没变化"是合法状态。
-     *
-     * <p>{@code headVersion} 报当前头版本（{@link #INITIAL_VERSION}）。
-     * {@code committedVersion} 只在 {@code committed:true} 时才带 —— golden 里
-     * {@code committed:false} 的那一帧确实没有它，多带一个反而与真实形状分叉。
+     * <p>参考实现是"每步一个异步 task + pacing 延迟"；本地单机同步走完更简单，
+     * 代价是动画节奏由前端自己串。每步仍然**单独**发一条 runtime_transition，
+     * 保证前端看到的版本序列是连续的。
      */
-    void dispatchAck(JsonNode node, Consumer<String> reply) {
+    private void runAgentTurns(String cartridgeId) {
+        synchronized (agentLock) {
+            for (int step = 0; step < MAX_AGENT_STEPS; step++) {
+                CartridgeRuntime runtime = mounted.get(cartridgeId);
+                if (runtime == null || !runtime.hasEngine()) {
+                    return;
+                }
+                CartridgeEngine engine = runtime.engine();
+                JsonNode command;
+                try {
+                    command = engine.agentCommand(runtime.state());
+                } catch (RuntimeException e) {
+                    log.warn("arcade: {} 她的决策出错，停止自动走: {}", cartridgeId, e.toString());
+                    return;
+                }
+                CartridgeRuntime.Commit commit = null;
+                if (command != null) {
+                    try {
+                        commit = runtime.dispatch("agent", command);
+                    } catch (CommandRejected rejected) {
+                        log.warn("arcade: 她的动作被拒（{}），尝试兜底 pass", rejected.getMessage());
+                    } catch (RuntimeException e) {
+                        log.error("arcade: 她的动作内部错误: {}", e.toString());
+                        return;
+                    }
+                }
+                if (commit == null || !commit.committed()) {
+                    JsonNode recovery = engine.recoveryCommand(runtime.state());
+                    if (recovery == null) {
+                        return;
+                    }
+                    try {
+                        commit = runtime.dispatch("agent", recovery);
+                    } catch (RuntimeException e) {
+                        log.warn("arcade: 兜底 pass 也被拒，停止自动走: {}", e.toString());
+                        return;
+                    }
+                    if (!commit.committed()) {
+                        return;
+                    }
+                }
+                broadcast(transitionMessage(cartridgeId, commit));
+                broadcast(fenceMessage(cartridgeId, runtime));
+            }
+            log.warn("arcade: {} 她的回合连续走了 {} 步仍未交回，停止（可能是规则 bug）",
+                    cartridgeId, MAX_AGENT_STEPS);
+        }
+    }
+
+    // ── visibility fence ─────────────────────────────────────
+
+    void handleFence(JsonNode node, Consumer<String> reply) {
+        String cartridgeId = node.path("cartridgeId").asString("");
+        String requestId = node.path("requestId").asString("");
+        long version = node.path("version").asLong(0);
+        CartridgeRuntime runtime = mounted.get(cartridgeId);
+        if (runtime == null) {
+            ObjectNode error = MAPPER.createObjectNode();
+            error.put("type", "error");
+            error.put("code", "cartridge_not_mounted");
+            error.put("message", "Cartridge is not mounted");
+            error.put("worldId", worldId);
+            error.put("cartridgeId", cartridgeId);
+            error.put("requestId", requestId);
+            reply.accept(error.toString());
+            return;
+        }
+        runtime.advanceVisible(version);
+        broadcast(fenceMessage(cartridgeId, runtime));
+        ObjectNode ack = MAPPER.createObjectNode();
+        ack.put("type", "visibility_fence_advanced_ack");
+        ack.put("worldId", worldId);
+        ack.put("cartridgeId", cartridgeId);
+        ack.put("visibilityFenceId", runtime.fenceId());
+        ack.put("visibleVersion", runtime.visibleVersion());
+        ack.put("headVersion", runtime.headVersion());
+        ack.put("requestId", requestId);
+        reply.accept(ack.toString());
+    }
+
+    // ── 报文构造 ─────────────────────────────────────────────
+
+    ObjectNode worldJoined(String mediaGrant) {
+        ObjectNode root = MAPPER.createObjectNode();
+        root.put("type", "world_joined");
+        ObjectNode world = root.putObject("world");
+        world.put("worldId", worldId);
+        ArrayNode list = world.putArray("mountedCartridges");
+        for (CartridgeRuntime runtime : mounted.values()) {
+            ObjectNode mountedCartridge = list.addObject();
+            mountedCartridge.put("cartridgeId", runtime.cartridgeId());
+            ArrayNode runtimes = mountedCartridge.putArray("runtimes");
+            runtimes.add(runtime.snapshot());
+        }
+        ObjectNode session = root.putObject("session");
+        session.put("isAdmin", true);
+        session.put("mediaGrant", mediaGrant);
+        return root;
+    }
+
+    ObjectNode mountedMsg(String cartridgeId, String requestId, String transition, boolean withRequestId) {
+        ObjectNode root = MAPPER.createObjectNode();
+        root.put("type", withRequestId ? "cartridge_mounted_ack" : "cartridge_mounted");
+        root.put("worldId", worldId);
+        root.put("cartridgeId", cartridgeId);
+        if (withRequestId) {
+            root.put("requestId", requestId);
+        }
+        root.put("transition", transition);
+        ArrayNode runtimes = root.putArray("runtimes");
+        CartridgeRuntime runtime = mounted.get(cartridgeId);
+        if (runtime != null) {
+            runtimes.add(runtime.snapshot());
+        }
+        return root;
+    }
+
+    private ObjectNode transitionMessage(String cartridgeId, CartridgeRuntime.Commit commit) {
+        ObjectNode message = MAPPER.createObjectNode();
+        message.put("type", "runtime_transition");
+        message.put("worldId", worldId);
+        message.put("cartridgeId", cartridgeId);
+        message.put("version", commit.version());
+        message.set("transition", commit.transition());
+        return message;
+    }
+
+    private ObjectNode fenceMessage(String cartridgeId, CartridgeRuntime runtime) {
+        ObjectNode message = MAPPER.createObjectNode();
+        message.put("type", "visibility_fence_advanced");
+        message.put("worldId", worldId);
+        message.put("cartridgeId", cartridgeId);
+        message.put("visibilityFenceId", runtime.fenceId());
+        message.put("visibleVersion", runtime.visibleVersion());
+        message.put("headVersion", runtime.headVersion());
+        return message;
+    }
+
+    ObjectNode dispatchSuccess(String cartridgeId, String requestId, long headVersion,
+                               boolean committed, ObjectNode result) {
         ObjectNode ack = MAPPER.createObjectNode();
         ack.put("type", "dispatch_ack");
         ack.put("worldId", worldId);
-        ack.put("cartridgeId", node.path("cartridgeId").asString(""));
-        ack.put("requestId", node.path("requestId").asString(""));
+        ack.put("cartridgeId", cartridgeId);
+        ack.put("requestId", requestId);
         ack.put("success", true);
-        ack.put("committed", false);
-        ack.put("headVersion", INITIAL_VERSION);
-        ack.putObject("result");
-        reply.accept(ack.toString());
-        log.debug("arcade: dispatch 已确认（未执行）cartridge={} cmd={}",
-                node.path("cartridgeId").asString("?"),
-                node.path("cmd").path("type").asString("?"));
+        ack.put("committed", committed);
+        ack.put("headVersion", headVersion);
+        if (committed) {
+            ack.put("committedVersion", headVersion);
+        }
+        if (result != null) {
+            ack.set("result", result);
+        }
+        return ack;
+    }
+
+    ObjectNode dispatchFailure(String cartridgeId, String requestId, long headVersion,
+                               String error, String errorCode) {
+        ObjectNode ack = MAPPER.createObjectNode();
+        ack.put("type", "dispatch_ack");
+        ack.put("worldId", worldId);
+        ack.put("cartridgeId", cartridgeId);
+        ack.put("requestId", requestId);
+        ack.put("success", false);
+        ack.put("headVersion", headVersion);
+        ack.put("error", error);
+        ack.put("errorCode", errorCode);
+        return ack;
     }
 
     /** 心跳回执。{@code serverId} 照 golden 写死（客户端不解析，但契约里是这个名字）。 */
@@ -229,72 +478,28 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
         return pong;
     }
 
-    // ── 报文构造 ─────────────────────────────────────────────
-
-    /**
-     * 每个卡带归属的可见性护栏。
-     *
-     * <p>golden 实测：{@code manifold.web} 是 {@code "player"}，{@code chat}（及游戏卡带）
-     * 是 {@code "ui"}。客户端会把它原样放进 {@code advance_visibility_fence} 上行，
-     * 所以不能两个卡带都写 {@code "ui"}。
-     */
+    /** 可见性护栏归属；保留给测试与外部调用（运行时内部用的是同一个映射）。 */
     static String fenceIdFor(String cartridgeId) {
-        return "manifold.web".equals(cartridgeId) ? "player" : "ui";
+        return CartridgeRuntime.fenceFor(cartridgeId);
     }
 
-    ObjectNode worldJoined(String mediaGrant) {
-        ObjectNode root = MAPPER.createObjectNode();
-        root.put("type", "world_joined");
-        ObjectNode world = root.putObject("world");
-        world.put("worldId", worldId);
-        ArrayNode list = world.putArray("mountedCartridges");
-        for (Map.Entry<String, ObjectNode> e : mounted.entrySet()) {
-            ObjectNode mc = list.addObject();
-            mc.put("cartridgeId", e.getKey());
-            ArrayNode rts = mc.putArray("runtimes");
-            ObjectNode rt = rts.addObject();
-            rt.put("visibilityFenceId", fenceIdFor(e.getKey()));
-            rt.put("headVersion", INITIAL_VERSION);
-            rt.put("visibleVersion", INITIAL_VERSION);
-            rt.set("state", e.getValue());
+    private void broadcast(ObjectNode message) {
+        String text = message.toString();
+        for (Consumer<String> outbox : outboxes) {
+            outbox.accept(text);
         }
-        ObjectNode sess = root.putObject("session");
-        sess.put("isAdmin", true);
-        sess.put("mediaGrant", mediaGrant);
-        return root;
     }
 
-    ObjectNode mountedMsg(String cartridgeId, String requestId,
-                          ObjectNode state, String transition, boolean withRequestId) {
-        ObjectNode root = MAPPER.createObjectNode();
-        root.put("type", withRequestId ? "cartridge_mounted_ack" : "cartridge_mounted");
-        root.put("worldId", worldId);
-        root.put("cartridgeId", cartridgeId);
-        if (withRequestId) {
-            root.put("requestId", requestId);
-        }
-        root.put("transition", transition);
-        ArrayNode rts = root.putArray("runtimes");
-        ObjectNode rt = rts.addObject();
-        rt.put("visibilityFenceId", fenceIdFor(cartridgeId));
-        rt.put("headVersion", INITIAL_VERSION);
-        rt.put("visibleVersion", INITIAL_VERSION);
-        rt.set("state", state);
-        return root;
-    }
+    // ── 初始世界（没有状态机的两个卡带）──────────────────────
 
     /**
      * 桌面卡带的初始状态。
      *
      * <p>{@code facts} 为空 = 什么都没解锁。这是**合法的新世界**，不是缺数据：
-     * 邮件、文件、浏览器页面都挂在 facts 后面，没解锁就不该出现。
+     * 邮件、文件、浏览器都挂在 facts 后面，没解锁就不该出现。
      *
-     * <p>但 {@code variables} 里的几个键必须给：前端读它们时不判空
-     * （`chip.heat`、`gameStats` 之类），缺了会直接抛。形状照抄 golden，值给中性默认。
-     *
-     * <p>{@code playerChatCount} 与 {@code idle}（闲屏的算力/碎片/遗产）是
-     * 2026-11-15 对照 golden 补的：三轮录制的 {@code world_joined} 里都有它们，
-     * 而 {@code IdleScreen} 会读 {@code idle.gemPowerUnlocked} 之类。空世界不等于缺字段。
+     * <p>{@code variables} 里的键必须给：前端读它们时不判空
+     * （`chip.heat`、`gameStats`、`idle.*` 之类），缺了会直接抛。
      */
     static ObjectNode manifoldState() {
         ObjectNode st = MAPPER.createObjectNode();
@@ -304,12 +509,12 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
         vars.put("signalSeed", "wi_" + LocalArcadeController.newWorldId());
         vars.put("danielVerifyStep", 0);
         ObjectNode stats = vars.putObject("gameStats");
-        for (String g : new String[]{"pictionary", "codenames", "chess"}) {
-            ObjectNode s = stats.putObject(g);
-            s.put("plays", 0);
-            s.put("wins", 0);
-            s.put("losses", 0);
-            s.put("draws", 0);
+        for (String game : new String[]{"pictionary", "codenames", "chess"}) {
+            ObjectNode entry = stats.putObject(game);
+            entry.put("plays", 0);
+            entry.put("wins", 0);
+            entry.put("losses", 0);
+            entry.put("draws", 0);
         }
         ObjectNode chip = vars.putObject("chip");
         chip.put("heat", 0);
@@ -334,43 +539,6 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
         turn.put("phase", "idle");
         st.put("presentationMode", "audio");
         st.putArray("lines");
-        return st;
-    }
-
-    /**
-     * 各游戏卡带的最小合法初始 state。
-     *
-     * <h2>为什么"最小"就够</h2>
-     * 这一版的目标是**界面能显示**（进到"选难度 / 开始决斗"那一屏），
-     * 不是能真打。所以只给前端**读死**的字段，其余留空：
-     * <ul>
-     *   <li>{@code settings.difficulty} —— `StartScreen` 里
-     *       {@code o.settings.difficulty} 是**无保护**读取，缺了直接抛
-     *       （实测报错 `Cannot read properties of undefined (reading 'difficulty')`，
-     *       整窗显示"窗口内容加载失败"）。</li>
-     *   <li>{@code game: null} —— 前端据此判定"还没开局"，停在 start 屏。
-     *       给 null 比给一个半成品 game 安全：半成品会让它以为已经开局并去渲染牌桌。</li>
-     * </ul>
-     *
-     * <h2>后续</h2>
-     * 真正开局时由 {@code dispatch(开始决斗)} 生成完整 game（见 docs/HANDOFF.md §6）。
-     * 那需要卡带状态机，是独立的一步。
-     */
-    static ObjectNode initialStateFor(String cartridgeId) {
-        return switch (cartridgeId) {
-            // 难度取值来自 bundle：`Kr(["soldier","wizard","assassin"])`。
-            // 只给**确认过**的卡带，其余回 null（空 state）——
-            // 猜一个假形状比空着更糟：前端会按假数据渲染出错误的界面。
-            case "cakeduel" -> gameStartState("soldier");
-            default -> null;
-        };
-    }
-
-    private static ObjectNode gameStartState(String difficulty) {
-        ObjectNode st = MAPPER.createObjectNode();
-        st.putNull("game");
-        ObjectNode settings = st.putObject("settings");
-        settings.put("difficulty", difficulty);
         return st;
     }
 

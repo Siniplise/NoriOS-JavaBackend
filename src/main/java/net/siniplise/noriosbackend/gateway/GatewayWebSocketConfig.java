@@ -3,6 +3,7 @@ package net.siniplise.noriosbackend.gateway;
 import java.util.Map;
 import net.siniplise.noriosbackend.arcade.ArcadeMode;
 import net.siniplise.noriosbackend.arcade.LocalArcadeWebSocket;
+import net.siniplise.noriosbackend.arcade.cartridge.CartridgeRegistry;
 import net.siniplise.noriosbackend.contract.NoriPaths;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.annotation.Bean;
@@ -32,15 +33,26 @@ public class GatewayWebSocketConfig {
     @Bean
     public HandlerMapping arcadeWebSocketMapping(
             ObjectProvider<ArcadeWebSocketProxy> proxyProvider,
-            ObjectProvider<ArcadeMode> modeProvider) {
+            ObjectProvider<ArcadeMode> modeProvider,
+            ObjectProvider<CartridgeRegistry> registryProvider,
+            ObjectProvider<net.siniplise.noriosbackend.app.SessionRuntime> sessionProvider) {
 
         ArcadeMode mode = modeProvider.getIfAvailable();
         Map<String, WebSocketHandler> routes;
 
         if (mode != null && mode.isLocal()) {
             // 本地模式：主通道自己应答；媒体通道接受连接但不推服务端音频（还没实现）
+            //
+            // ★ 必须把 SessionRuntime 传进去（2026-11-15 接线）：
+            //   剧情钩子 client.emitFact、我画你猜的笔画、读信补偿全在
+            //   observeUpstreamFrame 里。转发模式下由 ArcadeWebSocketProxy 调，
+            //   本地模式下不传就**没人接** ⇒ 冷开场不播、/nori-line 永远空
+            //   ⇒ 观感是"Nori 一句话都不说"，且日志里没有任何错误。
+            CartridgeRegistry registry = registryProvider.getObject();
+            LocalArcadeWebSocket local = new LocalArcadeWebSocket(
+                    registry, sessionProvider.getIfAvailable());
             routes = Map.of(
-                    NoriPaths.WS_MAIN, new LocalArcadeWebSocket(),
+                    NoriPaths.WS_MAIN, local,
                     NoriPaths.WS_MEDIA, new LocalArcadeWebSocket.Media());
         } else {
             ArcadeWebSocketProxy proxy = proxyProvider.getObject();

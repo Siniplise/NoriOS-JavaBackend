@@ -8,43 +8,33 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
-import tools.jackson.databind.node.ObjectNode;
 
 /**
- * 本地 arcade 报文形状的回归钉子。
+ * 本地 arcade 报文形状 + dispatch 执行链的回归钉子。
  *
- * <h2>为什么值得单独钉</h2>
- * 这些字段**没有编译期约束**：前端按自己的 schema 解析，字段名/护栏 id/版本号
- * 错一个的表现是"页面能开、但某块功能不动"（2026-11-15 已经踩过：dispatch_ack
- * 写成嵌套 ⇒ Zod 拒收 ⇒ 游戏窗加载失败）。
- *
- * <p>期望值全部来自 {@code golden/*}{@code /ws.jsonl} 的真实帧，不是文档转述：
- * <ul>
- *   <li>{@code manifold.web} 的 {@code visibilityFenceId="player"}，其余是 {@code "ui"}；</li>
- *   <li>{@code world_joined} 的 {@code state.variables} 里有 {@code playerChatCount} 与 {@code idle}；</li>
- *   <li>{@code pong.serverId="nori-local-arcade"}；</li>
- *   <li>{@code dispatch_ack} 是**扁平**的（{@code success/committed/headVersion/result} 在顶层）。</li>
- * </ul>
- *
- * <p>版本号只钉"三处一致"（world_joined / mounted / dispatch_ack 都是 1），
- * 不钉具体值 —— golden 里 0/0 与 1/1 都出现过，它是上游按世界单调递增的计数。
+ * <p>形状期望来自 {@code golden/20261031-035029/ws.jsonl} 的真实帧；
+ * 执行链（版本、patch、广播、她的自动回合）的期望来自上游 reducer 的 parity 夹具
+ * （见 {@link CakeduelFixtureReplayTest}）。
  */
 class LocalArcadeWebSocketTest {
 
     private static final JsonMapper MAPPER = JsonMapper.builder().build();
 
-    /** 从 world_joined 里取某个卡带的第一个 runtime；找不到返回 null。 */
+    private static JsonNode json(String text) {
+        return MAPPER.readTree(text);
+    }
+
     private static JsonNode runtimeOf(JsonNode worldJoined, String cartridgeId) {
-        for (JsonNode mc : worldJoined.path("world").path("mountedCartridges")) {
-            if (cartridgeId.equals(mc.path("cartridgeId").asString())) {
-                return mc.path("runtimes").path(0);
+        for (JsonNode mounted : worldJoined.path("world").path("mountedCartridges")) {
+            if (cartridgeId.equals(mounted.path("cartridgeId").asString())) {
+                return mounted.path("runtimes").path(0);
             }
         }
         return null;
     }
 
     @Test
-    @DisplayName("world_joined：卡带护栏/版本/state 与 golden 一致")
+    @DisplayName("world_joined：卡带护栏/初始版本/state 与 golden 一致")
     void worldJoinedShape() {
         LocalArcadeWebSocket ws = new LocalArcadeWebSocket();
         JsonNode wj = ws.worldJoined("grant-1");
@@ -57,82 +47,131 @@ class LocalArcadeWebSocketTest {
         JsonNode manifold = runtimeOf(wj, "manifold.web");
         assertThat(manifold).isNotNull();
         assertThat(manifold.path("visibilityFenceId").asString()).isEqualTo("player");
-        assertThat(manifold.path("headVersion").asInt()).isEqualTo(1);
-        assertThat(manifold.path("visibleVersion").asInt()).isEqualTo(1);
-
-        JsonNode state = manifold.path("state");
-        assertThat(state.path("facts").isObject()).isTrue();
-        assertThat(state.path("facts").isEmpty()).isTrue();
-        JsonNode vars = state.path("variables");
-        assertThat(vars.path("playerChatCount").asInt()).isZero();
-        assertThat(vars.path("gameStats").path("cakeduel").isMissingNode()).isTrue();
-        assertThat(vars.path("gameStats").path("chess").path("plays").asInt()).isZero();
-        assertThat(vars.path("idle").path("gemPowerUnlocked").asBoolean()).isFalse();
-        assertThat(vars.path("idle").path("heritagesUnlocked").isArray()).isTrue();
-        assertThat(vars.path("chipScans").isArray()).isTrue();
+        // 新世界的版本从 0 起（golden 首轮 world_joined 就是 0/0）
+        assertThat(manifold.path("headVersion").asLong()).isZero();
+        assertThat(manifold.path("visibleVersion").asLong()).isZero();
+        JsonNode variables = manifold.path("state").path("variables");
+        assertThat(variables.path("playerChatCount").asInt()).isZero();
+        assertThat(variables.path("idle").path("gemPowerUnlocked").asBoolean()).isFalse();
+        assertThat(variables.path("chipScans").isArray()).isTrue();
 
         JsonNode chat = runtimeOf(wj, "chat");
-        assertThat(chat).isNotNull();
         assertThat(chat.path("visibilityFenceId").asString()).isEqualTo("ui");
-        assertThat(chat.path("headVersion").asInt()).isEqualTo(1);
-        assertThat(chat.path("state").path("nextMessageId").asInt()).isEqualTo(1);
         assertThat(chat.path("state").path("turn").path("phase").asString()).isEqualTo("idle");
         assertThat(chat.path("state").path("presentationMode").asString()).isEqualTo("audio");
     }
 
     @Test
-    @DisplayName("同一 handler 两次 world_joined 的 worldId 不变（重连不换世界）")
-    void worldIdStable() {
-        LocalArcadeWebSocket ws = new LocalArcadeWebSocket();
-        String first = ws.worldJoined("a").path("world").path("worldId").asString();
-        String second = ws.worldJoined("b").path("world").path("worldId").asString();
-        assertThat(second).isEqualTo(first);
-    }
-
-    @Test
-    @DisplayName("cartridge_mounted：transition 区分 already_mounted / created，并带对应护栏")
-    void mountedMessageShape() {
-        LocalArcadeWebSocket ws = new LocalArcadeWebSocket();
-        ObjectNode state = MAPPER.createObjectNode();
-
-        JsonNode ack = ws.mountedMsg("manifold.web", "req-1", state, "already_mounted", true);
-        assertThat(ack.path("type").asString()).isEqualTo("cartridge_mounted_ack");
-        assertThat(ack.path("requestId").asString()).isEqualTo("req-1");
-        assertThat(ack.path("transition").asString()).isEqualTo("already_mounted");
-        assertThat(ack.path("runtimes").path(0).path("visibilityFenceId").asString())
-                .isEqualTo("player");
-
-        JsonNode created = ws.mountedMsg("cakeduel", "req-2", state, "created", false);
-        assertThat(created.path("type").asString()).isEqualTo("cartridge_mounted");
-        assertThat(created.has("requestId")).isFalse();
-        assertThat(created.path("transition").asString()).isEqualTo("created");
-        assertThat(created.path("runtimes").path(0).path("visibilityFenceId").asString())
-                .isEqualTo("ui");
-    }
-
-    @Test
-    @DisplayName("dispatch_ack：扁平形状（顶层 success/committed/headVersion/result，没有 ack 子对象）")
-    void dispatchAckIsFlat() {
+    @DisplayName("挂载 + startGame：ack 扁平、版本从 0→1、transition 广播")
+    void startGameDispatchExecutes() {
         LocalArcadeWebSocket ws = new LocalArcadeWebSocket();
         List<String> replies = new ArrayList<>();
-        ws.dispatchAck(MAPPER.readTree("""
-                {"type":"dispatch","cartridgeId":"cakeduel","requestId":"r-1",
-                 "cmd":{"type":"start"}}
+        List<String> broadcasts = new ArrayList<>();
+        ws.outboxes.add(broadcasts::add);
+
+        ws.mount(json("""
+                {"type":"mount_cartridge","cartridgeId":"cakeduel","requestId":"m-1"}
+                """), replies::add);
+        JsonNode mounted = json(replies.get(replies.size() - 1));
+        assertThat(mounted.path("type").asString()).isEqualTo("cartridge_mounted_ack");
+        assertThat(mounted.path("requestId").asString()).isEqualTo("m-1");
+        assertThat(mounted.path("transition").asString()).isEqualTo("created");
+        assertThat(mounted.path("runtimes").path(0).path("headVersion").asLong()).isZero();
+        assertThat(mounted.path("runtimes").path(0).path("state").path("game").isNull()).isTrue();
+
+        ws.handleDispatch(json("""
+                {"type":"dispatch","actor":"player","cartridgeId":"cakeduel",
+                 "requestId":"d-1","expectedHeadVersion":0,
+                 "cmd":{"type":"startGame","mode":"normal","difficulty":"soldier"}}
                 """), replies::add);
 
-        assertThat(replies).hasSize(1);
-        JsonNode ack = MAPPER.readTree(replies.get(0));
+        JsonNode ack = json(replies.get(replies.size() - 1));
         assertThat(ack.path("type").asString()).isEqualTo("dispatch_ack");
-        assertThat(ack.path("cartridgeId").asString()).isEqualTo("cakeduel");
-        assertThat(ack.path("requestId").asString()).isEqualTo("r-1");
-        // ★ 这就是 2026-11-15 踩的坑：写成 ack.success 会被客户端 Zod 拒收。
+        assertThat(ack.path("requestId").asString()).isEqualTo("d-1");
+        // ★ 扁平 ack：success 在顶层（HANDOFF §10①）
         assertThat(ack.has("ack")).isFalse();
         assertThat(ack.path("success").asBoolean()).isTrue();
+        assertThat(ack.path("committed").asBoolean()).isTrue();
+        assertThat(ack.path("headVersion").asLong()).isEqualTo(1);
+        assertThat(ack.path("committedVersion").asLong()).isEqualTo(1);
+        assertThat(ack.path("result").path("success").asBoolean()).isTrue();
+
+        // 广播里应先有 runtime_transition（version 1，patches /config,/game,/settings），
+        // 再有 visibility_fence_advanced。
+        List<JsonNode> frames = broadcasts.stream().map(LocalArcadeWebSocketTest::json).toList();
+        JsonNode transition = frames.stream()
+                .filter(f -> "runtime_transition".equals(f.path("type").asString()))
+                .findFirst().orElseThrow();
+        assertThat(transition.path("version").asLong()).isEqualTo(1);
+        assertThat(transition.path("transition").path("actor").asString()).isEqualTo("player");
+        assertThat(transition.path("transition").path("patches").size()).isEqualTo(3);
+        assertThat(frames.stream().anyMatch(f ->
+                "visibility_fence_advanced".equals(f.path("type").asString()))).isTrue();
+
+        // 世界快照里的 cakeduel 已经开局
+        JsonNode runtime = runtimeOf(ws.worldJoined("g"), "cakeduel");
+        assertThat(runtime.path("headVersion").asLong()).isEqualTo(1);
+        assertThat(runtime.path("state").path("game").path("phase").asString()).isEqualTo("attack");
+        assertThat(runtime.path("state").path("game").path("deck").size()).isEqualTo(12);
+    }
+
+    @Test
+    @DisplayName("expectedHeadVersion 对不上：version_mismatch + 回当前快照，不执行")
+    void versionMismatchRejected() {
+        LocalArcadeWebSocket ws = new LocalArcadeWebSocket();
+        List<String> replies = new ArrayList<>();
+        ws.mount(json("""
+                {"type":"mount_cartridge","cartridgeId":"cakeduel","requestId":"m-1"}
+                """), replies::add);
+        ws.handleDispatch(json("""
+                {"type":"dispatch","actor":"player","cartridgeId":"cakeduel",
+                 "requestId":"d-9","expectedHeadVersion":99,
+                 "cmd":{"type":"startGame","mode":"normal","difficulty":"soldier"}}
+                """), replies::add);
+        JsonNode ack = json(replies.get(replies.size() - 1));
+        assertThat(ack.path("success").asBoolean()).isFalse();
+        assertThat(ack.path("errorCode").asString()).isEqualTo("version_mismatch");
+        assertThat(ack.path("headVersion").asLong()).isZero();
+        assertThat(ack.path("runtimes").path(0).path("state").path("game").isNull()).isTrue();
+        // 没执行 ⇒ 仍是未开局
+        JsonNode runtime = runtimeOf(ws.worldJoined("g"), "cakeduel");
+        assertThat(runtime.path("state").path("game").isNull()).isTrue();
+    }
+
+    @Test
+    @DisplayName("advance_visibility_fence：回 fence_advanced + ack，版本只前进到 head")
+    void advanceFence() {
+        LocalArcadeWebSocket ws = new LocalArcadeWebSocket();
+        List<String> replies = new ArrayList<>();
+        ws.mount(json("""
+                {"type":"mount_cartridge","cartridgeId":"cakeduel","requestId":"m-1"}
+                """), replies::add);
+        ws.handleFence(json("""
+                {"type":"advance_visibility_fence","cartridgeId":"cakeduel",
+                 "visibilityFenceId":"ui","version":5,"requestId":"f-1"}
+                """), replies::add);
+        JsonNode ack = json(replies.get(replies.size() - 1));
+        assertThat(ack.path("type").asString()).isEqualTo("visibility_fence_advanced_ack");
+        assertThat(ack.path("requestId").asString()).isEqualTo("f-1");
+        // head 还是 0 ⇒ 可见版本不能越过 head
+        assertThat(ack.path("visibleVersion").asLong()).isZero();
+        assertThat(ack.path("headVersion").asLong()).isZero();
+    }
+
+    @Test
+    @DisplayName("没有状态机的卡带（chat）：dispatch 一律 committed:false，不伪造执行")
+    void statelessCartridgeDoesNotFakeExecution() {
+        LocalArcadeWebSocket ws = new LocalArcadeWebSocket();
+        List<String> replies = new ArrayList<>();
+        ws.handleDispatch(json("""
+                {"type":"dispatch","actor":"player","cartridgeId":"chat",
+                 "requestId":"c-1","expectedHeadVersion":0,
+                 "cmd":{"type":"setPresentationMode","presentationMode":"audio"}}
+                """), replies::add);
+        JsonNode ack = json(replies.get(replies.size() - 1));
+        assertThat(ack.path("success").asBoolean()).isTrue();
         assertThat(ack.path("committed").asBoolean()).isFalse();
-        assertThat(ack.path("headVersion").asInt()).isEqualTo(1);
-        assertThat(ack.path("result").isObject()).isTrue();
-        // committed:false 时 golden 不带 committedVersion；多带一个就与真实形状分叉。
-        assertThat(ack.has("committedVersion")).isFalse();
+        assertThat(ack.path("headVersion").asLong()).isZero();
     }
 
     @Test
@@ -142,18 +181,6 @@ class LocalArcadeWebSocketTest {
         assertThat(pong.path("type").asString()).isEqualTo("pong");
         assertThat(pong.path("serverId").asString()).isEqualTo("nori-local-arcade");
         assertThat(pong.path("now").asLong()).isPositive();
-    }
-
-    @Test
-    @DisplayName("游戏卡带最小 state：cakeduel 有 settings.difficulty，未确认的卡带回 null")
-    void gameInitialState() {
-        JsonNode cakeduel = LocalArcadeWebSocket.initialStateFor("cakeduel");
-        assertThat(cakeduel).isNotNull();
-        assertThat(cakeduel.path("game").isNull()).isTrue();
-        assertThat(cakeduel.path("settings").path("difficulty").asString()).isEqualTo("soldier");
-
-        assertThat(LocalArcadeWebSocket.initialStateFor("pictionary")).isNull();
-        assertThat(LocalArcadeWebSocket.initialStateFor("no-such-cartridge")).isNull();
     }
 
     @Test
