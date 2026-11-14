@@ -12,7 +12,8 @@
   },
   "paths": {
     "personaDir": "",
-    "worldPack": ""
+    "worldPack": "",
+    "staticRoot": ""
   },
   "secrets": {
     "deepseekKeyEnv": "DEEPSEEK_API_KEY",

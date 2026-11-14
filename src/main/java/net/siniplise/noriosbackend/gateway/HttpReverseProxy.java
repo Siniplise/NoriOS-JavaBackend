@@ -65,6 +65,17 @@ public class HttpReverseProxy implements WebFilter, Ordered {
     private final WebClient client;
 
     /**
+     * 自己托管静态资源（可为 null = 保持全量反代）。
+     *
+     * <p>用 ObjectProvider 而不是构造注入：这个组件在测试里会被直接 new，
+     * 那些测试不该为了"静态托管"多搭一个 bean。
+     */
+    private final ObjectProvider<LocalStaticHandler> staticHandler;
+
+    /** 本地 arcade 模式：为 true 时开机握手的两个端点由我们应答。 */
+    private final boolean arcadeLocal;
+
+    /**
      * 是否把 {@code nori-prompt-inject.js} 里的 4173 改写成同源。
      *
      * <p>做成开关（{@code -Dnori.rewrite.legacyBase=off}）是为了能**一条参数回滚**：
@@ -72,7 +83,15 @@ public class HttpReverseProxy implements WebFilter, Ordered {
      */
     private final boolean rewriteLegacyBase;
 
-    public HttpReverseProxy(ObjectProvider<ConfigLoader.Loaded> configProvider) {
+    public HttpReverseProxy(ObjectProvider<ConfigLoader.Loaded> configProvider,
+                            ObjectProvider<LocalStaticHandler> staticHandler) {
+        this(configProvider, staticHandler, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public HttpReverseProxy(ObjectProvider<ConfigLoader.Loaded> configProvider,
+                            ObjectProvider<LocalStaticHandler> staticHandler,
+                            ObjectProvider<net.siniplise.noriosbackend.arcade.ArcadeMode> arcadeMode) {
         ConfigLoader.Loaded loaded = configProvider.getIfAvailable(ConfigLoader::load);
         this.upstream = URI.create(loaded.config().upstreams().gameExe());
         // 自己建而不是注入 Builder：Boot 4 把 webclient 自动配置拆成独立 starter，
@@ -80,8 +99,11 @@ public class HttpReverseProxy implements WebFilter, Ordered {
         this.client = WebClient.builder().build();
         this.rewriteLegacyBase =
                 !"off".equalsIgnoreCase(System.getProperty("nori.rewrite.legacyBase", "on"));
-        log.info("gateway: HTTP 反代目标 {}（LLM 出口改同源：{}）",
-                upstream, rewriteLegacyBase ? "开" : "关");
+        this.staticHandler = staticHandler;
+        var mode = arcadeMode == null ? null : arcadeMode.getIfAvailable();
+        this.arcadeLocal = mode != null && mode.isLocal();
+        log.info("gateway: HTTP 反代目标 {}（LLM 出口改同源：{}，arcade 本地：{}）",
+                upstream, rewriteLegacyBase ? "开" : "关", arcadeLocal ? "是" : "否");
     }
 
     @Override
@@ -109,7 +131,26 @@ public class HttpReverseProxy implements WebFilter, Ordered {
         if (isOwnEndpoint(path)) {
             return chain.filter(exchange);
         }
+        // ★ 本地 arcade 模式下，开机握手的两个端点由我们自己应答（2026-11-15）。
+        //   不接管的话它们会被转发给上游，而 4174 一旦不在 ⇒ 502 ⇒
+        //   页面永远停在 logo 转圈，且控制台只有 reconnect_scheduled，极难归因。
+        if (arcadeLocal && isLocalArcadePath(path)) {
+            return chain.filter(exchange);
+        }
+        // ★ 静态资源优先自己给（2026-11-15）：这是"脱离发行包"的第一刀。
+        //   未命中（文件不存在/越界/没配 staticRoot）一律回退反代 ——
+        //   所以漏一个文件的最坏后果只是"那一个请求走老路"，不会把页面弄坏。
+        LocalStaticHandler local = staticHandler == null ? null : staticHandler.getIfAvailable();
+        if (local != null && local.handles(exchange.getRequest())) {
+            return local.serve(exchange)
+                    .flatMap(served -> served ? Mono.empty() : forward(exchange));
+        }
         return forward(exchange);
+    }
+
+    /** 本地 arcade 模式下由 {@code LocalArcadeController} 应答的路径。 */
+    static boolean isLocalArcadePath(String path) {
+        return "/api/arcade/ws-ticket".equals(path) || "/api/entry-status".equals(path);
     }
 
     private Mono<Void> forward(ServerWebExchange exchange) {

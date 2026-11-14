@@ -39,7 +39,7 @@ class WorldGenControllerTest {
         var next = new net.siniplise.noriosbackend.config.NoriConfig(
                 cfg.ports(), cfg.upstreams(),
                 new net.siniplise.noriosbackend.config.NoriConfig.Paths(
-                        cfg.paths().personaDir(), pack.toString()),
+                        cfg.paths().personaDir(), pack.toString(), cfg.paths().staticRoot()),
                 cfg.secrets(), cfg.llm(), cfg.tts(), cfg.script(), cfg.speech(),
                 cfg.touch(), cfg.memory(), cfg.save(), cfg.obs());
         return new ConfigLoader.Loaded(next, loaded.effectiveJson(), loaded.effectiveTree(),
@@ -75,7 +75,8 @@ class WorldGenControllerTest {
         var cfg = base.config();
         var next = new net.siniplise.noriosbackend.config.NoriConfig(
                 cfg.ports(), cfg.upstreams(),
-                new net.siniplise.noriosbackend.config.NoriConfig.Paths(cfg.paths().personaDir(), ""),
+                new net.siniplise.noriosbackend.config.NoriConfig.Paths(
+                        cfg.paths().personaDir(), "", cfg.paths().staticRoot()),
                 cfg.secrets(), cfg.llm(), cfg.tts(), cfg.script(), cfg.speech(),
                 cfg.touch(), cfg.memory(), cfg.save(), cfg.obs());
         var loaded = new ConfigLoader.Loaded(next, base.effectiveJson(), base.effectiveTree(),

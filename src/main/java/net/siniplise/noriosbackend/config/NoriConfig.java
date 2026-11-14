@@ -46,9 +46,13 @@ public record NoriConfig(
      *                   留空 = 只显示线上 `/state`，不碰文件（默认如此：代码里绝不写死某个人的绝对路径）。
      * @param worldPack  世界包 JSON（`live_world_pack.json`）。`/nori-world-gen` 从它里面读 `T0_ms`
      *                   当"世界代号"；留空 = 该端点回 `gen:0`（前端会认为"没重置过"，什么都不做）。
+     * @param staticRoot 前端静态资源根目录。现在**随项目放在 {@code ./frontend}**（约 183MB，
+     *                   不入库，见 {@code frontend/README.md}）。加上它就开始**自己托管**静态资源，
+     *                   不再把它转给上游 exe。留空 = 保持原来的"全量反代"行为
+     *                   （这是安全的默认值：没配就什么都不变，可以随时回退）。
      */
     @JsonIgnoreProperties(ignoreUnknown = true)
-    public record Paths(String personaDir, String worldPack) {
+    public record Paths(String personaDir, String worldPack, String staticRoot) {
     }
 
     /** 密钥只存环境变量名，永不存值。 */

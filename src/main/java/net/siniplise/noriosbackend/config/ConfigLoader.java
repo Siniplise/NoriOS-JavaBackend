@@ -60,7 +60,13 @@ public final class ConfigLoader {
             new Binding("NORI_PORT", "ports.game"),
             new Binding("NORI_ADMIN_PORT", "ports.admin"),
             new Binding("NORI_LLM_UPSTREAM", "upstreams.persona"),
+            // 上游卡带引擎地址。用途有两个：
+            //   ① 运维要切到另一个实例时不必改配置文件；
+            //   ② **验证"静态资源真的不依赖上游"** —— 指到一个死端口再请求首页，
+            //      能开就说明静态托管已经独立（这是脱离发行包的判据）。
+            new Binding("NORI_GAME_EXE", "upstreams.gameExe"),
             new Binding("NORI_PERSONA_DIR", "paths.personaDir"),
+            new Binding("NORI_STATIC_ROOT", "paths.staticRoot"),
             new Binding("NORI_WORLD_PACK", "paths.worldPack"),
             new Binding("NORI_LLM_BASE_URL", "llm.baseUrl"),
             new Binding("NORI_LLM_MODEL", "llm.model"),

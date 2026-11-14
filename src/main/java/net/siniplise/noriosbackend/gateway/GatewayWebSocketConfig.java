@@ -1,7 +1,10 @@
 package net.siniplise.noriosbackend.gateway;
 
 import java.util.Map;
+import net.siniplise.noriosbackend.arcade.ArcadeMode;
+import net.siniplise.noriosbackend.arcade.LocalArcadeWebSocket;
 import net.siniplise.noriosbackend.contract.NoriPaths;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.Ordered;
@@ -11,21 +14,44 @@ import org.springframework.web.reactive.socket.WebSocketHandler;
 import org.springframework.web.reactive.socket.server.support.WebSocketHandlerAdapter;
 
 /**
- * 把两条 WS 通道挂到 {@link ArcadeWebSocketProxy}。
+ * 把两条 WS 通道挂到具体实现上。
  *
  * <p>order 给 {@link Ordered#HIGHEST_PRECEDENCE}：WS 升级必须**先于**注解控制器与 HTTP 反代被认领，
  * 否则会被当成普通 GET 转给上游（症状是浏览器报 "Unexpected response code: 200"）。
+ *
+ * <h2>两种模式（{@code -Dnori.arcade.local}）</h2>
+ * <ul>
+ *   <li><b>off（默认）</b>：挂 {@link ArcadeWebSocketProxy}，原样转发给上游 exe。</li>
+ *   <li><b>on</b>：挂 {@link LocalArcadeWebSocket}，我们自己应答，不碰上游。</li>
+ * </ul>
+ * 默认关是为了能**一条参数回滚**。这几天反复的教训：任何"接管"都要留秒级可逆的开关。
  */
 @Configuration
 public class GatewayWebSocketConfig {
 
     @Bean
-    public HandlerMapping arcadeWebSocketMapping(ArcadeWebSocketProxy proxy) {
+    public HandlerMapping arcadeWebSocketMapping(
+            ObjectProvider<ArcadeWebSocketProxy> proxyProvider,
+            ObjectProvider<ArcadeMode> modeProvider) {
+
+        ArcadeMode mode = modeProvider.getIfAvailable();
+        Map<String, WebSocketHandler> routes;
+
+        if (mode != null && mode.isLocal()) {
+            // 本地模式：主通道自己应答；媒体通道接受连接但不推服务端音频（还没实现）
+            routes = Map.of(
+                    NoriPaths.WS_MAIN, new LocalArcadeWebSocket(),
+                    NoriPaths.WS_MEDIA, new LocalArcadeWebSocket.Media());
+        } else {
+            ArcadeWebSocketProxy proxy = proxyProvider.getObject();
+            routes = Map.of(
+                    NoriPaths.WS_MAIN, proxy,
+                    NoriPaths.WS_MEDIA, proxy);
+        }
+
         SimpleUrlHandlerMapping mapping = new SimpleUrlHandlerMapping();
         mapping.setOrder(Ordered.HIGHEST_PRECEDENCE);
-        mapping.setUrlMap(Map.<String, WebSocketHandler>of(
-                NoriPaths.WS_MAIN, proxy,
-                NoriPaths.WS_MEDIA, proxy));
+        mapping.setUrlMap(routes);
         return mapping;
     }
 
@@ -34,6 +60,7 @@ public class GatewayWebSocketConfig {
      *
      * <p>默认的 {@code new WebSocketHandlerAdapter()} 不会回选子协议，浏览器会因此直接关闭连接
      * （详见 {@link SubProtocolHandshakeService} 的类注释）。
+     * 本地模式同样需要它 —— 客户端照样请求 `arcade.v1, ticket.<票>`。
      */
     @Bean
     public WebSocketHandlerAdapter webSocketHandlerAdapter() {

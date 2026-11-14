@@ -21,6 +21,7 @@ _local_key.txt
 *.env
 idea_nori
 idea_nori.pub
+*.pub
 
 # 本机覆盖配置（含本机绝对路径，不入库；默认值在 src/main/resources/config/）
 /config/nori-backend.json
@@ -55,4 +56,25 @@ tools/golden/node_modules/
 /_bak/
 
 #Nori Bundle
-public/
+# ★ 收窄成只匹配仓库根（2026-11-15）：原来写 `public/` 会匹配**任意层级**的同名目录，
+#   将来若出现 src/main/resources/public/（Spring 的合法静态目录）或某个工具的
+#   tools/xxx/public/，会被静默忽略 —— 那是"文件明明在、git 却说没变化"这类难查的坑。
+/public/
+
+# ── 前端静态资源（2026-11-15 起随项目一起放）────────────────────────────
+#
+# 为什么放在项目里：这是"自己托管静态资源"的第一步（见 LocalStaticHandler）。
+# 之前它散在 NoriOSNew/.../game/dist/public，靠 exe 转发；现在是我们自己发，
+# 所以它必须是**项目的输入**，不能再指向一个可被别处移动的外部路径。
+#
+# 为什么不入库：183MB / 2491 个文件，且是第三方发行包的构建产物（MIT，
+# 见 README「来源与免责」）—— 入库会让仓库从几 MB 变成两百多 MB，
+# clone 和 diff 都会变得难受，而且这些文件我们从不手改。
+#
+# 保留结构不保留内容：下面用 "忽略全部 + 反向放行白名单" 的写法，
+# 让 `frontend/README.md` 与 `.gitkeep` 能入库 —— 这样 clone 下来能看到
+# "这里应该有什么"，而不是一个让人困惑的空洞。
+/frontend/*
+!/frontend/README.md
+!/frontend/.gitkeep
+
