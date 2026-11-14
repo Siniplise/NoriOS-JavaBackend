@@ -471,3 +471,131 @@ prompt 从 8,975 字符涨到 14,057 字符（**+5,082 字符 ≈ +2.5k tokens**
 
 ⇒ 真实 25503 重启后请自己跑一次对局确认（`tools/arcade_probe.py <port> cakeduel --play`）。
 若启动时看到 `WebAssembly.instantiate(): Out of memory`，那是内存不足，别怀疑代码。
+
+---
+
+## 15 · DSH 评审（2026-11-15）的采纳情况
+
+DSH 给了一份很扎实的入口评估。逐条对齐：
+
+### ✅ 采纳（都写进本文档了）
+
+| 它的发现 | 我的处理 |
+|---|---|
+| 「配置漏了」≠「代码没接」要分清 | 已在 §13 写成两条独立的判据（日志 `arcade:` 那行 = 配置；`/nori-line` 空 = 代码） |
+| **用"同一回合内两个信号对不上"做判据** | ★ 这条最好。已采纳为通用方法：一次回合里「Java 驱动日志说发了指令」+「`/nori-line` 没有新台词」同时成立 ⇒ 链断了 |
+| golden 可能过时，别拿它全量回放当验收 | 已采纳。walk 出来的 `turn_completed` 是 2026-10-16 的，**不是普通对话形状** |
+| 别用"两个服务都返回 200"当证据 | 已采纳（200 只证明进程活着） |
+| `proposedCut` 在部署版 0 处 ⇒ `chat.speechCut` 永远不来 | 已核实：合并版仍 0 处。**这是真断链**，列为 P1（见下） |
+
+### ⚠ 分歧：它说"不要顺带引入脱离 V4.4"
+
+它的理由成立（两件事目的不同，应分开验、分开回滚）。但我已经合并了脱离版，
+因为用户当时的原话是「4.4 那个不是脱离了吗」——**期待是"已脱离"**，
+而查证结果是"做了但落在 `_tmp_verify` 没合并"。
+
+所以我的处理是：**保留脱离，但补一个显式开关让两者可分离**：
+
+```sh
+# 验 scriptline 契约时，若觉得人格变化干扰判断：
+NORI_PERSONA_SRC=legacy node n_llm.js     # 单独退回 V4.4，其余修复不受影响
+```
+
+★ 它与"被禁止的 fallback"的区别（代码注释里也写了）：
+
+| | 触发方式 | 你是否知道自己在跑哪个 |
+|---|---|---|
+| fallback（禁止） | 文件缺失时**自动** | ❌ 不知道 |
+| 开关（允许） | 手动设环境变量 | ✅ 知道 |
+
+实测两种模式都能起：
+
+```
+默认     → persona loaded .../personality_prompt.md 14057 chars
+legacy  → persona loaded .../Nori System Prompt V4.4.md 8975 chars
+           ★ persona 走 legacy（NORI_PERSONA_SRC=legacy）—— 仅用于对照，不是默认
+```
+
+### ❌ 它的一个判断与当前文件不符（时差，不是错）
+
+它说「部署版 `01_runtime/persona/n_llm.js` 仅 **92,108 B / 1,460 行**」。
+那是它评估时的状态；2026-11-15 06:15 已合并为 **99,769 B / 1,485 行**（脱离版）。
+
+它推荐的 A（scriptline 契约修复）**已经在合并版里了**，实测四个补丁全在：
+
+```
+① if (!transient) S.working.push          → 1 处
+② src: mem                              → 1 处
+③ importance: importance（不再写死 0.9）   → 1 处
+④ no-content 闸门（!lines && !memory 才拒）→ 1 处
+```
+
+⇒ **A 这一刀已经落了**，下一个该做的按它的排序是 **B（超时打架）**。
+
+---
+
+## 16 · 修订后的优先级（DSH 排序 + 已落地项）
+
+| 序 | 事 | 状态 |
+|---|---|---|
+| ~~A~~ | scriptline 契约（transient/memory/importance） | ✅ **已合并落地**（2026-11-15） |
+| **B** | 超时三方打架（P0-1） | ← 下一刀，半小时的活 |
+| C | JSON 解析失败时没设 `last_ok=null` ⇒ 前端会用旧画面硬 dispatch | 待做 |
+| D | 并发无锁 ⇒ `save()` 互相覆盖 | 待做 |
+| E | `clueMode` 静默失效（25503 不读这个字段） | 待做，见 §17 |
+| F | 记忆污染：58 张里 45 张是重复摸头卡 | 待清理（数据问题，不是代码） |
+| P1 | `proposedCut` 断链 ⇒ `chat.speechCut` 永远不来 | 待评估影响面 |
+
+★ 它那句总结值得抄进脑子里：
+**"A 是 20 行补丁、成本最低、直接修掉现场正在发生的退化 —— 其余都是改一个动全身。"**
+
+---
+
+## 17 · `clueMode`：又一个"静默不匹配"（DSH 未提，我查到的）
+
+```java
+// GameTurnRequest.java:49
+/** {@code clueMode} 恒发（服务端会读）；{@code image} 只在有图时发 */
+body.put("clueMode", clueMode);
+```
+
+**注释说"服务端会读"，但 25503 里 `grep -c clueMode` = 0** —— 它完全无视这个字段。
+
+现在它靠什么判断要不要给提示词？靠 **prompt 里的自然语言描述**：
+```
+9. 如果局面里提到"轮到你出提示词"，你要在 JSON 里多写一个 clue 字段
+```
+
+⇒ **只要 `observation` 的措辞变了，"她给提示词"就会偶发失效**，
+而 Java 侧 `PictionaryPosition` 是硬等 `clue.word` 的 ⇒ 那一手白走，日志一个字没有。
+
+**修法**（20 行内）：`gameTurn` 里读 `body.clueMode`，为 `true` 时在 user 消息里
+加一条**硬约束**（"本回合必须输出 clue，否则无效"），而不是靠措辞暗示。
+
+判据：`tools/persona_contract_check.py --llm` 的第 7 节会直接报这一条。
+
+---
+
+## 18 · 自检脚本：改完跑一遍就知道接没接上
+
+```sh
+# 只验不需要 LLM 的部分（安全，不花 token）
+python3 tools/persona_contract_check.py 25503
+
+# 额外验 /game-turn 与 clueMode（会真调 LLM、真写 gameLog）
+python3 tools/persona_contract_check.py 25503 --llm
+```
+
+它逐条验的是**会静默失败**的那些点：
+
+| 检查 | 静默失败的后果 |
+|---|---|
+| `/state` 顶层与 persona 子字段 | 管理页显示 `undefined` |
+| `transient` 记忆数不变 | 摸头卡挤满长期记忆（已发生：45/58） |
+| 普通写入记忆数 +1 | 该记的没记 |
+| `/game-note` 不产生输出 | 她凭空插一句 |
+| `actions ⊆ legal` | Java 静默过滤成空 → 兜底走第一步 |
+| `clueMode=true` 有 clue | 我画你猜那一手白走 |
+| 启动日志的 persona 路径 | 改了没重启，你以为生效了 |
+
+退出码 0 = 没有"接不上"的项。**这是给 DSH 的验收闸门。**
