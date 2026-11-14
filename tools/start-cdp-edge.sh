@@ -42,7 +42,19 @@ if [ ! -x "$EDGE" ]; then
 fi
 
 # 已经在跑就复用（重复起会 EADDRINUSE，且第二个实例会静默退出）
-if curl -s -m 2 -o /dev/null "http://127.0.0.1:$PORT/json/version" 2>/dev/null; then
+# ── 端口探测：**不能**用 `if curl ...` ────────────────────────────────
+# ★ 踩过（两次，另一处在 start-all.sh）：这个环境里 curl 连不上也返回 0
+#   （被一层包装影响），于是 `if curl` 恒真 ⇒ 脚本以为 Edge 已在跑，
+#   直接"复用"退出，实际什么都没起，而且不报错。
+#   判据必须取 http_code 比字符串：连不上时 curl 会写 "000"。
+#   加 --noproxy '*'：环境里有 http_proxy，本地请求绕代理更不可靠。
+port_up() {
+  code=$(curl -s --noproxy '*' -m 2 -o /dev/null -w '%{http_code}' \
+    "http://127.0.0.1:$PORT/json/version" 2>/dev/null || true)
+  [ "$code" = "200" ]
+}
+
+if port_up; then
   echo "CDP 已在 $PORT 上运行，复用"
   exit 0
 fi
@@ -63,7 +75,7 @@ setsid "$EDGE" \
 
 i=0
 while [ $i -lt 60 ]; do
-  if curl -s -m 2 -o /dev/null "http://127.0.0.1:$PORT/json/version" 2>/dev/null; then
+  if port_up; then
     V=$(curl -s -m 3 "http://127.0.0.1:$PORT/json/version" 2>/dev/null | tr -d '\n' | sed 's/.*"Browser": *"\([^"]*\)".*/\1/')
     echo "就绪：$V（日志 $LOG）"
     echo ""

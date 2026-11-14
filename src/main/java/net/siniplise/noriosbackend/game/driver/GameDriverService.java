@@ -437,20 +437,38 @@ public final class GameDriverService {
             return;
         }
         if ("cakeduel".equals(cart)) {
-            CakeduelRules.Phase phase = CakeduelRules.currentForAgent(gameState);
-            if (phase == null || !phase.isAgentTurn()) {
-                noteSkip(cart, version, phase == null ? "gameState 不完整"
-                        : ("没轮到她（phase=" + phase.phase() + " actor=" + phase.actor()
-                           + " 她=" + CakeduelRules.AGENT_INDEX + "）"));
-                return;
-            }
-            // ★ 质疑揭示动画期间她不能出手（前端这 ~4 秒还会禁用交互，玩家点不了）。
-            //   不是"跳过"而是"等一会儿再来"——等她一直不动，玩家会以为她卡了。
+            // ★★ 静默窗口必须**排在"是否轮到她"之前**（2026-11-14 修，真机踩到死锁）。
+            //
+            //   原来顺序是：先判 isAgentTurn() → 轮不到就 return → 才检查静默。
+            //   于是质疑揭示那一刻出现了这样一条路径：
+            //     ① 我们点了"戳穿谎言" → 上游推 challenge_made → 记下静默 4400ms
+            //     ② 同一帧里 phase=attack、attackerIndex 还是**上一回合的值**
+            //        ⇒ 算出 actor=玩家 ⇒ 轮不到她 ⇒ **直接 return**
+            //     ③ 静默分支根本没进去 ⇒ 没有任何"静默结束再来一次"的排程
+            //     ④ 上游之后也不再推新帧（局面就停在这），她永久不动
+            //   现象：界面手牌 cursor 是 not-allowed（玩家也动不了）、
+            //         日志只有一句"没轮到她（phase=attack attackerIndex=0）"，
+            //         看起来像判定逻辑错，实际是**这一刻的帧本来就是旧的**。
+            //   静默结束必须无条件重判一次：到那时 attackerIndex 已经被新一轮重算，
+            //   轮不到她自然会走下面的 noteSkip，不会有副作用。
             long holdLeft = cakeHoldUntil - System.currentTimeMillis();
             if (holdLeft > 0) {
-                log.info("cake: 质疑揭示动画中，{}ms 后再问她", holdLeft);
+                log.info("cake: 质疑揭示动画中，{}ms 后重判局面", holdLeft);
                 final JsonNode trForLater = tr;
                 scheduleAfter(holdLeft, () -> loop.run(() -> drive(cart, trForLater, version)));
+                return;
+            }
+            CakeduelRules.Phase phase = CakeduelRules.currentForAgent(gameState);
+            if (phase == null || !phase.isAgentTurn()) {
+                // ★ 把判定用的原始字段一起打出来。
+                //   为什么：2026-11-14 真机上出现界面写「Nori 正在进攻」而这里算 actor=0（玩家）。
+                //   单独看这一行无法判断是 ① attackerIndex 真的指玩家，还是 ② 下标映射反了。
+                //   把 attackerIndex / players 摊开就不用再猜（实测两者一致，是我一度误判）。
+                noteSkip(cart, version, phase == null ? "gameState 不完整"
+                        : ("没轮到她（phase=" + phase.phase() + " actor=" + phase.actor()
+                           + " 她=" + CakeduelRules.AGENT_INDEX
+                           + " attackerIndex=" + intOrNull(gameState, "attackerIndex")
+                           + " players=" + playersBrief(gameState) + "）"));
                 return;
             }
             rememberTurn(cart, version);
@@ -817,11 +835,75 @@ public final class GameDriverService {
         }
     }
 
+    /**
+     * {@code players[]} 的简报：每人手牌数 + 蛋糕数。
+     *
+     * <p>★ 这里**没有 name 字段**（2026-11-14 抓帧确认，players 项只有
+     * {@code hand / handLimit / claimBlacklist / cakes / lastAttackingClaim}）。
+     * 一开始按 {@code name} 打，日志里全是 {@code 0:?/手牌3} —— 那种"有输出但没信息"
+     * 的日志比不打更糟，会让人以为数据缺了。
+     *
+     * <p>用 {@code 手牌n 蛋糕m} 就够判断下标映射对不对：配合 {@code attackerIndex}
+     * 能一眼看出"谁在攻、谁有几张牌"，不用再猜。
+     */
+    private static String playersBrief(JsonNode gs) {
+        JsonNode players = (gs == null) ? null : gs.get("players");
+        if (players == null || !players.isArray()) {
+            return "无";
+        }
+        StringBuilder sb = new StringBuilder("[");
+        for (int i = 0; i < players.size(); i++) {
+            JsonNode p = players.get(i);
+            if (i > 0) {
+                sb.append(' ');
+            }
+            sb.append(i).append(':');
+            if (p == null || !p.isObject()) {
+                sb.append('?');
+                continue;
+            }
+            JsonNode hand = p.get("hand");
+            sb.append('手').append(hand != null && hand.isArray() ? hand.size() : 0);
+            sb.append("/蛋").append(intOrNull(p, "cakes"));
+        }
+        return sb.append(']').toString();
+    }
+
     /** 记下"这个局面已经驱动过"。sig 为 null（该卡带不启用指纹）时什么都不做。 */
     private void rememberSig(String cart, String sig) {
         if (sig != null) {
             lastDrivenSig.put(cart, sig);
         }
+    }
+
+    /**
+     * 把"发指令"这件事推迟到**揭示动画播完之后**。
+     *
+     * <h2>为什么需要（2026-11-14 用户提出：cakeduel 的动画别抢）</h2>
+     * 原先只有 {@link #drive} 的**入口**检查静默窗口，但那只挡"还没问过大脑"的情况。
+     * 真实路径是：我们出牌 → 上游推 {@code challenge_made} → 记下窗口；
+     * 而**她这一手的回复可能早就在路上了**（动画前就问过），reply 回来时
+     * {@code onCardReply} 只判了 version 过期，于是**正好在揭示动画里把牌打出去**。
+     * 后果两件：观感上"抢在动画前动了"；更要紧的是前端此时 {@code activeEffect}
+     * 禁用交互、动画自己也会改视觉状态，指令挤进去容易把过渡顶掉 ——
+     * 表现成"卡在 Nori 正在想"，而日志上是"已发出"，极难归因。
+     *
+     * <h2>为什么做成"可重入的等待"而不是在调用点算延迟</h2>
+     * 剩余静默时间是**会变**的（同一帧里可能又检测到一次质疑）。在调用点算一次
+     * {@code wait} 只是把当前快照加进去，执行时窗口可能又被推后了。
+     * 这里在真正执行前再查一次，不够就再排一轮 —— 多排几轮无害，
+     * 抢一次就够难看。
+     *
+     * @param task 真正要执行的动作（在 loop 线程里跑）
+     */
+    private void afterRevealQuiet(Runnable task) {
+        long holdLeft = cakeHoldUntil - System.currentTimeMillis();
+        if (holdLeft <= 0) {
+            task.run();
+            return;
+        }
+        log.info("cake: 揭示动画还剩 {}ms，指令等她演完再发", holdLeft);
+        scheduleAfter(holdLeft, () -> loop.run(() -> afterRevealQuiet(task)));
     }
 
     /**
@@ -932,20 +1014,32 @@ public final class GameDriverService {
                     log.info("game: 等待期间局面已推进，丢弃过期动作");
                     return;
                 }
-                if (reply.hasLines()) {
-                    onSpoken.accept(reply);   // 话先播，和象棋一致
-                }
-                var cmds = pos.toCommands(reply.actions());
-                if (cmds.isEmpty()) {
-                    log.info("game: 她这一步没能落到合法动作上（actions={}），不发指令", reply.actions());
-                    return;
-                }
-                if (head == null) {
-                    log.warn("game: 不知道 {} 的 headVersion，放弃发指令", cart);
-                    return;
-                }
-                boolean ok = injector.injectRaw(buildDispatch(cart, cmds.get(0), head));
-                log.info("game: {} 发出 {} → {} (head={})", ok ? "已" : "未", cart, cmds.get(0), head);
+                // ★ 二次闸门：过完节奏闸门还要过"动画静默"这一关（见 afterRevealQuiet 的注释）。
+                //   只在这里挡是不够的——上层 drive() 入口也挡，两个入口都挡才不会漏。
+                afterRevealQuiet(() -> {
+                    try {
+                        if (isStale(cart, version)) {
+                            log.info("game: 动画期间局面已推进，丢弃过期动作");
+                            return;
+                        }
+                        if (reply.hasLines()) {
+                            onSpoken.accept(reply);   // 话先播，和象棋一致
+                        }
+                        var cmds = pos.toCommands(reply.actions());
+                        if (cmds.isEmpty()) {
+                            log.info("game: 她这一步没能落到合法动作上（actions={}），不发指令", reply.actions());
+                            return;
+                        }
+                        if (head == null) {
+                            log.warn("game: 不知道 {} 的 headVersion，放弃发指令", cart);
+                            return;
+                        }
+                        boolean ok = injector.injectRaw(buildDispatch(cart, cmds.get(0), head));
+                        log.info("game: {} 发出 {} → {} (head={})", ok ? "已" : "未", cart, cmds.get(0), head);
+                    } catch (RuntimeException e) {
+                        log.warn("game: 发送蛋糕对决指令失败: {}", e.toString());
+                    }
+                });
             } catch (RuntimeException e) {
                 log.warn("game: 处理蛋糕对决回复失败: {}", e.toString());
             }
@@ -1329,9 +1423,18 @@ public final class GameDriverService {
         }
         for (JsonNode rt : runtimes) {
             JsonNode st = (rt == null) ? null : rt.get("state");
-            JsonNode gs = (st == null) ? null : st.get("gameState");
-            if (gs != null && gs.isObject() && gs.size() > 0) {
-                return gs;
+            if (st == null) {
+                continue;
+            }
+            // ★ 不是所有卡带都叫 gameState：蛋糕对决（cakeduel）的局面在 `state.game`
+            //   （实测 2026-11-14，`state` 顶层键 = config/game/settings/tutorial/lastError）。
+            //   只认 gameState 的话，它的局面对我们永远是空的 ⇒ 整局不动。
+            //   键名清单与 GameStatePatcher 共用一份，别在这里另写一套。
+            for (String key : GameStatePatcher.stateKeys()) {
+                JsonNode gs = st.get(key);
+                if (gs != null && gs.isObject() && gs.size() > 0) {
+                    return gs;
+                }
             }
         }
         return null;

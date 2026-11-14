@@ -102,6 +102,45 @@ class GameStatePatcherTest {
     }
 
     @Test
+    @DisplayName("★ 蛋糕对决的整块局面叫 /game（没有 gameState 这层）")
+    void cakeduelWholeGame() {
+        // 实测（2026-11-14）：cakeduel 的 state 顶层键是 config/game/settings/tutorial/lastError，
+        // 开局 transition 推 patches=[/config, /game, /settings] —— 一个 /gameState 都没有。
+        // 老实现只认 gameState ⇒ 判定"还没收到过局面" ⇒ 整局她一动不动。
+        var r = GameStatePatcher.apply(null, transition(
+                "[{\"op\":\"replace\",\"path\":\"/game\",\"value\":{\"phase\":\"attack\",\"attackerIndex\":0}}]"));
+
+        assertThat(r.changed()).as("/game 必须被认成局面").isTrue();
+        assertThat(r.state().get("phase").asString()).isEqualTo("attack");
+        assertThat(r.state().get("attackerIndex").asInt()).isZero();
+    }
+
+    @Test
+    @DisplayName("蛋糕的子路径增量：/game/phase 只改这一项")
+    void cakeduelSubPath() {
+        JsonNode cache = json("{\"phase\":\"attack\",\"attackerIndex\":0,\"players\":[]}");
+        var r = GameStatePatcher.apply(cache, transition(
+                "[{\"op\":\"replace\",\"path\":\"/game/phase\",\"value\":\"block\"}]"));
+
+        assertThat(r.changed()).isTrue();
+        assertThat(r.state().get("phase").asString()).isEqualTo("block");
+        assertThat(r.state().get("attackerIndex").asInt()).as("其余字段必须保留").isZero();
+    }
+
+    @Test
+    @DisplayName("★ /gameState/phase 不能被 game 抢先命中（长键优先）")
+    void gameStateWinsOverGame() {
+        // 两个键同时是前缀：若按"先找到谁"就会选 game，pointer 变成 "State/phase" ⇒
+        // 落不下去，而且看起来像上游数据坏了。
+        JsonNode cache = json("{\"phase\":\"opening\"}");
+        var r = GameStatePatcher.apply(cache, transition(
+                "[{\"op\":\"replace\",\"path\":\"/gameState/phase\",\"value\":\"endgame\"}]"));
+
+        assertThat(r.changed()).isTrue();
+        assertThat(r.state().get("phase").asString()).isEqualTo("endgame");
+    }
+
+    @Test
     @DisplayName("按**段**匹配：/gameStateExtra 不是 gameState 的子路径")
     void segmentMatchOnly() {
         JsonNode cache = json("{\"phase\":\"attack\"}");

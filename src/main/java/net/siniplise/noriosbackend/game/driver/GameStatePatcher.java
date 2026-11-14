@@ -36,9 +36,30 @@ public final class GameStatePatcher {
     private static final JsonMapper MAPPER = JsonMapper.builder().build();
 
     /** 缓存在 {@code gameState} 里的那个键名（上游的 state 结构用它）。 */
-    private static final String KEY = "gameState";
+    /**
+     * 各卡带「局面」在上游 {@code runtimes[].state} 里的键名。
+     *
+     * <h2>为什么不是一个常量</h2>
+     * 2026-11-14 抓真帧实测，**同一套协议下卡带各自不同**：
+     * <pre>
+     *   chess    → runtimes[].state.gameState  （patcher 的老假设，命名也叫 gameState）
+     *   cakeduel → runtimes[].state.game       （没有 gameState 这层）
+     * </pre>
+     * 而蛋糕开局的 transition 推的是 {@code patches=[/config, /game, /settings]}，
+     * 一个 {@code /gameState} 都没有 ⇒ 老实现判定"还没收到过局面"⇒ **整局她一动不动**，
+     * 日志只说一句"这一帧也没带 gameState"，看起来像开局没收到数据。
+     *
+     * <p>所以把「哪些键算局面」集中在这里，patcher 与挂载读取共用一份，
+     * 避免两处各写一套（迟早漂移）。
+     */
+    private static final List<String> STATE_KEYS = List.of("gameState", "game");
 
     private GameStatePatcher() {
+    }
+
+    /** 局面键名清单（只读）。给挂载读取等别处复用，避免两处各写一套。 */
+    public static List<String> stateKeys() {
+        return STATE_KEYS;
     }
 
     /**
@@ -85,12 +106,14 @@ public final class GameStatePatcher {
                 }
                 continue;
             }
-            // ② 子路径：path 穿过 gameState 往下
-            int at = indexOfGameStateSegment(path);
+            // ② 子路径：path 穿过局面键往下
+            int at = indexOfStateSegment(path);
             if (at < 0) {
                 continue;
             }
-            String pointer = path.substring(at + KEY.length());   // 以 "/" 开头，或空串
+            // 命中的是哪个键（gameState / game）——按它的长度截出 pointer
+            String key = stateKeyAt(path, at);
+            String pointer = path.substring(at + key.length());   // 以 "/" 开头，或空串
             if (pointer.isEmpty()) {
                 if (value != null && value.isObject()) {
                     state = value.deepCopy();
@@ -120,32 +143,64 @@ public final class GameStatePatcher {
         return new Result(state, List.copyOf(applied), landed > 0);
     }
 
-    /** {@code /gameState}、{@code /runtimes/0/state/gameState} —— 末端正好是 gameState。 */
+    /** {@code /gameState}、{@code /runtimes/0/state/gameState}、{@code /game} —— 末端正好是某个局面键。 */
     private static boolean isWholeGameState(String path) {
         String p = path.endsWith("/") ? path.substring(0, path.length() - 1) : path;
-        return p.equals(KEY) || p.equals("/" + KEY) || p.endsWith("/" + KEY);
+        for (String key : STATE_KEYS) {
+            if (p.equals(key) || p.equals("/" + key) || p.endsWith("/" + key)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 路径里某个局面键当下的键名（用于截 pointer）。 */
+    private static String stateKeyAt(String path, int at) {
+        for (String key : STATE_KEYS) {
+            if (path.startsWith(key, at)) {
+                return key;
+            }
+        }
+        return STATE_KEYS.get(0);
     }
 
     /**
-     * {@code gameState} 作为**一段**出现的位置，返回该段的起始下标。
+     * 局面键作为**一段**出现的位置，返回该段的起始下标。
      *
      * <p>必须按段匹配：{@code /gameStateExtra/x} 不是 gameState 的子路径，
      * 用 {@code indexOf("gameState")} 会误命中。
+     *
+     * <p>多个键之间按「更长的优先」：{@code gameState} 与 {@code game} 同时前缀匹配时
+     * 必须选长的那个，否则 {@code /gameState/phase} 会被 {@code game} 先命中、
+     * pointer 变成 {@code State/phase} —— 落不下去，而且看起来很像是上游数据坏了。
      */
-    private static int indexOfGameStateSegment(String path) {
-        int from = 0;
+    private static int indexOfStateSegment(String path) {
+        int best = -1;
+        int bestLen = -1;
+        for (String key : STATE_KEYS) {
+            int i = indexOfSegment(path, key, 0);
+            if (i >= 0 && key.length() > bestLen) {
+                best = i;
+                bestLen = key.length();
+            }
+        }
+        return best;
+    }
+
+    private static int indexOfSegment(String path, String key, int fromStart) {
+        int from = fromStart;
         while (true) {
-            int i = path.indexOf(KEY, from);
+            int i = path.indexOf(key, from);
             if (i < 0) {
                 return -1;
             }
             boolean leftOk = i > 0 && path.charAt(i - 1) == '/';
-            int end = i + KEY.length();
+            int end = i + key.length();
             boolean rightOk = end == path.length() || path.charAt(end) == '/';
             if (leftOk && rightOk) {
                 return i;
             }
-            from = i + KEY.length();
+            from = i + key.length();
         }
     }
 

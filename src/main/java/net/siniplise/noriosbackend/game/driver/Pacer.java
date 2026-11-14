@@ -31,8 +31,57 @@ public final class Pacer {
     /** 多步动作之间的间隔（JS 的 `AGENT_STEP_MS`，从 1100 调到 2200 才跟得上动画）。 */
     public static final long STEP_MS = longProp("nori.game.stepMs", 2200);
 
-    /** 质疑揭示动画的静默窗口（前端实测 ≈4000，取 3600 留一点余量）。 */
-    public static final long AFTER_REVEAL_MS = longProp("nori.game.afterRevealMs", 3600);
+    /**
+     * 质疑揭示动画的**总时长**：这期间她不能发任何指令。
+     *
+     * <h2>这个数从哪来（不是估的）</h2>
+     * 前端 bundle 里的常量表（`NormalApp-*.js` → `PNe`）：
+     * <pre>
+     *   CHALLENGE_FLIP_STAGGER: 400     // 每张牌翻转的错开间隔
+     *   CHALLENGE_PRE_REVEAL_PAUSE: 1000
+     *   CHALLENGE_REVEAL_HOLD: 3000
+     *   BANNER_DURATION: 2000
+     * </pre>
+     * 所以「暂停 1s + 揭示后停留 3s」= **4000**，加上翻牌错开（至少一张 400）取 <b>4400</b>。
+     *
+     * <h2>★ 为什么不能比它小（2026-11-14 更正）</h2>
+     * 这里原先是 3600，注释写"前端 ≈4000，取 3600 留一点余量"——**那是自相矛盾的**：
+     * 3600 比 4000 小 400ms，是提前，不是余量。
+     * 当时之所以看起来没问题，是因为这个值只在 `drive()` **入口**用：
+     * 等完 3600 才开始**问大脑**，大脑还要 1s 左右 ⇒ 真正发出在 4600ms，侥幸够。
+     * 但一旦有第二条路径（回复早就到手、只在发指令前等），那就只剩 3600 ⇒ 必然抢在动画里。
+     *
+     * <h2>★ 为什么做成「下限保护」而不是信任配置</h2>
+     * 真机上这个值来自 IDEA 的 VM options（{@code -Dnori.game.afterRevealMs=3000} 就是这么来的），
+     * 而 3000 比前端的 4000 还短 ⇒ 一有第二条发送路径就必然抢。
+     * 让人去记住"这个数不能小于 4000"不现实（我自己就配错过），
+     * 所以：**配得小就抬到下限并告警，配得大就用配的**。
+     * 调大永远是安全的（慢半秒最多显得在思考）；调小是破坏性的（把前端过渡顶掉，
+     * 表现成"卡在 Nori 正在想"，日志上却是"已发出"，极难归因）。
+     */
+    private static final long REVEAL_TOTAL_MS = 4400;
+
+    /** 见 {@link #REVEAL_TOTAL_MS}；小于该值时自动抬到下限。 */
+    public static final long AFTER_REVEAL_MS = revealMs(System.getProperty("nori.game.afterRevealMs"));
+
+    /**
+     * 解析揭示静默时长，并保证不低于动画总时长。
+     *
+     * <p>抽成静态方法是为了**能被测到**：写成内联 {@code Math.max(...)} 的话，
+     * 测试只能复算一遍表达式（等于测了测试自己），
+     * 而这个值恰恰是最容易配错、又最难在真机上发现的那种。
+     */
+    static long revealMs(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return REVEAL_TOTAL_MS;
+        }
+        try {
+            long n = Long.parseLong(raw.trim());
+            return n < REVEAL_TOTAL_MS ? REVEAL_TOTAL_MS : n;
+        } catch (NumberFormatException e) {
+            return REVEAL_TOTAL_MS;
+        }
+    }
 
     private Pacer() {
     }

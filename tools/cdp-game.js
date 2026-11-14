@@ -298,9 +298,12 @@ async function cmdCart(name) {
 
 /** 象棋开局：选边 → 开始。 */
 async function cmdChessStart(side) {
-  const want = (side || 'white').toLowerCase();
+  const want = (side || 'white').toLowerCase() === 'black' ? 'black' : 'white';
+  const label = want === 'black' ? '执黑' : '执白';
   const c = await attach();
   try {
+    // ★ 正则必须**写在页面脚本里**，不能从 Node 侧 JSON.stringify 传进来：
+    //   那会变成字符串 "/^执黑$/" ⇒ 页面里 `re.test is not a function`（踩过）。
     const r = await evalIn(c, `(async () => {
       const sleep = (ms) => new Promise(r => setTimeout(r, ms));
       const steps = [];
@@ -308,12 +311,16 @@ async function cmdChessStart(side) {
         .filter(b => re.test((b.textContent||'').trim())).pop();
 
       // 已在局中 ⇒ 先认输回到设置页，再「再来一局」
-      if (btn(/^认输$/)) { btn(/^认输$/).click(); steps.push('认输'); await sleep(2000); }
-      if (btn(/再来一局/)) { btn(/再来一局/).click(); steps.push('再来一局'); await sleep(2500); }
+      if (btn(/^认输$/)) { btn(/^认输$/).click(); steps.push('认输'); await sleep(2200); }
+      if (btn(/再来一局/)) { btn(/再来一局/).click(); steps.push('再来一局'); await sleep(2800); }
 
-      const pick = btn(${JSON.stringify(want === 'black' ? /^执黑$/ : /^执白$/)});
-      if (!pick) return JSON.stringify({ steps, error: '没有执${want === 'black' ? '黑' : '白'}按钮，当前可能不在设置页' });
-      pick.click(); steps.push('执${want === 'black' ? '黑' : '白'}'); await sleep(900);
+      const pickRe = ${JSON.stringify(want === 'black')} ? /^执黑$/ : /^执白$/;
+      const pick = btn(pickRe);
+      if (!pick) {
+        return JSON.stringify({ steps, error: '没有「${label}」按钮（当前可能不在设置页）',
+          text: (document.body.innerText||'').replace(/\\s+/g,' ').slice(0,120) });
+      }
+      pick.click(); steps.push('${label}'); await sleep(900);
 
       const start = btn(/开始游戏/);
       if (!start) return JSON.stringify({ steps, error: '没有开始游戏' });
