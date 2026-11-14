@@ -1,5 +1,39 @@
 # tools/ —— 运维脚本
 
+## persona-stub.js（25503 临时替身）★ 用来验 Java，不验智能
+
+真人格服务（`n_llm.js`）是个黑盒：它一慢一怪，你分不清是**我们请求发错了**
+还是**它心情不好**。这个替身把两件事拆开——它行为可预测，且把收到的每个请求
+形状打进日志。
+
+```sh
+node tools/persona-stub.js            # 127.0.0.1:25503
+PORT=25504 node tools/persona-stub.js  # 不撞真服务时换端口
+tools/start-stub.sh                   # 一键：替身 + Java（先探 25503 再起 Java）
+tools/start-stub.sh --rebuild         # 改了代码先 bootJar
+```
+
+两套接口（同一端口，消费方不同）：
+
+| 组 | 消费方 | 端点 |
+|---|---|---|
+| **J** | Java（4183） | `GET /state` · `POST /game-turn` · `/reset` · `/nori-scriptline` · `/game-note` · `GET /v1/models` · `POST /v1/chat/completions` |
+| **O** | exe / 旧代理 | `GET /health` `/memories` `/log` `/hub-echo` `/segment` · `POST /act` `/reload` `/seed` `/nori-chip` |
+
+**★ 它是严格的，故意不"好心猜测"**：`/game-turn` 只有在 `legal` 里真有带 `id` 的项
+才给动作，否则老实回 `actions: []`。所以 Java 一旦把 `legal` 发成字符串数组、
+或漏了 `id`，测试立刻红——替身太善良就等于把唯一的鉴别力让给运气。
+
+⚠ 边界：不调 LLM、不读人格文件、不落盘。台词是固定模板。
+
+用它验证时的**分辨法**：
+```
+exe → 4183/v1 → 25503    通 ⇒ Java 转发没问题
+exe → 25503/v1（直连）   通、上面不通 ⇒ 问题在 Java 这一层
+```
+
+---
+
 ## nori-admin.bat（重置 / 归档 / 查看）
 
 管理她的**记忆与剧情进度**。所有会改状态的动作都：**先备份 → 要求输入 `YES` → 写 `.tmp` 再替换 → 写完回读校验**。
