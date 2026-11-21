@@ -94,11 +94,11 @@
 |---|---|
 | **working 不清** | 脚本只改 `S.memories` / `S.links`。`S.working` 是运行时滑窗（24 格），会自然滚出去；里面仍有 1 条摸头 + 1 条自检，**不需要也不应该**手工删（删了会让她「忘记刚说过的话」）。 |
 | **importance 权重** | 40 条 imp 0.9 的卡同时消失，短期检索的"高重要度兜底"会减少；这是预期效果，不是损失。 |
-| **access / `_lastHits`** | 合并卡的 `access` 取组内求和；`S._lastHits` 是上一轮命中的引用，清理后可能指向被删 id，`rememberCard()` 会跳过找不到的（`for..of` 里没有 find），不会崩。 |
+| **access / `_lastHits`** | 合并卡的 `access` 取组内求和。`S._lastHits` 是上一回合 `retrieve()` 的命中缓存（里面是被删卡的**完整内存副本**）；`buildPrompt()` 每回合重建它，但 `consolidate()` 在重建前会读旧值（`n_llm.js:930`）⇒ `--apply` 会把它清成 `[]`（`last_hits_cleared` 会打印清掉了几个）。`retrieve()` 的 `expand` 对找不到的 id 有 `if (!mm) continue;`（`n_llm.js:449`），所以 links 清干净后不会崩。 |
 | **必须先停 25503** | 它有 500ms 合并写 + `POST /flush`；运行中 `--apply` 会被它的下一次 `save()` 覆盖。顺序：`nori.sh stop persona` → `--apply` → `start persona`。 |
-| **`--apply` 会备份** | 备份名 `nori_llm_state.dedup-<ts>.bak`，写盘走 `.tmp` + `os.replace` 原子替换，JSON 保持 minified（与 `save()` 一致）。 |
+| **`--apply` 会备份** | 实际备份名 `nori_llm_state.json.dedup-<ts>.bak`（`<ts>` = `YYYYmmdd-HHMMSS`；同一秒内重复执行时追加 `-2`、`-3`，不覆盖旧备份）。写盘走 `.tmp` + `os.replace` 原子替换，`json.dump(separators=(",",":"))` 与 `save()` 的 `JSON.stringify(S)`（`n_llm.js:210` 注释「不带缩进」）一致。 |
 | **不要动 `nori_llm_state.bak.json`** | 那是 `save()` 的滚动备份，旧内容，留着做回滚。 |
-| **可回滚** | 出错直接 `cp nori_llm_state.dedup-<ts>.bak nori_llm_state.json`（先停进程）。 |
+| **可回滚** | 先停进程，再 `cp nori_llm_state.json.dedup-<ts>.bak nori_llm_state.json`。 |
 
 ---
 
@@ -110,14 +110,14 @@
 # 只打印（安全，不写盘）
 python3 tools/persona_memory_dedup.py
 
-# 机器可读摘要
+# 机器可读摘要（stdout 是纯 JSON，尾部提示走 stderr ⇒ 可直接喂 jq/python -m json.tool）
 python3 tools/persona_memory_dedup.py --json
 
-# 真写（本轮未执行；先停 25503）
+# 真写（必须）先停 25503
 python3 tools/persona_memory_dedup.py --apply
 
-# 调节：每个 beat 保留几次触发 / 时间窗
-python3 tools/persona_memory_dedup.py --keep-per-beat 3 --window-sec 10
+# 换目标文件 / 调节：每个 beat 保留几次触发 / 时间窗
+python3 tools/persona_memory_dedup.py --state /path/to/state.json --keep-per-beat 3 --window-sec 10
 ```
 
 dry-run 输出（2026-11-22 实测）：
@@ -133,11 +133,160 @@ links 1500 → 75（涉及被删卡 1425 条）
 
 ---
 
-## 7 · 未做 / 下一步
+## 7 · 状态 / 下一步
 
-- **没有执行 `--apply`**，state 文件保持原样（62 条）。
-- 建议顺序：先跑 `tools/persona_contract_check.py 25503`（不花 token）确认基线 →
-  停 25503 → `--apply` → 启 25503 → 再跑一次契约检查，看 `memories` 是否 14、`links` 是否 75。
-- 代码侧还有两件事（不在本任务范围，记录在此）：
-  1. 调用方（Java `HttpPersonaClient`）对 repeatable beat 是否稳定传 `transient:true`——若没传，清理完还会再长；
-  2. `retrieve()` 的 `plot` 权重对"有 arg 的剧情卡"一律 +0.15，建议按 `arg.kind` 区分（`script` 剧情卡不该和真实剧情同权）。
+- **没有执行 `--apply`**，线上 state 保持原样（62 条；`mtime` 仍是 2026-11-15 06:54:20，270,121 B）。
+- 清理后**不会再生**：Java 侧已正确传 `transient`（见 §8.4，代码在 `24a421d` 2026-10-31），
+  唯一的活跃调用方是 Java `deliver()`，一次 POST 传全部 `fire.lines()`。
+- 执行步骤见 **§9 命令清单**；复验证据见 **§8**。
+- 记录在案的两个后续可选项（都不阻塞清理）：
+  1. `retrieve()` 的 `plot` 权重对"有 arg 的剧情卡"一律 +0.15，建议按 `arg.kind` 区分（`script` 剧情卡不该和真实剧情同权）；
+  2. 未来若 `--keep-per-beat > 1` 把某 beat 的多次触发都留下，`links`（上限 1500）仍可能被同质边挤占，届时需要调 `linkCards()` 的去重策略。
+
+---
+
+## 8 · 只读复验结论（2026-11-22，DSH 重启后）
+
+复验命令（全部只读）：
+
+```sh
+python3 tools/persona_memory_dedup.py            # 人类可读
+python3 tools/persona_memory_dedup.py --json     # 纯 JSON（尾部提示走 stderr）
+ls -l --time-style=+%Y-%m-%d_%H:%M:%S "$P/nori_llm_state.json"
+```
+
+### 8.1 数字复现（与首轮完全一致）
+
+```
+记忆 62 → 14（删除 48）
+按原因：{"契约自检卡": 3, "beat=touch_head 更早的触发": 42,
+        "beat=touch_head 同一触发内合并进 mmwgxo3lwy5kz": 2,
+        "beat=s1_desktop 更早的触发": 1}
+touch_head 卡 45 张；契约自检 3 张
+links 1500 → 75（涉及被删卡 1425 条）
+```
+
+`keep_ids` 14 个，与首轮逐条一致。state 文件 `mtime` = `2026-11-15 06:54:20`、270,121 B —— **没被任何一次 dry-run 改过**（dry-run 只 `json.load` 不写）。真目录里也没有 `.dedup-*` / `.tmp` 残留。
+
+### 8.2 时间窗去重键的误删风险：实测余量 26 倍
+
+分组顺序是「先按 `beat`，再按时间窗」（`plan()` → `by_beat` → `group_by_window()`），
+所以**跨 beat 永不合并**，只有同一 beat 的卡才可能被判成同一次触发。
+
+| beat | 卡数 | 10s 窗分出的组数 | 组内最大跨度 | 组间最小间隔 |
+|---|---|---|---|---|
+| `touch_head` | 45 | 15 | 2.6 s | **264.4 s** |
+| `s1_desktop` | 2 | 2 | 0.0 s | 562,669 s（6.5 天） |
+| `s2_repaired` | 1 | 1 | — | — |
+| `__contract_probe_normal` | 3 | —（走探针规则全删，不参与窗口） | — | — |
+
+- 判定阈值是 10 s，而真实组间最小间隔 264 s ⇒ **误合并概率为零**；组内 2.6 s 是"一次触发 3 句台词"的真实跨度。
+- 反向风险（把一次触发拆成多组）也不存在：组内跨度 2.6 s < 10 s。
+- 探针卡识别有三重标记（`arg.beat` 含 `__contract_probe` / `entities` 含 / `summary` 以「（契约自检）」开头），当前 3 张全部命中，且 14 条保留卡里没有一张沾这三条。
+- `plain`（`arg.kind != 'script'` 或无 `beat`）13 条**永远不进删除集合**——脚本先分流再加组。
+
+### 8.3 `--apply` 路径安全性：在 `/tmp` 副本上冒烟过，真 state 未动
+
+用 `cp` 的一份副本当靶子（`--state` 指过去），跑完整 `--apply`，观察：
+
+| 检查项 | 结果 |
+|---|---|
+| 备份 | 生成 `state.json.dedup-<ts>.bak`（**同一秒内连跑两次**得到 `…-044431.bak` 与 `…-044431-2.bak`，不覆盖） |
+| 写盘 | `.tmp` + `os.replace` 原子替换；100,625 B，**无换行**（与 `n_llm.js:210` 的 `JSON.stringify(S)` 一致） |
+| 结果 | `memories 62 → 14`、`links 1500 → 75`、`_lastHits 4 → 0`、无 `_merged_from` 残留 |
+| 代表卡 | `[剧情] 一…… / 二…… / 三……`，`importance 0.9`、`arg={"kind":"script","beat":"touch_head"}` |
+| 幂等 | 第二次 `--apply`：`14 → 14`、`75 → 75`、`dropped 0`（可安全重跑） |
+| 不动字段 | `turns / act / persona / affect / card / digest / working / log / gameLog / seeded` 原样；`working` 24 格运行时滑窗**不清**（清了会让她"忘记刚说过的话"） |
+| 异常路径 | 写盘前先 `copy2` 备份；dump 失败时原文件不动（只留 `.tmp`，可删）；回滚见 §9 第 6 步 |
+
+顺带修掉的两处（都在脚本里，不影响 dry-run 输出）：
+1. `--json` 的尾部提示改走 stderr ⇒ stdout 是可直接 `json.load` / `json.tool` 的纯 JSON；
+2. `--apply` 把 `S._lastHits` 清成 `[]`（见 §5 表格）；备份名同秒冲突时追加 `-2`、`-3`。
+
+### 8.4 清理之后会不会再长：已核实不会再长
+
+- `HttpPersonaClient.java:55-56`：`if (write.transientOnly()) { body.put("transient", true); }`
+- `SessionRuntime.java:917`：首次触发 `ScriptLineWrite.firstTime(...)`（建卡），repeatable 的后续触发走 `ScriptLineWrite.repeatOnly(...)`（`transientOnly=true` ⇒ 只上屏）。
+- 测试覆盖：`SessionFactMemoryTest`（首次 `transientOnly=false`、第二次 `true`）、`HttpPersonaClientTest:82/95`；`ScriptLineWrite.java:11` 注释写明了「repeatable beat 的后续触发必须带它」。
+- 这套实现来自 `24a421d`（2026-10-31 11:24），**早于** 11-08 第一批污染卡，所以那 45 张不是当前代码写的；而且现在 `deliver()` 一次 POST 就传全部 `fire.lines()`，即使 `transient` 失效，一次触发也只会建 **1** 张卡（历史上是 3 张 = 逐句 POST，3 次请求）。
+- 结论：**不需要任何代码侧遗留动作**；清理不是"治标"。
+
+### 8.5 现场状态（复验时）
+
+- 25503 **没有监听**（`curl` 无响应、`ss` 无 `:25503`）。
+- 注意有一个 `node n_llm.js` 测试实例在跑：PID 329115，`NORI_LLM_PORT=25504`，`cwd=…/NoriOS-JavaBackend/build/persona-c`。它**不是**线上实例，`pgrep -af n_llm.js` 会误命中它——判断 25503 是否停止要用 `ss -ltn | grep :25503`，不要用 pgrep。
+
+---
+
+## 9 · `--apply` 执行命令清单（待批准后执行）
+
+全程在 `/home/siniplise/WorkBuddy/NoriOS-JavaBackend` 下跑。`P` / `NORI` 先设好：
+
+```sh
+NORI=/home/siniplise/WorkBuddy/NoriOSNew/Cleaned_Space_Current/02_scripts/linux/nori.sh
+P=/home/siniplise/WorkBuddy/NoriOSNew/Cleaned_Space_Current/01_runtime/persona
+cd /home/siniplise/WorkBuddy/NoriOS-JavaBackend
+```
+
+### 1) 基线（只读，不花 token）
+
+```sh
+python3 tools/persona_contract_check.py 25503            # 记录 memories / links 基线
+python3 tools/persona_memory_dedup.py --json \
+  | python3 -c "import json,sys;d=json.load(sys.stdin);print(d['total_before'],'->',d['total_after'],'links',d['links_before'],'->',d['links_before']-d['links_involving_drop'])"
+```
+
+### 2) 停 25503，并**确认端口真的没了**
+
+```sh
+echo "NORI_LLM_PORT=${NORI_LLM_PORT:-（未设，默认 25503）}"   # 设过的话会改 stop 的目标端口
+bash "$NORI" stop persona
+sleep 1
+curl -s -m 2 http://127.0.0.1:25503/health >/dev/null && echo "⚠ 还在响应，先别继续" || echo "ok: 25503 无响应"
+ss -ltn 2>/dev/null | grep -q ':25503' && echo "⚠ 25503 仍在监听" || echo "ok: 25503 未监听"
+# 注意：不要用 pgrep -af n_llm.js 判断——build/persona-c 下有个 25504 的测试实例会被误命中
+```
+
+### 3) 写盘（备份 + 原子替换在同一条命令里）
+
+```sh
+python3 tools/persona_memory_dedup.py --apply
+# 记下它打印的备份路径，形如：
+#   $P/nori_llm_state.json.dedup-20261122-HHMMSS.bak
+```
+
+### 4) 校验
+
+```sh
+python3 - "$P/nori_llm_state.json" <<'EOF'
+import json, sys
+S = json.load(open(sys.argv[1], encoding='utf-8'))
+print("memories:", len(S["memories"]), "links:", len(S["links"]),
+      "_lastHits:", len(S.get("_lastHits") or []))
+EOF
+# 期望：memories: 14 links: 75 _lastHits: 0
+
+python3 tools/persona_memory_dedup.py --json \
+  | python3 -c "import json,sys;d=json.load(sys.stdin);print('再跑一次应为 14 -> 14：',d['total_before'],'->',d['total_after'])"
+```
+
+### 5) 起 25503，复跑契约检查
+
+```sh
+bash "$NORI" start persona
+curl -s -m 3 http://127.0.0.1:25503/health
+python3 tools/persona_contract_check.py 25503            # 期望 memories=14、links=75
+```
+
+### 6) 回滚（仅当第 4/5 步不符合预期）
+
+```sh
+bash "$NORI" stop persona
+cp "$P/nori_llm_state.json.dedup-<ts>.bak" "$P/nori_llm_state.json"
+bash "$NORI" start persona
+```
+
+### 7) 收尾
+
+- 不 commit 本次改动（`docs/MEMORY_CLEANUP.md`、`tools/persona_memory_dedup.py`）除非另行批准。
+- 保留 `nori_llm_state.json.dedup-<ts>.bak` 至少一轮验收，确认她的对话/检索正常后再删。

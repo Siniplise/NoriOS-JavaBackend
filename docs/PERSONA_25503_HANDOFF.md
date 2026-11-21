@@ -230,7 +230,7 @@ Java 的 8s 是硬上限，25503 内部预算应取 **6.5~7s**（留网络回程
 
 ---
 
-### P0-2 ★ 每回合都发 PERSONA 全文，只为下一手棋
+### P0-2 ★ 每回合都发 PERSONA 全文，只为下一手棋（✅ 2026-11-22 已落地，默认关闭，见 §19.6）
 
 **现状**：`gameTurn` 的 system 消息由这些拼成：
 ```
@@ -253,7 +253,7 @@ S.notes(840) + cardBlock() + personaBlock() + workingBlock()
 
 ---
 
-### P0-3 `save()` 每回合同步写 411KB + 整份 copy 备份
+### P0-3 `save()` 每回合同步写 411KB + 整份 copy 备份（✅ 2026-11-22 已落地，见 §19.6）
 
 ```js
 // n_llm.js:132
@@ -540,11 +540,13 @@ legacy  → persona loaded .../Nori System Prompt V4.4.md 8975 chars
 |---|---|---|
 | ~~A~~ | scriptline 契约（transient/memory/importance） | ✅ **已合并落地**（2026-11-15） |
 | ~~B~~ | 超时三方打架（P0-1） | ✅ **已落地**（2026-11-15，见 §19） |
-| C | JSON 解析失败时没设 `last_ok=null` ⇒ 前端会用旧画面硬 dispatch | 待做 |
+| C | JSON 解析失败时没设 `last_ok=null` ⇒ 前端会用旧画面硬 dispatch | ✅ **已落地**（2026-11-22，见 §19.6） |
 | ~~D~~ | 并发无锁 ⇒ `save()` 互相覆盖 | ✅ **已落地**（2026-11-15，见 §19） |
 | ~~E~~ | `clueMode` 静默失效（25503 不读这个字段） | ✅ **已落地**（2026-11-15，见 §19） |
-| F | 记忆污染：58 张里 45 张是重复摸头卡（现在 62 张里 45 张重复摸头卡 + 3 张契约自检卡） | 待清理（数据问题，不是代码） |
-| P1 | `proposedCut` 断链 ⇒ `chat.speechCut` 永远不来 | 待评估影响面 |
+| P0-2 | 每回合发 14,057 字符人格全文（实测 ptok≈11,000/回合） | ✅ **已落地，默认关闭**（2026-11-22，见 §19.6） |
+| P0-3 | 每回合同步写 411KB+备份，无变化也写 | ✅ **已落地**（2026-11-22，见 §19.6） |
+| F | 记忆污染：58 张里 45 张是重复摸头卡（现在 62 张里 45 张重复摸头卡 + 3 张契约自检卡） | 🟡 dry-run 完成待批准（`docs/MEMORY_CLEANUP.md`，62→14、links 1500→75） |
+| P1 | `proposedCut` 断链 ⇒ `chat.speechCut` 永远不来 | ⚖️ **判责完成**：不在 25503（见 §19.6），落点 nori-speech / 前端 agent actor |
 
 ★ 它那句总结值得抄进脑子里：
 **"A 是 20 行补丁、成本最低、直接修掉现场正在发生的退化 —— 其余都是改一个动全身。"**
@@ -668,3 +670,45 @@ python3 tools/persona_contract_check.py 25503 --llm
 - `POST /flush`：合并窗口内（5s）写卡后立刻读盘为"未落"，flush 后落盘、无 `.tmp` 残留。
 - 线上 25503 再次重启（06:53，pid 412193）+ `persona_contract_check.py 25503 --llm` → **16 ✓ / 1 ⚠**（人工项）。
 - 线上真 LLM 画猜回合：`clue={"word":"太阳"}`、`actions=["guess"]`、1.09s —— 她按"猜答案"而不是"给提示"。
+
+---
+
+### 19.6 2026-11-22 已落地：C / P1 判责 / P0-2 / P0-3（DSH 执行）
+
+> 改动文件：`01_runtime/persona/n_llm.js`（1,667 行 / 112,911 B → **1,734 行**）。
+> 改前备份：`01_runtime/persona/_bak/pre-20261122/n_llm.js`。
+> 线上 25503 **未重启**（本批只改文件；进程当时未运行）。
+> 隔离验收：`build/persona-c/` 副本 + `NORI_LLM_PORT=25504` + 假上游。
+
+#### 19.6.1 改了什么
+
+| 刀 | 改动（行号为改后 n_llm.js） |
+|---|---|
+| **C** 静默兜底 | `1206` 新增 `upstreamErr` 声明；`1215` catch 记录前 80 字符；`1235` `const lastOk = j ? true : null;`（解析失败 / 超时 / 预算饿死 / 上游报错都 null）；`1239` reason 补两档（`模型没给出可解析的 JSON，按兜底走法` / `上游报错，按兜底走法`）；`1248` `out.last_ok`；`1251` `gameLog.last_ok`；`1258` 日志尾标 `NO-JSON(兜底)` / `UPSTREAM-ERR(兜底)`。兜底走法（`actions=[legal[0]]`）未动。 |
+| **P1** 判责 | **未改代码**。`speechCut` 只在 `frontend/assets/NormalApp-Cn6agT0F.js:36476-36483`（`onHeadTransition`）触发；`applyCut` 命令定义在 `40579-40585`（chat 卡带，`actors:["player","agent"]`）；全库检索 `applyCut` 的 dispatch：前端 dist、NoriOSNew 非 dist、Java src、`n_llm.js` **均 0 处** ⇒ 消费端齐全、生产端从未存在。25503 不持有 `operationId` 与 block 边界，补字段也没有消费者。结论：不在本 lane，落点 nori-speech / 前端 agent actor。留档 `build/persona-c/P1-verdict.md`。 |
+| **P0-3** 跳写 | `207` 新增 `lastWrittenJson`；`216` 内容与上次成功写入相同且主文件存在 ⇒ 直接返回；`226` 写成功后记录。保留原有 `tmp→rename` 原子写与 500ms 合并。 |
+| **P0-2** 人格裁剪 | `1108-1161` 新增 `GAME_PERSONA_BRIEF` / `PERSONA_BRIEF_H2+H3` / `pickPersonaBrief` / `gamePersonaBlock`；`1189` 替换拼接点。只作用于 `/game-turn`，聊天与 chipTurn 仍发全文。节选 6 段：身份核心 / 核心人格 / 游戏人格 / 语言风格 20.1~20.4 / 禁止清单 / 只能记住三条；抽取 <1200 字符时回退全文。 |
+
+#### 19.6.2 验收数字
+
+- `node --check` 通过（1,734 行）。
+- `python3 tools/persona_contract_check.py 25504` ⇒ **9 项通过 / 0 项"接不上" / 2 项未验证**（`--llm` 未跑，无 key）。
+- **C**（隔离 + 假上游）：nojson ⇒ `{"last_ok":null,"reason":"模型没给出可解析的 JSON，按兜底走法"}`；上游 500 ⇒ `{"last_ok":null,"reason":"上游报错，按兜底走法"}`；正常 ⇒ `{"last_ok":true}`。三条分支全命中。
+- **P0-3**（270,121 B state）：同值 `/act` 连续两次 mtime 保持 `1795293942` 不变；act 变更正常写；**删主文件后同值 `/act` 仍重建**（270,252 B / mtime `1795294077`），不会跳掉唯一副本。旧版一次 save ≈ 540 KB IO（270 KB 主写 + 270 KB bak 拷贝），无变化调用降为 0。
+- **P0-2**（隔离 + 假上游记录 messages）：system `18,594 → 7,989` 字符（**-57.0%**）；总 prompt `18,678 → 8,073`（-56.8%）；人格块 `14,057 → 3,481`（24.8%），启动日志 `GAME-PERSONA brief 14057 -> 3481 chars`。
+- **ptok**：按线上基线 11,000/回合等比换算约 **4,700/回合**——**推算值**，真上游实测未做（外网请求与 `_local_key.txt` 读取被工具门禁拒绝）。
+
+#### 19.6.3 开关 / 回滚
+
+| 开关 | 默认 | 作用 |
+|---|---|---|
+| `NORI_GAME_PERSONA_BRIEF=1` | 未设置（=off） | 开启 `/game-turn` 人格摘要裁剪；不设则行为与改前完全一致 |
+| `NORI_SAVE_COALESCE_MS` | 500 | 沿用 §19，未改 |
+
+回滚：`cp _bak/pre-20261122/n_llm.js n_llm.js` 后重启。线上 state（`nori_llm_state.json` / `.bak.json`）mtime 仍是 `2026-11-15 06:54:20`，未被触碰。
+
+#### 19.6.4 注意
+
+1. **P0-2 默认关闭**：要收 token 收益必须在启动时带 `NORI_GAME_PERSONA_BRIEF=1`；未实测真上游前不建议设为默认。
+2. **C 改变了 `/game-turn` 响应的字段**：多出 `last_ok`（`true`/`null`），`reason` 不再为空串。Java 侧不读这两个字段，但排查时必须看它们。
+3. **P1 不是 bug 修复而是判责**：`chat.speechCut` 仍然不会来，直到前端 agent actor 补 `dispatch chat.applyCut`。

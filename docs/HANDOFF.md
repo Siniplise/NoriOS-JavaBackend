@@ -216,12 +216,15 @@ ctx.registerTurnPolicy("cakeduel", gs -> ...);   // 覆盖"该谁动"
 ✅ 真浏览器验证：进桌面 / 开应用 / 进游戏开局界面，零失败请求
 ```
 
-### 第二步：让游戏能真打
+### 第二步：让游戏能真打 —— ✅ 四个卡带状态机已落地
 ```
-☐ dispatch 真正执行（现在统一回 committed:false）
-☐ cakeduel 状态机：开始决斗 → claim/block/review/pick 四相位
-☐ runtime_transition 广播（events + patches，必须 apply）
-☐ 用 golden 回放验等价
+✅ cakeduel 状态机（CakeduelEngine + CakeduelEngineTest）
+✅ chess 状态机（ChessEngine + ChessEngineTest，2026-11-15 端到端 16 项）
+✅ pictionary 状态机（PictionaryEngine + PictionaryEngineTest，33 例，2026-11-22）
+✅ codenames 状态机（CodenamesEngine + CodenamesEngineTest，25 例，2026-11-22）
+✅ dispatch 真执行（CartridgeRegistry 注册四个引擎；events + JSON-Pointer patches）
+☐ runtime_transition 端到端联调（本地 WS 实链路回放）
+☐ golden 回放等价（codenames/pictionary 无抓包帧，只能按前端 reducer 对照）
 ```
 
 ### 第三步：桌面内容
