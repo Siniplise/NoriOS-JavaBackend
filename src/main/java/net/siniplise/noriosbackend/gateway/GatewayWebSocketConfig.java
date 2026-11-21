@@ -35,7 +35,8 @@ public class GatewayWebSocketConfig {
             ObjectProvider<ArcadeWebSocketProxy> proxyProvider,
             ObjectProvider<ArcadeMode> modeProvider,
             ObjectProvider<CartridgeRegistry> registryProvider,
-            ObjectProvider<net.siniplise.noriosbackend.app.SessionRuntime> sessionProvider) {
+            ObjectProvider<net.siniplise.noriosbackend.app.SessionRuntime> sessionProvider,
+            ObjectProvider<net.siniplise.noriosbackend.config.ConfigLoader.Loaded> configProvider) {
 
         ArcadeMode mode = modeProvider.getIfAvailable();
         Map<String, WebSocketHandler> routes;
@@ -49,8 +50,16 @@ public class GatewayWebSocketConfig {
             //   本地模式下不传就**没人接** ⇒ 冷开场不播、/nori-line 永远空
             //   ⇒ 观感是"Nori 一句话都不说"，且日志里没有任何错误。
             CartridgeRegistry registry = registryProvider.getObject();
+            // 战报点评：有配置就接 LlmClient；没有配置（或没配 key）时 GameCommentator 自己
+            // configured()==false，不会发请求，也不会在日志里刷错误。
+            var loaded = configProvider.getIfAvailable();
+            net.siniplise.noriosbackend.arcade.report.GameCommentator commentator =
+                    loaded == null ? null
+                            : new net.siniplise.noriosbackend.arcade.report.GameCommentator(
+                                    new net.siniplise.noriosbackend.persona.llm.LlmClient(loaded));
             LocalArcadeWebSocket local = new LocalArcadeWebSocket(
-                    registry, sessionProvider.getIfAvailable());
+                    registry, sessionProvider.getIfAvailable(), null,
+                    System.getProperty("nori.arcade.agent", "llm"), commentator);
             routes = Map.of(
                     NoriPaths.WS_MAIN, local,
                     NoriPaths.WS_MEDIA, new LocalArcadeWebSocket.Media());

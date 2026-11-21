@@ -101,6 +101,9 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
     /** 战报落盘。默认写 build/arcade-reports/game-report.jsonl；{@code -Dnori.arcade.report=off} 关掉。 */
     private final net.siniplise.noriosbackend.arcade.report.GameReportLog reportLog;
 
+    /** 战报点评（可空）：接上后她会就这一局说一两句。失败只 warn，不影响对局。 */
+    private final net.siniplise.noriosbackend.arcade.report.GameCommentator commentator;
+
     public LocalArcadeWebSocket() {
         this(new CartridgeRegistry(), null);
     }
@@ -124,12 +127,21 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
                                 net.siniplise.noriosbackend.app.SessionRuntime observer,
                                 ArcadeAgentBrain brain,
                                 String agentMode) {
+        this(registry, observer, brain, agentMode, null);
+    }
+
+    public LocalArcadeWebSocket(CartridgeRegistry registry,
+                                net.siniplise.noriosbackend.app.SessionRuntime observer,
+                                ArcadeAgentBrain brain,
+                                String agentMode,
+                                net.siniplise.noriosbackend.arcade.report.GameCommentator commentator) {
         this.registry = registry;
         this.observer = observer;
         this.brain = brain;
         this.agentMode = agentMode == null || agentMode.isBlank() ? "llm" : agentMode.toLowerCase();
         this.reportLog = net.siniplise.noriosbackend.arcade.report.GameReportLog
                 .of(System.getProperty("nori.arcade.report"));
+        this.commentator = commentator;
         // 出生就带着这两个卡带，与上游真实行为一致（golden 的 world_joined 里就有）
         mounted.put("manifold.web", CartridgeRuntime.stateless("manifold.web", manifoldState()));
         mounted.put("chat", CartridgeRuntime.stateless("chat", chatState()));
@@ -368,12 +380,34 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
      * 生成失败只 warn：战报是旁路，不能让对局因为统计代码崩掉。
      */
     private void appendReport(String cartridgeId, CartridgeRuntime runtime, ArrayNode events) {
+        net.siniplise.noriosbackend.arcade.report.GameReport report;
         try {
-            reportLog.append(net.siniplise.noriosbackend.arcade.report.GameReportFactory
-                    .build(cartridgeId, worldId, runtime.headVersion(), events));
+            report = net.siniplise.noriosbackend.arcade.report.GameReportFactory
+                    .build(cartridgeId, worldId, runtime.headVersion(), events);
+            reportLog.append(report);
         } catch (RuntimeException e) {
             log.warn("arcade: 战报生成失败（{}）: {}", cartridgeId, e.toString());
+            return;
         }
+        if (commentator == null || report.empty() || !commentator.configured()) {
+            return;
+        }
+        // 点评是旁路：异步发出去，失败只 warn。对局已经提交完了，不该被这句话拖住。
+        commentator.comment(report).subscribe(
+                line -> broadcastComment(cartridgeId, line),
+                err -> log.warn("arcade: 战报点评失败（{}）: {}", cartridgeId, err.toString()));
+    }
+
+    /** 她说的一句话（战报点评）。前端按 {@code type:agent_line} 渲染成对话气泡即可。 */
+    private void broadcastComment(String cartridgeId, String line) {
+        ObjectNode message = MAPPER.createObjectNode();
+        message.put("type", "agent_line");
+        message.put("worldId", worldId);
+        message.put("cartridgeId", cartridgeId);
+        message.put("source", "report");
+        message.put("text", line);
+        log.info("arcade: 她说（战报）—— {}", line);
+        broadcast(message);
     }
 
     /**
