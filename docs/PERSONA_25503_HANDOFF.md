@@ -543,7 +543,7 @@ legacy  → persona loaded .../Nori System Prompt V4.4.md 8975 chars
 | C | JSON 解析失败时没设 `last_ok=null` ⇒ 前端会用旧画面硬 dispatch | 待做 |
 | ~~D~~ | 并发无锁 ⇒ `save()` 互相覆盖 | ✅ **已落地**（2026-11-15，见 §19） |
 | ~~E~~ | `clueMode` 静默失效（25503 不读这个字段） | ✅ **已落地**（2026-11-15，见 §19） |
-| F | 记忆污染：58 张里 45 张是重复摸头卡（现在 60 张里 45 + 2 张自检卡） | 待清理（数据问题，不是代码） |
+| F | 记忆污染：58 张里 45 张是重复摸头卡（现在 62 张里 45 张重复摸头卡 + 3 张契约自检卡） | 待清理（数据问题，不是代码） |
 | P1 | `proposedCut` 断链 ⇒ `chat.speechCut` 永远不来 | 待评估影响面 |
 
 ★ 它那句总结值得抄进脑子里：
@@ -604,7 +604,7 @@ python3 tools/persona_contract_check.py 25503 --llm
 
 ## 19 · 2026-11-15 已落地：B / D / E（DSH 执行）
 
-> 改动文件：`01_runtime/persona/n_llm.js`（100,935 B / 1,498 行 → **109,758 B / 1,627 行**）。
+> 改动文件：`01_runtime/persona/n_llm.js`（100,935 B / 1,498 行 → **112,911 B / 1,667 行**；含复核后补修）。
 > 改前备份：`01_runtime/persona/_bak/pre-25503-hardening-20261115_062911/n_llm.js`。
 > 线上 25503 **已重启生效**（06:36，`nori.sh stop persona && nori.sh start persona`）。
 
@@ -645,3 +645,26 @@ python3 tools/persona_contract_check.py 25503 --llm
 3. 并发队列只串**同一个 game**；pictionary/codenames 等不同 game 仍并行。
 4. `/game-turn` 的 `ms` 现在从**请求到达**算起（含排队），比旧版只算 LLM 耗时更接近 Java 看到的墙钟。
 5. **P0-2 的账变大了**：PERSONA 换成 14,057 字符后，线上实测 `ptok≈11,000/回合`（任务书 §4 当时估的是 ~6k）。对局热路径裁剪人格摘要的收益相应变大；但**不要**退回 V4.4（§14 已写明理由）。
+
+### 19.5 独立复核（2026-11-15）后补修
+
+复核结论：**无阻塞问题，可上线**（复核者用假上游做了 52 项契约、A/B 延迟、5 并发、SIGTERM/断开等隔离测试，未用真 key、未碰线上）。采纳并已修的项：
+
+| 编号 | 复核发现 | 修法 |
+|---|---|---|
+| **P1** | 排队把预算耗光的请求不标超时 ⇒ 审计会把"饿死"误判成"模型正常选了兜底" | 加 `budgetHit` 标记：`reason="排队超出预算，按兜底走法"`、日志 `BUDGET(兜底)`、`gameLog.budgetHit=true`（与 `timeout` 分开） |
+| **P2** ★ | `clueMode` 是**共用字段、含义由 game 决定**：codenames=给提示词，pictionary=**答案写进 clue.word**。原硬约束一律按"出提示词"写，画猜会被带成"给提示" | 新增 `clueConstraintFor(game)`：pictionary 分支明确"写你猜到的词（2~4 字常见名词），不要写提示词"；codenames 分支保持原约束 |
+| **P3** | Windows `stop_persona.bat` 用 `taskkill /f`，不触发 exit/SIGTERM，500ms 合并窗口内的写入会丢 | 新增 `POST /flush`（同步 `flushSave()`）；`stop_persona.bat` 先 flush（curl，失败回退 PowerShell）再 taskkill |
+| **P4** | env 显式设 `0` 被 `Number(x) \|\| default` 吞成默认值 | 统一 `envNum()`：显式 0 就是 0、空串/非数字才用默认、越界 clamp。实测 `save-coalesce=0ms`、`budget=0→2000ms` |
+| **P5** | 队列 key 用原始 `body.game`，与 `gameTurn` 的 `slice(0,24)` 不同口径 ⇒ 变体名会绕过串行 | 路由先 `slice(0,24)` 再进 `serialGameTurn` |
+| **P6** | `nori_llm_state.json.tmp` 未被 gitignore；备份恢复路径写 pretty | `persona/.gitignore` 加该模式；恢复路径改 minified |
+| **P7** | `ms` 现在含排队等待 | 代码注释写明；Java 只用它打 debug 日志，无阈值依赖 |
+| P8 | 兜底回合仍写 affect（一次上游卡死的 5 连发会把 valence 压下去） | **未改**：属产品判断（"卡住"要不要影响心情），留待定 |
+| 判据 | 验收 #4 写 "`S.turns` +5"，但 `gameTurn` 从不碰 `S.turns`（只有聊天路径自增） | 已按 `gameLog +5` 验收；建议把任务书 #4 改口径 |
+
+**复核后重验**（隔离 + 线上）：
+- 抓包确认 clueMode 文案按 game 分叉：codenames→「出提示词」、pictionary→「猜答案」，`clueMode=false` 时 user 消息与旧版逐字节一致。
+- 6 并发同局（假上游 1.6s/次）：全部 `ok:true`，其中 2 单标 `BUDGET(兜底)`、1 单标 `TIMEOUT(兜底)`、`gameLog.budgetHit/timeout` 分别正确。
+- `POST /flush`：合并窗口内（5s）写卡后立刻读盘为"未落"，flush 后落盘、无 `.tmp` 残留。
+- 线上 25503 再次重启（06:53，pid 412193）+ `persona_contract_check.py 25503 --llm` → **16 ✓ / 1 ⚠**（人工项）。
+- 线上真 LLM 画猜回合：`clue={"word":"太阳"}`、`actions=["guess"]`、1.09s —— 她按"猜答案"而不是"给提示"。
