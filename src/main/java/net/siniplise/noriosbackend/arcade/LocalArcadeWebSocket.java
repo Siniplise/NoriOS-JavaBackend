@@ -78,8 +78,7 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
     /** 已挂载的卡带 → 运行时（state + 版本 + 引擎）。 */
     private final Map<String, CartridgeRuntime> mounted = new ConcurrentHashMap<>();
 
-    /** 所有活动连接的出站口；提交后要广播给每个连接。 */
-    /** 测试可直接往里塞 outbox 观察广播。 */
+    /** 所有活动连接的出站口；提交后要广播给每个连接。测试可直接往里塞 outbox 观察广播。 */
     final Set<Consumer<String>> outboxes = ConcurrentHashMap.newKeySet();
 
     /** 她的回合串行化：多连接同时 dispatch 时不能交错执行 agent 动作。 */
@@ -98,6 +97,9 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
 
     /** 本地模式下她的「大脑」；{@code rules} 模式不用它，{@code llm} 模式必须非空。 */
     private final ArcadeAgentBrain brain;
+
+    /** 战报落盘。默认写 build/arcade-reports/game-report.jsonl；{@code -Dnori.arcade.report=off} 关掉。 */
+    private final net.siniplise.noriosbackend.arcade.report.GameReportLog reportLog;
 
     public LocalArcadeWebSocket() {
         this(new CartridgeRegistry(), null);
@@ -126,6 +128,8 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
         this.observer = observer;
         this.brain = brain;
         this.agentMode = agentMode == null || agentMode.isBlank() ? "llm" : agentMode.toLowerCase();
+        this.reportLog = net.siniplise.noriosbackend.arcade.report.GameReportLog
+                .of(System.getProperty("nori.arcade.report"));
         // 出生就带着这两个卡带，与上游真实行为一致（golden 的 world_joined 里就有）
         mounted.put("manifold.web", CartridgeRuntime.stateless("manifold.web", manifoldState()));
         mounted.put("chat", CartridgeRuntime.stateless("chat", chatState()));
@@ -325,20 +329,50 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
             return;
         }
         // 顺序与 upstream 一致：先广播 transition + fence，再回 ack。
+        // 这一轮（他这一步 + 她随后的几步）的事件按顺序收进 collected，最后合成一份战报。
+        ArrayNode collected = MAPPER.createArrayNode();
         if (commit.committed()) {
             broadcast(transitionMessage(cartridgeId, commit));
             broadcast(fenceMessage(cartridgeId, runtime));
+            copyEvents(commit.transition(), collected);
         }
         reply.accept(dispatchSuccess(cartridgeId, requestId, runtime.headVersion(),
                 commit.committed(), commit.result()).toString());
         if (commit.committed()) {
             try {
-                runAgentTurns(cartridgeId);
+                runAgentTurns(cartridgeId, collected);
             } catch (ArcadeAgentException e) {
                 // 不吞：完整现场进日志，同时让前端知道她这步没走成（而不是静默卡住）
                 log.error("arcade: 她的回合中断 —— {}", e.scene(), e);
                 broadcast(agentErrorFrame(cartridgeId, e));
             }
+            appendReport(cartridgeId, runtime, collected);
+        }
+    }
+
+    /** 把一份 transition 里的 events 追加进本轮收集器（没有 events 就什么都不做）。 */
+    private static void copyEvents(JsonNode transition, ArrayNode into) {
+        JsonNode events = transition == null ? null : transition.get("events");
+        if (events == null || !events.isArray()) {
+            return;
+        }
+        for (JsonNode event : events) {
+            into.add(event);
+        }
+    }
+
+    /**
+     * 本轮战报：结构化落盘 + 一行可读日志。
+     *
+     * <p>放在她和他的动作都提交之后，所以一份战报里"他这步 → 她这几步"是完整的一轮。
+     * 生成失败只 warn：战报是旁路，不能让对局因为统计代码崩掉。
+     */
+    private void appendReport(String cartridgeId, CartridgeRuntime runtime, ArrayNode events) {
+        try {
+            reportLog.append(net.siniplise.noriosbackend.arcade.report.GameReportFactory
+                    .build(cartridgeId, worldId, runtime.headVersion(), events));
+        } catch (RuntimeException e) {
+            log.warn("arcade: 战报生成失败（{}）: {}", cartridgeId, e.toString());
         }
     }
 
@@ -353,7 +387,7 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
      * 代价是动画节奏由前端自己串。每步仍然**单独**发一条 runtime_transition，
      * 保证前端看到的版本序列是连续的。
      */
-    private void runAgentTurns(String cartridgeId) {
+    private void runAgentTurns(String cartridgeId, ArrayNode collected) {
         if ("off".equals(agentMode)) {
             return;
         }
@@ -399,6 +433,7 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
                 }
                 broadcast(transitionMessage(cartridgeId, commit));
                 broadcast(fenceMessage(cartridgeId, runtime));
+                copyEvents(commit.transition(), collected);
             }
             log.warn("arcade: {} 她的回合连续走了 {} 步仍未交回，停止（agent 模式={}）",
                     cartridgeId, MAX_AGENT_STEPS, agentMode);

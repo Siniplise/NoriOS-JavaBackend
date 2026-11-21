@@ -48,4 +48,9 @@
    - `rules`：保留旧行为（显式声明，用于对照/回归）。
    - `off`：不自动走。
 2. 规则兜底不再"静默顶替"——这是可排查性的关键：以前 LLM 坏了她会用规则走，日志里看不出异常。
-3. 移植主线（见 `PERSONA_JAVA_PORT.md`）：S1 persona 包骨架 → S2 记忆/提示词 → S3 game-turn → S4 双跑 → S5 删 25503。
+3. **战报结构化**（`arcade/report/`）：Node 版是 `nori_game.js` 里拼句子再让下游正则反解
+   （`/^【NoriOS战报/`、`.replace(/^【NoriOS战报·[^】]*】/,'')`），正文含「】」就切错。
+   Java 侧改成 `GameReport(lines, outcome)` + `GameReportFactory`（事件字段 → 条目），
+   落盘 `build/arcade-reports/game-report.jsonl`（一行一个 JSON，`-Dnori.arcade.report=off` 可关）。
+   `toPromptText()` 只给模型读，任何下游判断必须看 `kind`/`status`。
+4. 移植主线（见 `PERSONA_JAVA_PORT.md`）：S1 persona 包骨架 → S2 记忆/提示词 → S3 game-turn → S4 双跑 → S5 删 25503。

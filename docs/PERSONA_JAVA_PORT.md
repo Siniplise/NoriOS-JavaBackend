@@ -154,7 +154,9 @@ persona/
 | 项 | 位置 | 验收 |
 |---|---|---|
 | 状态读写层 | `persona/state/PersonaState.java`、`PersonaStore.java` | `PersonaStoreTest` 7 例全绿：往返 / 无变化跳过 / 主文件被删可重建 / 备份落后一版 / 未知字段保留 / 非 v2 当新档 / 坏档回退 `.bak` |
-| 本地卡带不再静默走规则 | `arcade/ArcadeAgentBrain.java`、`arcade/ArcadeAgentException.java`、`LocalArcadeWebSocket` 改动 | 全量 `./gradlew --offline test` 635 例绿（51 skipped） |
+| LLM 客户端 | `persona/llm/LlmClient.java`、`LlmException.java` | `LlmClientTest` 7 例全绿（伪造上游）；key 顺序 `secrets.deepseekKeyEnv` → `<personaDir>/_local_key.txt`；`NO_KEY/UPSTREAM/TIMEOUT/BAD_BODY` 四种异常都带 status |
+| 本地卡带不再静默走规则 | `arcade/ArcadeAgentBrain.java`、`arcade/ArcadeAgentException.java`、`LocalArcadeWebSocket` 改动 | 全量 `./gradlew --offline test` 648 例绿（51 skipped） |
+| 战报（结构化） | `arcade/report/GameReport.java`、`GameReportFactory.java`、`GameReportLog.java`，接线在 `LocalArcadeWebSocket` dispatch 成功路径 | `GameReportTest` 6 例全绿；`ChessEngine.move_made` 补 `by` 字段 |
 
 `nori.arcade.agent` 三个取值：
 
@@ -167,10 +169,11 @@ persona/
 ### 8.2 下一步（按依赖顺序）
 
 1. **卡带回合 planner**：把 `GameDriverService` 里"state → `GameTurnRequest`"和"`GameTurnReply` → 命令"两段抽成 `arcade/turn/<Cartridge>Planner`，本地与转发共用。
-2. **LLM 客户端**：`persona/llm/LlmClient`（OpenAI 兼容，`/chat/completions`，json 模式 + 超时），供 `ArcadeAgentBrain` 与游戏外对话共用。
-3. **`LocalGameBrain implements ArcadeAgentBrain`**：planner + LlmClient 串起来，本地卡带的她就真的会思考了。
+2. **`LocalGameBrain implements ArcadeAgentBrain`**：planner + `LlmClient` 串起来，本地卡带的她就真的会思考了。
+3. **战报点评**：`GameCommentator`（`LlmClient` + 战报 → 一两句），接到 `SessionRuntime.speak(...)`；失败只 warn，不打断对局（跟决策路径的"必须抛"区分开）。
 4. 之后才是 17 个端点、记忆检索、prompt 拼装。
 
 ### 8.3 阻塞项（需要确认）
 
-- LLM 接入参数：base URL / 模型名 / API key 来源。当前 `n_llm.js` 用 `NORI_LLM_MODEL` 与 OpenAI 兼容接口，Java 侧应对齐同一组环境变量，避免两套配置。
+- ~~LLM 接入参数~~ 已核实并落地：`NORI_LLM_UP` 默认 `https://api.deepseek.com/v1`、`NORI_LLM_MODEL` 默认 `deepseek-flash`、key 走 `DEEPSEEK_API_KEY` 或 `persona/_local_key.txt`。
+- 人格系统提示词尚未移植：现在 `LlmClient` 只有裸消息，没有 persona 前缀（S2）。

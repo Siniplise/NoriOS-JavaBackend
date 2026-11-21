@@ -179,6 +179,9 @@ public class ChessEngine implements CartridgeEngine {
 
         ObjectNode moved = events.addObject();
         moved.put("type", "move_made");
+        // ★ 结构化：谁走的必须显式带上。战报/回放都靠它，
+        //   不能指望下游从 san 或"上一手是谁"反推（同一格可能反复走）。
+        moved.put("by", "agent".equals(actor) ? "agent" : "player");
         moved.put("from", Board.squareName(move.from()));
         moved.put("to", Board.squareName(move.to()));
         moved.put("san", san);
