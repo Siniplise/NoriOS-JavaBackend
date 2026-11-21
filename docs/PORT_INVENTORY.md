@@ -1,0 +1,51 @@
+# Java 侧资产清单：已实现 / 未接线 / 待移植
+
+> 目的：做「全量到 Java」之前，先把**已经写好的东西**盘清楚，别重复实现。
+> 依据：2026-11-22 读码核对（源码行号为准，改代码后可能漂移）。
+> 配套：`docs/PERSONA_JAVA_PORT.md`（移植阶段 S0–S5）。
+
+## 一、已实现且已接线（直接可用）
+
+| 能力 | 入口 | 状态 |
+|---|---|---|
+| 四卡带状态机 | `arcade/cartridge/CartridgeRegistry.java:21-29`（cakeduel/chess/pictionary/codenames） | ✅ 628 测试绿 |
+| dispatch / transition / fence | `arcade/LocalArcadeWebSocket.java` + `CartridgeRuntime` | ✅ 冒烟通过 |
+| 存档与账号 | `save/AccountStore`、`FileSaveStore`、`MemoryStore` | ✅ `SessionConfig.java:80-97` 注入 |
+| 台词表 | `script/ScriptEngine` + `ScriptTable` + `store/SqliteScriptStateStore` | ✅ `SessionRuntime.java:133` |
+| TTS 出帧 | `tts/TtsClient`（Inworld/Http）+ `SpeechFramer` + `SpeechQueue` + `MediaSink` | ✅ `SessionRuntime.java:194/437/471` |
+| 剧情事实 | `story/StoryBeats` + `lifecycle/LifecycleMachine` + `client.emitFact` 解析 | ✅ `SessionRuntime.java:242`、`:1129-1180` |
+| mod 加载 | `mod/ModRegistry` + `admin/AdminModsController` + `gateway/LocalStaticHandler` | ✅ 启动期加载 |
+
+## 二、已实现、已接线、**默认关闭**
+
+| 能力 | 位置 | 开关 | 说明 |
+|---|---|---|---|
+| 帧流驱动（四卡带回合判定 + 问大脑 + 回写指令） | `game/driver/GameDriverService.java` | `-Dnori.game.driver=on` | 构造与三个触发点已接：`SessionRuntime.java:56/142/1077/1174/1184`。关闭原因见 `GameDriverService.java:43`：它会替她往**上游**发命令，本地模式没有上游 |
+| 支持卡带 | `GameDriverService.java:332/428/448/495` | 同上 | pictionary / chess / cakeduel / codenames 全覆盖 |
+
+## 三、已实现、**未接线**（本次要处理的）
+
+| 能力 | 位置 | 现状 | 影响 |
+|---|---|---|---|
+| 本地卡带的她的回合 | `arcade/LocalArcadeWebSocket.java:317-357 runAgentTurns` | 只调 `engine.agentCommand()` + `recoveryCommand()`，即**确定性规则 AI** | 本地模式下她不会思考，只会走规则；`GameBrain` 链路完全绕开 |
+| 她怎么给提示 / 怎么猜 | `game/codenames/CodenamesClueSpec.java`、`game/pictionary/PictionaryPosition.java#guessOf`、`PictionaryCanvas.java` | 只在 `GameDriverService` 内被使用 | 驱动不开 ⇒ 这些实现是死代码 |
+| 语音合成服务 | `speech/SpeechService.java:25 @Service` | 生产零引用，只有 `SpeechServiceTest` | 实际出帧走 `SessionRuntime` 里的 `tts.synthesize32k` + `SpeechFramer`；`SpeechService` 是平行实现 |
+
+## 四、只有 Node 侧、Java 内无对应（移植目标）
+
+| 能力 | Node 位置 | Java 现状 |
+|---|---|---|
+| 人格 prompt 组装（14,057 字符人格块） | `n_llm.js:1108-1161`（P0-2 已改为 brief） | ❌ 无 |
+| 记忆检索 / consolidate | `n_llm.js:930` 等 | ❌ 无（只有存档的 MemoryStore，不是同一件事） |
+| `/game-turn` 全流程 | `n_llm.js` gameTurn | ❌ 只有 `HttpGameBrain` 转发 |
+| 17 个 HTTP 端点 | `n_llm.js` | ❌ 只有 `HttpPersonaClient` 客户端 |
+| chip/segment/act 写路径 | `n_llm.js` | ❌ 无 |
+
+## 五、本次改动（2026-11-22）
+
+1. **关闭本地规则 AI 兜底**：`nori.arcade.agent` 开关，取值 `off | rules | llm`，**默认 `llm`**。
+   - `llm`：走注入的 `ArcadeAgentBrain`；未注入或调用失败 ⇒ 抛 `ArcadeAgentException` + 详细日志（卡带、步数、headVersion、state 摘要、异常栈），并向前端广播 `type:error, code:agent_error`。
+   - `rules`：保留旧行为（显式声明，用于对照/回归）。
+   - `off`：不自动走。
+2. 规则兜底不再"静默顶替"——这是可排查性的关键：以前 LLM 坏了她会用规则走，日志里看不出异常。
+3. 移植主线（见 `PERSONA_JAVA_PORT.md`）：S1 persona 包骨架 → S2 记忆/提示词 → S3 game-turn → S4 双跑 → S5 删 25503。

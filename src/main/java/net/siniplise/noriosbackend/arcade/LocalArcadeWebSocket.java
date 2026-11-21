@@ -85,6 +85,20 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
     /** 她的回合串行化：多连接同时 dispatch 时不能交错执行 agent 动作。 */
     private final Object agentLock = new Object();
 
+    /**
+     * 她的回合由谁决定：{@code llm} / {@code rules} / {@code off}。
+     *
+     * <p>默认 {@code llm}——**规则 AI 不再做静默兜底**。以前 LLM 坏了会悄悄按规则走一步，
+     * 界面上看不出异常，日志里也没有 error，"她怎么突然变笨了"没法排查。
+     * 现在 llm 失败会抛 {@link ArcadeAgentException} 并打完整现场。
+     *
+     * <p>用 {@code rules} 显式对照（回归用），用 {@code off} 完全不自动走。
+     */
+    private final String agentMode;
+
+    /** 本地模式下她的「大脑」；{@code rules} 模式不用它，{@code llm} 模式必须非空。 */
+    private final ArcadeAgentBrain brain;
+
     public LocalArcadeWebSocket() {
         this(new CartridgeRegistry(), null);
     }
@@ -95,8 +109,23 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
 
     public LocalArcadeWebSocket(CartridgeRegistry registry,
                                 net.siniplise.noriosbackend.app.SessionRuntime observer) {
+        this(registry, observer, null, System.getProperty("nori.arcade.agent", "llm"));
+    }
+
+    public LocalArcadeWebSocket(CartridgeRegistry registry,
+                                net.siniplise.noriosbackend.app.SessionRuntime observer,
+                                ArcadeAgentBrain brain) {
+        this(registry, observer, brain, System.getProperty("nori.arcade.agent", "llm"));
+    }
+
+    public LocalArcadeWebSocket(CartridgeRegistry registry,
+                                net.siniplise.noriosbackend.app.SessionRuntime observer,
+                                ArcadeAgentBrain brain,
+                                String agentMode) {
         this.registry = registry;
         this.observer = observer;
+        this.brain = brain;
+        this.agentMode = agentMode == null || agentMode.isBlank() ? "llm" : agentMode.toLowerCase();
         // 出生就带着这两个卡带，与上游真实行为一致（golden 的 world_joined 里就有）
         mounted.put("manifold.web", CartridgeRuntime.stateless("manifold.web", manifoldState()));
         mounted.put("chat", CartridgeRuntime.stateless("chat", chatState()));
@@ -303,18 +332,31 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
         reply.accept(dispatchSuccess(cartridgeId, requestId, runtime.headVersion(),
                 commit.committed(), commit.result()).toString());
         if (commit.committed()) {
-            runAgentTurns(cartridgeId);
+            try {
+                runAgentTurns(cartridgeId);
+            } catch (ArcadeAgentException e) {
+                // 不吞：完整现场进日志，同时让前端知道她这步没走成（而不是静默卡住）
+                log.error("arcade: 她的回合中断 —— {}", e.scene(), e);
+                broadcast(agentErrorFrame(cartridgeId, e));
+            }
         }
     }
 
     /**
-     * 她的回合：没有外接大脑时用确定性规则 AI 自动走。
+     * 她的回合：由 {@code nori.arcade.agent} 决定谁来做决定。
+     *
+     * <p>{@code rules} = 确定性规则 AI（旧行为，显式对照用）；
+     * {@code llm} = 注入的 {@link ArcadeAgentBrain}（默认）；
+     * {@code off} = 不自动走。
      *
      * <p>参考实现是"每步一个异步 task + pacing 延迟"；本地单机同步走完更简单，
      * 代价是动画节奏由前端自己串。每步仍然**单独**发一条 runtime_transition，
      * 保证前端看到的版本序列是连续的。
      */
     private void runAgentTurns(String cartridgeId) {
+        if ("off".equals(agentMode)) {
+            return;
+        }
         synchronized (agentLock) {
             for (int step = 0; step < MAX_AGENT_STEPS; step++) {
                 CartridgeRuntime runtime = mounted.get(cartridgeId);
@@ -322,21 +364,21 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
                     return;
                 }
                 CartridgeEngine engine = runtime.engine();
-                JsonNode command;
-                try {
-                    command = engine.agentCommand(runtime.state());
-                } catch (RuntimeException e) {
-                    log.warn("arcade: {} 她的决策出错，停止自动走: {}", cartridgeId, e.toString());
-                    return;
-                }
+                JsonNode command = decide(cartridgeId, step, runtime, engine);
                 CartridgeRuntime.Commit commit = null;
                 if (command != null) {
                     try {
                         commit = runtime.dispatch("agent", command);
                     } catch (CommandRejected rejected) {
-                        log.warn("arcade: 她的动作被拒（{}），尝试兜底 pass", rejected.getMessage());
+                        log.warn("arcade: {} 她的动作被拒（{}）", cartridgeId, rejected.getMessage());
+                        if (!"rules".equals(agentMode)) {
+                            // 大脑给了一条引擎不认的命令：这是要修的 bug，不是"她不想动"
+                            throw new ArcadeAgentException(cartridgeId, step, runtime.headVersion(),
+                                    ArcadeAgentException.summarize(runtime.state()),
+                                    "大脑给的命令被引擎拒绝: " + rejected.getMessage(), rejected);
+                        }
                     } catch (RuntimeException e) {
-                        log.error("arcade: 她的动作内部错误: {}", e.toString());
+                        log.error("arcade: {} 她的动作内部错误", cartridgeId, e);
                         return;
                     }
                 }
@@ -348,7 +390,7 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
                     try {
                         commit = runtime.dispatch("agent", recovery);
                     } catch (RuntimeException e) {
-                        log.warn("arcade: 兜底 pass 也被拒，停止自动走: {}", e.toString());
+                        log.warn("arcade: {} 兜底 pass 也被拒，停止自动走: {}", cartridgeId, e.toString());
                         return;
                     }
                     if (!commit.committed()) {
@@ -358,9 +400,60 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
                 broadcast(transitionMessage(cartridgeId, commit));
                 broadcast(fenceMessage(cartridgeId, runtime));
             }
-            log.warn("arcade: {} 她的回合连续走了 {} 步仍未交回，停止（可能是规则 bug）",
-                    cartridgeId, MAX_AGENT_STEPS);
+            log.warn("arcade: {} 她的回合连续走了 {} 步仍未交回，停止（agent 模式={}）",
+                    cartridgeId, MAX_AGENT_STEPS, agentMode);
         }
+    }
+
+    /** 这一步该做什么：规则 / 大脑二选一；出错时抛 {@link ArcadeAgentException}，绝不静默降级。 */
+    private JsonNode decide(String cartridgeId, int step, CartridgeRuntime runtime,
+                            CartridgeEngine engine) {
+        if ("rules".equals(agentMode)) {
+            try {
+                return engine.agentCommand(runtime.state());
+            } catch (RuntimeException e) {
+                log.warn("arcade: {} 她的规则决策出错，停止自动走: {}", cartridgeId, e.toString());
+                return null;
+            }
+        }
+        if (brain == null) {
+            throw new ArcadeAgentException(cartridgeId, step, runtime.headVersion(),
+                    ArcadeAgentException.summarize(runtime.state()),
+                    "nori.arcade.agent=llm 但没有注入 ArcadeAgentBrain —— 本地卡带还没有大脑。"
+                    + "接上之前用 -Dnori.arcade.agent=rules 对照，或 =off 完全不自动走");
+        }
+        try {
+            // 本地单机：这一步同步等结果。接内嵌 LLM 后改成回到 loop 的异步链（S3）。
+            java.util.Optional<JsonNode> decided = brain
+                    .nextCommand(cartridgeId, runtime.state())
+                    .map(java.util.Optional::of)
+                    .defaultIfEmpty(java.util.Optional.empty())
+                    .toFuture()
+                    .join();
+            return decided.orElse(null);
+        } catch (java.util.concurrent.CompletionException e) {
+            Throwable cause = e.getCause() == null ? e : e.getCause();
+            throw new ArcadeAgentException(cartridgeId, step, runtime.headVersion(),
+                    ArcadeAgentException.summarize(runtime.state()),
+                    "大脑（" + brain.getClass().getSimpleName() + "）调用失败: " + cause, cause);
+        } catch (RuntimeException e) {
+            throw new ArcadeAgentException(cartridgeId, step, runtime.headVersion(),
+                    ArcadeAgentException.summarize(runtime.state()),
+                    "大脑调用异常: " + e, e);
+        }
+    }
+
+    /** 她这步失败的前端通知：带卡带、版本、原因，界面能显示"她卡住了"而不是装死。 */
+    private ObjectNode agentErrorFrame(String cartridgeId, ArcadeAgentException e) {
+        ObjectNode node = MAPPER.createObjectNode();
+        node.put("type", "error");
+        node.put("code", "agent_error");
+        node.put("message", e.getMessage());
+        node.put("worldId", worldId);
+        node.put("cartridgeId", cartridgeId);
+        node.put("headVersion", e.headVersion());
+        node.put("step", e.step());
+        return node;
     }
 
     // ── visibility fence ─────────────────────────────────────
