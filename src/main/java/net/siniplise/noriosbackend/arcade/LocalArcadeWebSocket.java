@@ -114,13 +114,13 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
 
     public LocalArcadeWebSocket(CartridgeRegistry registry,
                                 net.siniplise.noriosbackend.app.SessionRuntime observer) {
-        this(registry, observer, null, System.getProperty("nori.arcade.agent", "llm"));
+        this(registry, observer, null, agentModeFromEnv());
     }
 
     public LocalArcadeWebSocket(CartridgeRegistry registry,
                                 net.siniplise.noriosbackend.app.SessionRuntime observer,
                                 ArcadeAgentBrain brain) {
-        this(registry, observer, brain, System.getProperty("nori.arcade.agent", "llm"));
+        this(registry, observer, brain, agentModeFromEnv());
     }
 
     public LocalArcadeWebSocket(CartridgeRegistry registry,
@@ -192,6 +192,19 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
                 db.dispose();
             });
         });
+    }
+
+    /**
+     * 她的回合由谁决定。系统属性优先，其次环境变量 —— 两个都支持是因为
+     * 在 IDEA 里跑通常只方便加环境变量，而命令行/测试常用 {@code -D}。
+     */
+    public static String agentModeFromEnv() {
+        String fromProp = System.getProperty("nori.arcade.agent");
+        if (fromProp != null && !fromProp.isBlank()) {
+            return fromProp;
+        }
+        String fromEnv = System.getenv("NORI_ARCADE_AGENT");
+        return fromEnv == null || fromEnv.isBlank() ? "llm" : fromEnv;
     }
 
     // ── 消息分发 ─────────────────────────────────────────────

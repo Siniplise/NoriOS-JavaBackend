@@ -59,7 +59,7 @@ public class GatewayWebSocketConfig {
                                     new net.siniplise.noriosbackend.persona.llm.LlmClient(loaded));
             LocalArcadeWebSocket local = new LocalArcadeWebSocket(
                     registry, sessionProvider.getIfAvailable(), null,
-                    System.getProperty("nori.arcade.agent", "llm"), commentator);
+                    LocalArcadeWebSocket.agentModeFromEnv(), commentator);
             routes = Map.of(
                     NoriPaths.WS_MAIN, local,
                     NoriPaths.WS_MEDIA, new LocalArcadeWebSocket.Media());
