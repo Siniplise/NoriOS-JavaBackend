@@ -112,3 +112,6 @@
 - **H26** `persona/chip.json` **不热重载**：改表要重启进程（`ChipCatalog` 在装配时读一次）。
 - **H27** 本地 `manifold.chip.status` 恒回 `heat:0`、不给 `nextCoolAtMs`、不主动推 `status.changed`：本地没有充能/冷却的时间轴，给了就是倒计时到假时刻。
 - **H28** `arcade/turn/PaintingCache` 的观测点只挂 `notePainting`（`pictionary` 四个命令），**没有单元测试覆盖 WS 接线**（`PaintingCache` 本身 6 例）；真实链路要等真机画一局。
+- **H29（已修，真机实测出来的）** 蛋糕对决第 1 局死锁：她回 `actions:["claim:0"]`，而当时是 pick 相位（合法 id 是 `pick:i`），`toCommand` 过滤成空 → 旧代码当"她选择不走"静默收手 ⇒ 局面停在"轮到她"、服务端**零日志**、玩家干等 8 分钟。修法：`LocalGameBrain` 区分两种空——`actions` 为空数组/`ok:false` 是正常收手；**给了动作但没有一个引擎认**则抛 `ArcadeAgentException`（前端收 `agent_error` 帧、日志带完整回复）。同一命令复跑第 2 局 21/21 PASS，说明是 LLM 当次输出问题，不是编排问题。提示词同时加了一句"逐字复制 id、前缀由相位决定"。新测试 `LocalGameBrainTest#illegalActionsThrow`。
+- **H30** persona 端点**没有 `/api` 前缀**：真实可用的是 `/health` `/state` `/memories` `/segment` `/game-turn` `/nori-chip`（根路径，200）；`/api/health` 等全部 **502**（被反代到 4174 再被拒）。我上一份冒烟任务书把前缀写错成 `/api/*`，`HttpReverseProxy.PERSONA_PATHS` 本身没问题。要不要给 `/api/*` 加别名（方便前端统一前缀）待定。
+- **H31** admin 端口（`NORI_ADMIN_PORT`）**从不监听**，`/api/admin/*` 挂在主端口上（冒烟实测 4301 全程空、4300 的 `/api/admin/*` 均 200）。与 H12 同一件事，这里补上端口实测证据。

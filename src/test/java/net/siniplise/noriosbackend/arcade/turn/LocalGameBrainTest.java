@@ -70,6 +70,43 @@ class LocalGameBrainTest {
         }
     }
 
+    /** 只认 e2e4 的 planner：用来模拟"她给的动作全都非法"。 */
+    private static final class PickyPlanner implements TurnPlanner {
+        private final String id;
+
+        PickyPlanner(String id) {
+            this.id = id;
+        }
+
+        @Override
+        public String cartridgeId() {
+            return id;
+        }
+
+        @Override
+        public Optional<GameTurnRequest> plan(TurnContext ctx) {
+            return Optional.of(new GameTurnRequest(
+                    id, "局面", "", List.of(Map.of("id", "e2e4", "desc", "e4")), 1, false, null));
+        }
+
+        @Override
+        public Optional<ObjectNode> toCommand(JsonNode reply) {
+            JsonNode actions = reply == null ? null : reply.get("actions");
+            if (actions == null || !actions.isArray()) {
+                return Optional.empty();
+            }
+            for (JsonNode a : actions) {
+                if ("e2e4".equals(a.asString())) {
+                    ObjectNode cmd = MAPPER.createObjectNode();
+                    cmd.put("type", "move");
+                    cmd.put("id", "e2e4");
+                    return Optional.of(cmd);
+                }
+            }
+            return Optional.empty();
+        }
+    }
+
     private static LlmClient fakeLlm(String body, AtomicReference<String> seen) {
         WebClient http = WebClient.builder().exchangeFunction(req -> {
             seen.set("called");
@@ -140,6 +177,20 @@ class LocalGameBrainTest {
                 new TurnPlannerRegistry(List.of(new FakePlanner("chess"))),
                 fakeLlm(okBody("{\"ok\":true,\"actions\":[]}"), new AtomicReference<>()));
         assertThat(brain.nextCommand("chess", state("agent")).block()).isNull();
+    }
+
+    @Test
+    @DisplayName("她给了动作但没一个引擎认：抛异常，别让回合静默卡住")
+    void illegalActionsThrow() {
+        // 冒烟实测出来的真事：蛋糕对决里她回 actions:["claim:0"]，而那时是 pick 相位。
+        // 旧行为是 toCommand 过滤干净后返回空 → 有人以为"她选择不走"，于是局面停在
+        // "轮到她"、服务端一行日志都没有，玩家只能干等。
+        LocalGameBrain brain = new LocalGameBrain(
+                new TurnPlannerRegistry(List.of(new PickyPlanner("cakeduel"))),
+                fakeLlm(okBody("{\"ok\":true,\"actions\":[\"claim:0\"]}"), new AtomicReference<>()));
+        assertThatThrownBy(() -> brain.nextCommand("cakeduel", state("agent")).block())
+                .isInstanceOf(ArcadeAgentException.class)
+                .hasMessageContaining("没有一个合法");
     }
 
     @Test

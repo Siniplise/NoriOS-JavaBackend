@@ -100,7 +100,19 @@ public class LocalGameBrain implements ArcadeAgentBrain {
                 .flatMap(node -> {
                     ObjectNode command = planner.toCommand(node).orElse(null);
                     if (command == null) {
-                        // 大脑答了但一个合法动作都没给：要能看见，不然她会一直"莫名 pass"
+                        // 两种情况必须分开（2026-11-22 冒烟实测出来的坑）：
+                        //
+                        // ① 她明确说"不走"（ok=false，或 actions 给的是空数组）→ Mono.empty()，
+                        //    这是正常收手，玩家下一步照样能走；
+                        // ② 她给了一串动作，但**没有一个引擎认**（例如在 pick 相位回 claim:0）
+                        //    → 抛异常。以前这里也是 Mono.empty()，现象是"局面卡在轮到她、
+                        //    服务端零日志、玩家干等"——正是最该杜绝的静默降级。
+                        if (hasActions(node)) {
+                            throw new ArcadeAgentException(cartridgeId, 0, -1, ctx.summary(),
+                                    "她给的动作没有一个合法：" + node.path("actions")
+                                            + "（完整回复 " + head(node.toString()) + "）", null);
+                        }
+                        // 大脑答了但没给动作：要能看见，不然她会一直"莫名 pass"
                         log.warn("arcade: {} 大脑没给出可执行动作（reply={}）", cartridgeId, head(node.toString()));
                         return Mono.empty();
                     }
@@ -111,6 +123,20 @@ public class LocalGameBrain implements ArcadeAgentBrain {
                         ? e
                         : new ArcadeAgentException(cartridgeId, 0, -1, ctx.summary(),
                                 "问她的时候炸了：" + describe(e), e));
+    }
+
+    /** 回复里是否"真的给了动作"（非空数组；给了对象/空串不算）。 */
+    private static boolean hasActions(JsonNode reply) {
+        JsonNode actions = reply == null ? null : reply.get("actions");
+        if (actions == null || !actions.isArray()) {
+            return false;
+        }
+        for (JsonNode item : actions) {
+            if (item != null && item.isString() && !item.asString().isBlank()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** 提示词组装。保持短：她的"人格"在系统提示里，这里只给局面与合法动作。 */
@@ -155,6 +181,10 @@ public class LocalGameBrain implements ArcadeAgentBrain {
                 }
                 sb.append('\n');
             }
+            // 冒烟实测：模型偶尔把 claim:0 用在 pick 相位（相位换了 id 前缀也得换）。
+            // 明说"逐字复制 + 前缀由相位决定"，比只列清单更能压住这类错。
+            sb.append("注意：actions 里只能填上面这些 id，逐字复制；"
+                    + "前缀（claim:/pick:）由当前相位决定，不要混用。\n");
         }
         return sb.toString();
     }
