@@ -3,6 +3,7 @@ package net.siniplise.noriosbackend.arcade.turn;
 import java.util.Locale;
 import java.util.Optional;
 import net.siniplise.noriosbackend.game.GameTurnRequest;
+import net.siniplise.noriosbackend.game.driver.GameStatePatcher;
 import net.siniplise.noriosbackend.game.chess.Board;
 import net.siniplise.noriosbackend.game.chess.ChessPosition;
 import org.springframework.stereotype.Component;
@@ -37,6 +38,9 @@ public class ChessTurnPlanner implements TurnPlanner {
     private static final String CARTRIDGE_ID = "chess";
 
     /** 从 {@code moveHistory} 里回看的步数（对齐 {@code ChessDriver}）。 */
+    private static final org.slf4j.Logger LOG =
+            org.slf4j.LoggerFactory.getLogger(ChessTurnPlanner.class);
+
     private static final int RECENT_LIMIT = 8;
 
     /**
@@ -56,8 +60,21 @@ public class ChessTurnPlanner implements TurnPlanner {
             return Optional.empty();
         }
         JsonNode state = ctx.state();
+        // 局面在 state.gameState（快照见 ChessEngine#initialState），不在顶层。
+        // 早先这里直接读 state.fen ⇒ 永远是 null ⇒ 她一整局都"不轮到她"，最后靠
+        // recoveryCommand 兜底乱走一步（人看着像"她会下棋"，其实根本没问她）。
+        JsonNode game = gameOf(state);
+        if (game == null) {
+            return Optional.empty();
+        }
 
-        Optional<ChessPosition> maybe = ChessPosition.tryFromFen(TurnContext.text(state, "fen"));
+        String fen = TurnContext.text(game, "fen");
+        if (LOG.isDebugEnabled()) {
+            LOG.debug("arcade: chess 局面键={} fen={} turn={}", game.propertyNames(),
+                    fen == null ? "(无)" : fen.substring(0, Math.min(20, fen.length())),
+                    TurnContext.text(game, "turn"));
+        }
+        Optional<ChessPosition> maybe = ChessPosition.tryFromFen(fen);
         if (maybe.isEmpty()) {
             return Optional.empty();
         }
@@ -72,13 +89,32 @@ public class ChessTurnPlanner implements TurnPlanner {
             return Optional.empty();
         }
 
-        String recent = TurnContext.text(state, "recentMoves");
+        String recent = TurnContext.text(game, "recentMoves");
         if (recent == null) {
             // ★ moveHistory 是**数组**：text() 对容器返回 null 是刻意的，
             //   但绝不能拿 ArrayNode 当字符串读（asString 会抛）。
-            recent = recentFromHistory(state);
+            recent = recentFromHistory(game);
         }
         return Optional.of(pos.toRequest(recent, ctx.directive()));
+    }
+
+    /**
+     * 从完整 runtime state 里取出棋盘局面。
+     *
+     * <p>先按 {@link GameStatePatcher#stateKeys()} 找 {@code gameState}/{@code game}；
+     * 找不到再看是不是已经平铺好的局面（有 {@code fen}）。单元测试喂平铺 state，生产喂完整 state。
+     */
+    static JsonNode gameOf(JsonNode state) {
+        if (state == null || !state.isObject()) {
+            return null;
+        }
+        for (String key : GameStatePatcher.stateKeys()) {
+            JsonNode game = state.get(key);
+            if (game != null && game.isObject() && !game.isEmpty()) {
+                return game;
+            }
+        }
+        return state.has("fen") ? state : null;
     }
 
     @Override
