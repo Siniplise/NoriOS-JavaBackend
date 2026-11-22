@@ -62,7 +62,18 @@ class ArcadeWebSocketProxyTest {
         ConfigLoader.Loaded loaded = ConfigLoader.load()
                 .withGameExe("http://127.0.0.1:" + upstreamPort);
         SpringApplication app = NoriBackendApplication.newApplication(loaded);
-        return app.run("--server.port=0");
+        // 同上：默认 NORI_ARCADE_PROBE=off 会让 WS 走本地实现，代理链根本不执行。
+        String prev = System.getProperty("nori.arcade.local");
+        System.setProperty("nori.arcade.local", "off");
+        try {
+            return app.run("--server.port=0");
+        } finally {
+            if (prev == null) {
+                System.clearProperty("nori.arcade.local");
+            } else {
+                System.setProperty("nori.arcade.local", prev);
+            }
+        }
     }
 
     @Test

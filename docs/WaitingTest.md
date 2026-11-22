@@ -50,11 +50,14 @@
 | # | 阶段 | 状态 |
 |---|---|---|
 | E1 | S1 状态层 + LlmClient | ✅ 已落地（`PersonaState`/`PersonaStore`/`LlmClient`） |
-| E2 | S1 后半：记忆检索 + prompt 组装 | ✅ 已移植（66 例）；**调用点未接**——`PromptBuilder.build()` / `Consolidator.consolidate()` 还没有生产调用者 |
-| E3 | S3 `/game-turn` 全流程 | ☐ 未做（现在只有 `HttpGameBrain` 转发） |
-| E4 | S4 开关双跑对照 | ☐ 未做 |
-| E5 | S5 删 25503 与 `HttpPersonaClient` | ☐ 未做 |
-| E6 | 17 个 HTTP 端点 | ☐ 未做 |
+| E2 | S1 后半：记忆检索 + prompt 组装 | ✅ 已移植（66 例）；调用点由 `PersonaService` 接上（`prompt.build()` + `consolidator.consolidate()`） |
+| E3 | S2 写路径 | ✅ 实测写盘：`turns` 9→10、`memories` 62→63、`persona` 数值随对话变动（副本目录，未碰线上） |
+| E4 | 状态端点（13 个） | ✅ 实测全 200：`/health`(489B) `/state`(255KB 全量) `/memories` `/log` `/segment` `/act` `/flush`；形状与 `n_llm.js:1371-1391` 逐字段对照过 |
+| E5 | `/game-turn` + `/nori-chip` | ✅ 实测 200：`/game-turn` 11 字段 + `last_ok:true`（0.9s）；`/nori-chip` 6 字段（0.8s）。两者都跑在 `boundedElastic`，事件循环上不再 `block()` |
+| E6 | `/v1/chat/completions`（Java 自答） | ✅ 实测 200 + OpenAI 形状 + `[emotion:happy]` 前缀；⚠️ `usage` 恒 0，见 H15 |
+| E7 | 模式开关 | ✅ `--nori.persona.self-chat=true` 切 Java 自答；默认（缺省）仍由 `NoriChatController` 转发 25503 |
+| E8 | 共享单例 | ✅ 日志 `shared=true`：全进程一个 `PersonaStore` + 一个 `LlmClient`（修掉多实例互相吞写） |
+| E9 | S5 删 25503 | ☐ 未做（`HttpPersonaClient`/`nori-backend.json`/`start-all.sh` 仍在） |
 
 ## F · TTS
 
@@ -92,3 +95,9 @@
 - **H10** `onFactInLoop` 的 boot 分支只 `script.resetStory()`，**不清 `pendingBeats`**；而 public `SessionRuntime.resetStory()` 会清并打日志。上一局挂起的 sentinel beat 可能在新局被放行。低危，probe 未复现，待观察。
 - **H11** `StoryBeats.allowRetry` 的 8s/12 次窗口实际不可达（`fired` 命中即加、从不移除）。对齐 JS 的冗余，**别顺手修**。
 - **H12** admin 端口（如 4293）并不总监听，`/api/admin/config` 挂在主端口上应答；探针要两个端口都试。
+- **H13** `JsonNode.isTextual()` 在 Jackson 3 里已过时（`CodenamesTurnPlanner:165/275/301` 三处编译警告）。行为没变，但迟早要换 `isString()`；换的时候注意 `TextNode` 与 `StringNode` 的差别。
+- **H14** 原生人格端点要在主端口可达，必须进 `HttpReverseProxy.isOwnEndpoint` 的白名单（已加 `PERSONA_PATHS`，逐条精确匹配，不按前缀划——`/nori-*.js` 踩过前缀划错的坑）。**新加端点忘了登记的表现是 502 而不是 404**，因为会被转发给没起的 4174。
+- **H15** Java 自答模式的 `/v1/chat/completions` 返回的 `usage` **恒为 0**（`prompt_tokens/completion_tokens/total_tokens` 全零）。Node 版透传上游真实用量。影响：费用统计、上下文占用观测、以及"这一轮吃了多少 token"的排查全瞎。修法：`LlmClient.Reply.usage()` 已经拿得到上游 usage，`PersonaService` 拼响应时把它写回去。
+- **H16** `/v1/chat/completions` 收到 `stream:true` 也返回**整段 JSON**，不是 SSE `data:` 分块。与 Node 版一致（Node 也没实现流式），不是回归；但前端若哪天要逐字打字效果，这是拦路虎。
+- **H17** `/v1/models` 两种模式返回不同：转发模式 1 条（`owned_by:"nori-backend"`），自答模式 2 条（`deepseek-chat` + `deepseek-v4-pro`，`owned_by:"nori"`）。目前没有消费者因此出错，但切开关前要确认前端不把它当稳定契约。
+- **H18** 冒烟用的 `--nori.persona.self-chat=true` 只验证了"能切"，没验证"切过去后摸头/摸尾巴固定台词"——那些在 `ChatGate` 里，走 Java 自答就没了（`PersonaService` 没有等价分支）。要不要补进 `PersonaService` 是个产品决定。

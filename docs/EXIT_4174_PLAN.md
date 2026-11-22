@@ -309,3 +309,74 @@ Bh() → binding.dispatch({type:"client.emitFact", factId})
 > 删 4174 的工程量集中在"**桌面内容从哪来**"（工件通道）和"**解锁状态怎么同步**"（facts patch），
 > 而不是握手/静态/游戏规则——后三者已经做完了。先做 §2.1 + §2.2，桌面就活了；
 > 再做 §2.3 决定 codenames/pictionary 是补还是降级；反代和配置最后一次性砍掉。
+
+---
+
+## 8 · 第一步已落地：探测显式化（task-13，2026-11-22）
+
+> 对应 §3 步骤 1。只改了 `arcade/ArcadeMode.java` 与本文档，没有 commit、没有动反代三件套
+> （`GatewayWebSocketConfig` / `HttpReverseProxy` / `ArcadeWebSocketProxy`）。
+
+### 8.1 新开关
+
+| 开关 | 取值 | 默认 | 作用 |
+|---|---|---|---|
+| `-Dnori.arcade.probe` / `NORI_ARCADE_PROBE` | `on` `auto` `off` | **`off`** | 要不要探测 `upstreams.gameExe`，以及探不通怎么办 |
+| `-Dnori.arcade.local` / `NORI_ARCADE_LOCAL`（既有） | `on` `off`（兼容 `true/false/1/0`） | 不设 | **最高优先**：显式选边，设了就不看 probe |
+
+优先级：`nori.arcade.local`（系统属性 > 环境变量）> `nori.arcade.probe`（系统属性 > 环境变量）> 默认 `off`。
+
+`auto` / `on` 的 TCP 探测超时从 800ms 降到 **300ms**（`ArcadeMode.PROBE_TIMEOUT_MS`）；
+本机 localhost 实测正常 < 5ms，300ms 只影响“端口静默丢包”这种极端情况。
+
+### 8.2 开关矩阵
+
+| 4174 状态 | `probe=off`（默认） | `probe=auto` | `probe=on` |
+|---|---|---|---|
+| 没起 / 端口没人听 | **本地**，完全不探测 | 本地（探测失败，日志带目标与耗时） | **启动失败**：`IllegalStateException`，消息含“4174 未就绪” |
+| 端口在听 | **本地**（仍不探测） | 转发上游 | 转发上游 |
+| 显式 `NORI_ARCADE_LOCAL=on` | 本地 | 本地 | 本地（local 开关优先，不探测） |
+| 显式 `NORI_ARCADE_LOCAL=off` | 转发 | 转发 | 转发（local 开关优先，不探测） |
+
+### 8.3 日志样
+
+`probe=off`（默认，一句定音，不再白等）：
+```
+arcade: 未探测上游，按本地实现启动（NORI_ARCADE_PROBE=off）
+```
+
+`probe=auto`，上游在听：
+```
+arcade: 转发上游（自动探测：上游 http://127.0.0.1:4174 在线（TCP 300ms，耗时 2ms））；要强制本地加 -Dnori.arcade.local=on
+```
+
+`probe=auto`，上游没起：
+```
+arcade: 本地实现（自动探测：上游 http://127.0.0.1:4174 连不上（TCP 300ms，耗时 1ms））；要强制转发加 -Dnori.arcade.local=off
+```
+
+`probe=on`，上游没起（启动失败，异常原文）：
+```
+arcade: 4174 未就绪 —— NORI_ARCADE_PROBE=on 要求上游可用，但 http://127.0.0.1:4174 连不上（TCP 300ms 内无应答，耗时 1ms）。请先启动 4174，或把 NORI_ARCADE_PROBE 改成 auto/off。
+```
+
+无法识别的 `NORI_ARCADE_PROBE` 值会 `WARN` 一次并按 `off` 处理（不静默吞掉拼写错误）。
+
+### 8.4 测试与回滚
+
+- 验证：`./tools/gtest.sh --offline test --tests "*ArcadeMode*"`；既有 `ArcadeModeTest` 5 条全绿
+  （`isReachable` 的公开签名与语义未变，超时收紧仍在 `doesNotHang` 的 3000ms 预算内）。
+- 回滚（不改代码）：`NORI_ARCADE_PROBE=auto` 即回到 2026-11-15 的探测行为（只是超时 300ms）；
+  要恢复 800ms 旧超时则回滚本文件。
+- 回滚（改代码）：`git checkout -- src/main/java/net/siniplise/noriosbackend/arcade/ArcadeMode.java`
+  （本次未 commit，工作区版本可直接丢弃）；`NORI_ARCADE_LOCAL` 语义未动，无需迁移配置。
+
+### 8.5 彻底删 4174 还差哪几步
+
+1. ~~开关显式化~~（本节，已完成；默认已不依赖 4174）。
+2. **P0-A 工件通道 + P0-B facts 落地/增量推送**（§2.1 / §2.2）——桌面内容与解锁状态，删 4174 的真正阻塞项。
+3. **codenames / pictionary 状态机或明确降级**（§2.3）。
+4. **砍反代与配置**（§3 步骤 4 的 6 个小步：配置 `gameExe` → `NORI_GAME_EXE` → `GAME_UPSTREAM`
+   → `HttpReverseProxy` 转发分支 → `ArcadeWebSocketProxy` 整类 → `ArcadeMode` 降级/删除）。
+   到第 4 步最后才删 `ArcadeMode`；在此之前 `probe=on` 正是回归反代路径的开关。
+5. **收尾**（§3 步骤 5）：`start-all.sh` 注释、`HANDOFF.md`、`EXIT_4173.md`。

@@ -10,6 +10,7 @@ import net.siniplise.noriosbackend.contract.NoriPaths;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.core.io.buffer.DataBuffer;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -42,6 +43,7 @@ import tools.jackson.databind.json.JsonMapper;
  * 而且 SSE 的 `data:` 分帧会被错误地当成一整个字符串。
  */
 @RestController
+@ConditionalOnProperty(name = "nori.persona.self-chat", havingValue = "false", matchIfMissing = true)
 public class NoriChatController {
 
     private static final Logger log = LoggerFactory.getLogger(NoriChatController.class);

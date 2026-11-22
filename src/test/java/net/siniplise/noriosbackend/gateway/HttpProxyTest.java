@@ -86,7 +86,20 @@ class HttpProxyTest {
     private static String startAppAndProxy(String fakeUpstream) {
         ConfigLoader.Loaded loaded = ConfigLoader.load().withGameExe(fakeUpstream);
         SpringApplication app = NoriBackendApplication.newApplication(loaded);
-        ConfigurableApplicationContext context = app.run("--server.port=0");
+        // 这个测试测的是"能转发"，必须显式要求上游模式：默认 NORI_ARCADE_PROBE=off
+        // 会走本地实现，/api/arcade/ws-ticket 由 LocalArcadeController 自己应答，反代根本不过。
+        String prev = System.getProperty("nori.arcade.local");
+        System.setProperty("nori.arcade.local", "off");
+        ConfigurableApplicationContext context;
+        try {
+            context = app.run("--server.port=0");
+        } finally {
+            if (prev == null) {
+                System.clearProperty("nori.arcade.local");
+            } else {
+                System.setProperty("nori.arcade.local", prev);
+            }
+        }
         // 关掉时回收，避免测试之间抢端口（随机端口但仍要释放）
         Runtime.getRuntime().addShutdownHook(new Thread(context::close, "test-close"));
         String port = context.getEnvironment().getProperty("local.server.port");

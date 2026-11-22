@@ -2,6 +2,7 @@ package net.siniplise.noriosbackend.gateway;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.util.Set;
 import net.siniplise.noriosbackend.config.ConfigLoader;
 import net.siniplise.noriosbackend.contract.NoriPaths;
 import org.slf4j.Logger;
@@ -388,6 +389,32 @@ public class HttpReverseProxy implements WebFilter, Ordered {
                 // `/api/auth/**` 是 better-auth 形状的登录接口 —— 上游 exe 没有发信服务，
                 // 这几个必须由我们应答，否则「接入 AlephPro」永远卡在"验证码发送失败"。
                 || path.startsWith("/api/auth")
-                || path.startsWith("/api/saves");
+                || path.startsWith("/api/saves")
+                // 本地人格服务（2026-11-22 加）：Java 进程自己承当原 25503 的那批端点。
+                // 仍然逐个精确列，不按前缀划 —— 理由见上面的注释（`/nori-*.js` 踩过）。
+                || PERSONA_PATHS.contains(path);
     }
+
+    /**
+     * 原 25503 人格服务的 HTTP 路径（{@code n_llm.js} 的 17 个端点里落到主端口的这些）。
+     *
+     * <p>{@code /v1/chat/completions} 与 {@code /v1/models} 不在这里：它们被
+     * {@code path.startsWith("/v1/")} 统一放行，也在 {@link NoriPaths#HTTP_ENDPOINTS} 里。
+     */
+    static final Set<String> PERSONA_PATHS = Set.of(
+            "/health",
+            "/state",
+            "/memories",
+            "/log",
+            "/hub-echo",
+            "/segment",
+            "/reload",
+            "/flush",
+            "/reset",
+            "/seed",
+            "/act",
+            "/nori-scriptline",
+            "/game-note",
+            "/game-turn",
+            "/nori-chip");
 }

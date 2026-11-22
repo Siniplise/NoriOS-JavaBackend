@@ -221,3 +221,41 @@ PromptBlocks 10、PromptBuilder 7、StandardMemory 7、Consolidator 10）。
 2. `applyGameAffect`（对局情绪的轻量通路）仍无 Java 实现；战报路径现在只靠 `consolidate(source=report)`
    同步 valence / arousal。
 3. 若要继续 1:1，下一个该搬的是 `writeMemoryMd` 与 `parseReply`（回复分段），二者都在 TTS / 前端 lane 的边界上。
+
+### 8.5 端点接线与实测（2026-11-22 深夜）
+
+四个并行 Agent 各写一块，lead 做集成接线。**这条链路现在能端到端跑了**。
+
+| 环节 | 落点 | 状态 |
+|---|---|---|
+| 唯一 store / llm | `persona/PersonaConfig.java`（`@Bean @ConditionalOnMissingBean`） | ✅ 日志 `shared=true` |
+| 一轮对话编排 | `persona/PersonaService.java`（980 行） | ✅ 接 `PromptBuilder` + `Consolidator` |
+| `POST /v1/chat/completions` | `persona/web/PersonaChatController.java` | ✅ 开关 `nori.persona.self-chat=true` 才启用 |
+| 13 个状态端点 | `persona/web/PersonaStateController.java`（1252 行） | ✅ `/health /state /memories /log /hub-echo /segment /reload /reset /seed /act /nori-scriptline /game-note /flush` |
+| `/game-turn` + `/nori-chip` | `persona/web/PersonaGameController.java` + `persona/game/PersonaGameTurn.java` | ✅ 两者都在 `boundedElastic` 上跑 |
+| 反代白名单 | `gateway/HttpReverseProxy.java#PERSONA_PATHS` | ✅ 15 条精确路径 |
+
+**默认零行为变化**：`NoriChatController`（转发 25503）带
+`@ConditionalOnProperty(name="nori.persona.self-chat", havingValue="false", matchIfMissing=true)`，
+`PersonaChatController` 是它的反面。切过去：
+`./gradlew bootRun --args='--nori.persona.self-chat=true'`。
+
+实测（副本目录 `/tmp/nori-persona-smoke`，未碰线上 state）：
+
+- 启动 1.5s，无 `Ambiguous mapping`；`persona: 共享 PersonaStore -> …（内存态单例）`。
+- `/health` → 489 B，字段与 `n_llm.js:1371` 逐项相同。
+- `/state` → 255 KB 全量（Node 也是直接 `json(res, 200, S)`）。
+- `/segment?text=我回来了，今天有点累` → `{"segments":["我回来了，","今天有点累"]}`（0.85s）。
+- `POST /game-turn`（chess）→ 200，11 字段，`last_ok:true`，`actions:["e2e4"]`，0.9s。
+- `POST /nori-chip` → 200，6 字段，`kind:"none"`（没给窗口内容时的正确兜底）。
+- `POST /act {"act":2}` → 切幕成功；`POST /flush` → `{"ok":true,"memories":62}`。
+- `POST /v1/chat/completions`（自答模式）→ 200，OpenAI 形状，`[emotion:happy]` 前缀，1.7s。
+- 写路径生效：`turns` 9→10、`memories` 62→63、`trust` 0.451→0.466。
+
+**已知未做**：
+
+1. **删 25503**（S5）：`HttpPersonaClient` / `nori-backend.json` 的 `persona:` 上游 / `tools/start-all.sh` 仍在。
+   切默认之前要先把"Java 自答"跑够一轮真实使用。
+2. `applyGameAffect` 仍无 Java 实现（`/game-turn` 传 null）——战报路径靠 `consolidate(source=report)` 补。
+3. 自答模式丢掉了 `ChatGate` 的摸头/摸尾巴固定台词（`PersonaService` 没有等价分支）。
+4. 自答模式的 `usage` 恒 0（见 `docs/WaitingTest.md` H15）。
