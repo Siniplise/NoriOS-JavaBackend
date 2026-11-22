@@ -1,6 +1,6 @@
 # Nori 后端（Java 重写版）
 
-用 **Spring Boot 4 + WebFlux** 重写 Nori 的入口层（原 `4173 nori_proxy.js`）。
+用 **Spring Boot 4 + WebFlux** 重写 Nori 的全部服务端：入口层、人格与记忆、四卡带的「她真会玩」、台词、语音。
 
 > **前端一行不改。** MF-Dust 的 Nori.Web + 8 个注入脚本是唯一不可变契约——
 > 它们怎么调接口、怎么读帧、怎么发命令，本项目就必须怎么实现。
@@ -9,31 +9,25 @@
 
 ## 这是什么
 
-原来那 7000 行 Node 代理同时干着 **WS 双向透传、台词引擎、语音队列、摸头判定、
-生命周期状态机、四个游戏的行为劫持**。所有状态挂在两个全局变量上，任何一处改动都要重新推演整条链。
+原来那几套 Node 进程同时干着 **WS 双向透传、台词引擎、语音队列、摸头判定、
+生命周期状态机、四个游戏的行为劫持、人格记忆与提示词组装**。所有状态挂在全局变量上，
+任何一处改动都要重新推演整条链。
 
-Java 版把它拆成职责清晰的模块，**并且把每个进程边界都写成可测的类型**：
-卡带状态机、帧流驱动、节奏闸门、台词队列各管一段，互不穿透。
+Java 版把它们收进一个进程，**并且把每个进程边界都写成可测的类型**：卡带状态机、
+回合翻译器、帧流驱动、节奏闸门、台词队列、人格状态、记忆检索各管一段，互不穿透。
 
-## 来源与免责
+### 三种运行形态
 
-**前端不是本项目的产物。** 它来自**第三方**项目
-[`MF-Dust/Nori.Web`](https://github.com/MF-Dust/Nori.Web)（**MIT** 许可）——
-一个对 Nori 官方网页端的仿制/重建。官方服务（`os.inori.ai`）已停止运营，本项目的
-上游 exe 也是在这个第三方仓库基础上构建的。
+| 形态 | 怎么起 | 还需要什么 |
+|---|---|---|
+| **A 转发**（默认） | `./gradlew bootRun` | 4174 游戏 exe + 25503 人格服务（8880 可不用，TTS 默认直连 Inworld） |
+| **B 本地卡带** | 加 `NORI_ARCADE_LOCAL=on` | 只要 25503（卡带引擎、工件通道、芯片通道都在进程内） |
+| **C 全 Java** | 再加 `--nori.persona.self-chat=true` | 只要一个 DeepSeek key |
 
-本项目只重写**服务端入口层**，与前端通过 HTTP / WebSocket 对接：
+C 形态是这个项目的目标形态：人格状态、记忆检索、提示词组装、LLM 调用、四种游戏的对局决策、
+战报点评全部在本进程内，不再有跨进程人格服务。
 
-- **不包含**任何前端代码、角色素材或语音资源
-- **不绕过**任何付费、鉴权或访问限制
-- 本项目与 Nori 官方**没有任何关联**，也未获其授权或背书
-
-## 为什么重写（最重要的一节）
-
-> **不是为了把 JS 逐行翻译成 Java。**
-
-重写的目的是 **修掉 JS 里的问题 + 拿到扩展性与可维护性**。
-所以抄任何一段旧逻辑之前，先判它是「意图」还是「bug」：
+### 判据
 
 | 判据 | 处理 |
 |---|---|
@@ -46,92 +40,81 @@ Java 版把它拆成职责清晰的模块，**并且把每个进程边界都写�
 
 - 象棋的「吃子」判据读了个对象字符串，导致那枚判定**从未真正触发过**
 - **「抢跑」**：拿到大脑回复立刻发指令 ⇒ 动画没播完她就出手；指令太密时前端**丢掉过渡**
-  （`gameState` 推进了、界面停在旧状态，看起来像"卡死"）
 - 蛋糕对决的思考时间盖不住质疑揭示动画（前端实测约 4 秒）
 - 靠「本地假 AI + 停掉它」绕协议问题
+- 她在 pick 相位回 `claim:0` 时**静默收手**，局面卡在"轮到她"、日志一行没有
 
 必须保留的旧意图：寻宝猜完必收手、格挡过牌回攻击相位、你画我猜的底色是**纸色不是白色**。
 
 ## 快速开始
 
-### 前置：三个上游要先起来
-
-本服务只替换入口层，其余三个进程原样保留：
-
-| 端口 | 是什么 |
-|---|---|
-| `4174` | 游戏 exe（静态资源 + 卡带引擎） |
-| `8880` | TTS 服务 |
-| `25503` | 人格 / 记忆 / 大模型 |
-
-浏览器连 **4183**（本项目），本项目再转发给它们。
-
-### 构建与运行
-
 ```bash
-./gradlew build          # 编译 + 全部测试
-./gradlew bootRun        # 启动（默认端口 4183）
-./gradlew test           # 只跑测试
+./gradlew build          # 编译 + 全部测试（当前 872 个用例）
+./gradlew bootRun        # 启动，默认端口 4183，管理页 /admin
+./tools/gtest.sh test    # 只跑测试（带 flock，多个 agent 并发时不抢 build/）
 ```
 
-端口在 `config/nori-backend.json` 里改，或用**环境变量** `NORI_PORT` 覆盖
+端口在 `src/main/resources/config/nori-backend.json` 里改，或用**环境变量** `NORI_PORT` 覆盖
 （是环境变量，不是 `-D` 系统属性——这两个在本项目里是不同的通道）。
 **注意本机若设了 `SERVER__PORT` 环境变量，它会把端口顶掉**——排查"配置了 4183 却起在别的端口"时先查它。
 
-### 打开游戏驱动
+### 常用开关
 
-帧流驱动默认**关闭**（它会替角色向上游发指令，判错就是污染对局）。开启方式：
-
-```
--Dnori.game.driver=on
-```
-
-在 IDEA 里加到 **VM options**（不是 Program arguments——加错位置时 `System.getProperty` 读不到，
-启动日志会显示 `driver: nori.game.driver=<未设置>`）。
-
-配套的节奏参数：
-
-```
--Dnori.game.think.chess=2600     # 象棋"想棋"下限
--Dnori.game.stepMs=2200          # 多条指令之间的间隔
--Dnori.game.afterRevealMs=3600   # 质疑揭示动画静默窗口
-```
-
-### 管理页
-
-启动后打开 **`http://127.0.0.1:4183/admin`**：上游健康、驱动开关、生效配置、存档列表。
+| 开关 | 作用 |
+|---|---|
+| `NORI_ARCADE_LOCAL=on` | 卡带引擎走进程内，不再探测 4174 |
+| `NORI_ARCADE_AGENT=llm\|rules\|off` | 她怎么玩：LLM 决策（默认）/ 确定性规则 / 不玩 |
+| `--nori.persona.self-chat=true` | 聊天与人格走进程内，不再转发 25503 |
+| `NORI_PERSONA_DIR=<dir>` | 人格目录（`nori_llm_state.json`、`chip.json`、`prompts/`） |
+| `NORI_WORLD_PACK=<json>` | 工件通道的世界包（mail / file / signal / browser_page） |
+| `NORI_GAME_PERSONA_BRIEF=1` | 游戏回合只发人格要点（默认关：省约 57% 提示词） |
+| `-Dnori.game.driver=on` | 转发模式的帧流驱动（默认关，判错会污染对局） |
 
 ## 架构一页
 
 ```
-浏览器 ──► 4183 nori-backend (Spring Boot 4 + WebFlux) ──► 4174 exe
-              │  ├── /v1/*     ──► 25503 persona
-              │  └── /nori-tts ──► 8880 TTS
-              └── /nori-* + /api/admin/* 自有业务
+浏览器 ──► 4183 nori-backend (Spring Boot 4 + WebFlux)
+              ├── 契约层：路径 / 端口 / DTO（前端一行不改的边界）
+              ├── 会话线程：每会话一个串行 loop + 邮箱
+              ├── 卡带引擎：chess / cakeduel / codenames / pictionary（状态机）
+              │     └── 回合翻译器 → LocalGameBrain → DeepSeek → 命令
+              ├── 人格：state / memory / prompt / llm / game-turn / chip
+              ├── 台词：fact → beat（21 条规则）+ 语音队列 + TTS
+              └── 转发：[A 形态] ──► 4174 exe / 25503 persona
 ```
 
-**为什么是模块化单体**：所有玩法状态（台词进度、语音队列、生命周期、卡带）都围绕
-**同一个会话**，拆进程只会把「一次状态变更」变成跨网络事务。等边界稳定再谈拆。
+**为什么是模块化单体**：所有玩法状态（台词进度、语音队列、生命周期、卡带、人格）
+都围绕**同一个会话**，拆进程只会把「一次状态变更」变成跨网络事务。等边界稳定再谈拆。
 
 三条不能违反的规则：
 
 1. **每会话一个串行 loop**。绝不在这个线程上阻塞等待（睡一下就冻住台词上屏与音频推帧）。
 2. **WS 文本帧不做 JSON 重序列化**，二进制帧零拷贝。
-3. **写文件先读旧 → 算新 → 临时文件 → 原子替换**。
+3. **写文件先读旧 → 算新 → 临时文件 → 原子替换**（人格 state 也照这条走）。
 
 ## 四个游戏
 
-| 卡带 | 她做什么 | 触发点 |
+她不是靠规则 AI 兜底，而是**真的在玩**：每回合把局面翻译成自然语言请求，
+带上合法动作 id，问一次大模型，再把回答翻译成卡带命令。
+
+| 卡带 | 她做什么 | 命令形态 |
 |---|---|---|
-| 国际象棋 | 走子 + 应答悔棋/和棋 | 下行局面里的轮次 |
-| 蛋糕对决 | 宣称 / 格挡 / 过牌 | 下行相位 + 行动者 |
-| 森林寻宝 | 按提示词翻牌 | 下行回合记录 + **上行提示词** |
-| 你画我猜 | 看玩家的画猜词 | **上行笔画**（服务端不回传画面） |
+| 国际象棋 | 走子、应答悔棋/和棋 | `{"type":"move","from","to"}` |
+| 蛋糕对决 | 宣称 / 拾取 / 格挡 / 过牌 | `{"type":"play","action":{"type":...}}` |
+| 森林寻宝 | 给提示词、按提示翻牌 | `{"type":"submitClue","word","count"}` / `{"type":"submitGuess","cell"}` |
+| 你画我猜 | 看玩家的画猜词；轮到她是画者时催重画 | `{"type":"submitGuess","text"}` / `{"type":"noriRedraw"}` |
+
+两条跟"她会犯错"有关的约定：
+
+- **动作不合法**：先带着提醒重问一次；仍不合法就抛异常、广播 `agent_error` 帧、日志带完整回复。
+  **绝不允许静默收手**——那会表现为"局面卡在轮到她、玩家干等"。
+- **战报是结构化的**：`GameReport`（lines + outcome）落 JSONL、点评单独问一次模型；
+  下游一律读结构，不许对文本做正则。
 
 象棋的走法生成是**自己写的**（不引第三方库），正确性由 perft 证明：
 初始局面 4 层 197281 节点、经典测试局面 3 层 97862 节点，全部对上。
 
-细节（每个卡带的判定条件、易错点、**实测的真实帧结构**）见 [`docs/GAME_DRIVERS.md`](docs/GAME_DRIVERS.md)。
+细节见 [`docs/GAME_DRIVERS.md`](docs/GAME_DRIVERS.md)、[`docs/CARTRIDGE.md`](docs/CARTRIDGE.md)。
 
 ## 目录
 
@@ -140,16 +123,22 @@ src/main/java/net/siniplise/noriosbackend/
 ├── app         启动、Spring 装配、会话编排
 ├── admin       /api/admin/*（配置 / 健康 / 存档），前端不感知
 ├── config      配置层：JSON 三层来源 + 环境变量
-├── contract    前端契约：路径、端口、DTO（这里是「前端一行不改」的边界）
+├── contract    前端契约：路径、端口、DTO（「前端一行不改」的边界）
 ├── gateway     HTTP + WS 入口；双向透传
 ├── runtime     线程模型：每会话串行 loop + 邮箱
 ├── lifecycle   生命周期状态机（演出 ↔ 游戏 ↔ 离开）
 ├── script      台词引擎（fact → beat）
 ├── speech      语音队列 + TTS 调度
-├── game        四个卡带的规则与驱动
-│   ├── chess / cakeduel / codenames / pictionary
-│   └── driver  ★帧流驱动：判断该谁动、发指令、节奏闸门
-├── persona     人格服务客户端
+├── tts         TTS 客户端（Inworld 直连 / HTTP 回退）
+├── arcade      ★ 本地卡带实现
+│   ├── cartridge  四个引擎 + 状态机 + 状态补丁
+│   ├── turn       回合翻译器 + LocalGameBrain（问她这一手）
+│   ├── report     结构化战报 + 点评
+│   └── ChipCatalog 芯片读数表
+├── game        转发模式的帧流驱动（四个卡带的节奏与判定）
+├── persona     人格：state / memory / prompt / llm / web 端点 / game-turn
+├── content     世界包与工件通道（artifacts request/fetch）
+├── chat        /v1 出口（固定台词闸门 + 转发）
 ├── save        存档
 └── obs         日志与可观测性
 ```
@@ -161,29 +150,48 @@ src/main/java/net/siniplise/noriosbackend/
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | 组件职责、三条主链路、关键不变式、**日志规范** |
 | [`docs/CARTRIDGE.md`](docs/CARTRIDGE.md) | 卡带状态机、`/game-turn` 契约 |
 | [`docs/GAME_DRIVERS.md`](docs/GAME_DRIVERS.md) | 四卡带驱动要点 + **实测帧结构**（猜字段位置前必读） |
+| [`docs/PERSONA_JAVA_PORT.md`](docs/PERSONA_JAVA_PORT.md) | 人格层 Java 化的阶段、端点对照、删除 25503 的清单 |
+| [`docs/NORIFORGE_PLAN.md`](docs/NORIFORGE_PLAN.md) | 插件化（mod）规划，**暂缓不排期** |
+| [`docs/EXIT_4174_PLAN.md`](docs/EXIT_4174_PLAN.md) | 彻底去掉 4174 的五步顺序与验收点 |
+| [`docs/WaitingTest.md`](docs/WaitingTest.md) | **待测项与已知可疑点挂账**（H1–H31，实测时逐条销账） |
+| [`docs/SMOKE_E2E_20261122.md`](docs/SMOKE_E2E_20261122.md) | 最近一次真机端到端冒烟报告 |
 | [`docs/OPEN_QUESTIONS.md`](docs/OPEN_QUESTIONS.md) | 未决问题与踩坑记录 |
 
 ## 已知限制
 
-- **四个卡带的真机验证只做了象棋与森林寻宝（猜牌）**；蛋糕对决、你画我猜尚未真机跑通
-- 森林寻宝的「她给提示词」路径**未实现**（答案地图 `key` 已确认可用，缺的是提示词生成）
-- 蛋糕对决的 special 卡（牧师/天使等）**刻意未实现** —— 官方自己也没开这套
-- 部分 `gameState` 字段名来自源码推断，尚未全部用真实帧核对
+- **默认仍是转发形态**。全 Java 化已经落地，但开关默认关：不传 `--nori.persona.self-chat=true`
+  就走 25503。删 25503 的代码动作还没做（清单见 `PERSONA_JAVA_PORT.md` §8.6）。
+- **4174 还没删**。本地模式已经不需要它，但删除顺序、回滚点、验收标准只写到文档，未执行。
+- **你画我猜的"她画"** 是催前端重播预设画稿（`noriRedraw`），不是她即时生成线条。
+- **芯片表 89 键里只有 2 条有读数**，其余命中后前端 5 秒超时会报一次扫描失败。
+- **浏览器里的真人全流程回归未做**：自动化冒烟覆盖了四卡带对局、工件通道、芯片通道、
+  人格端点，但"玩家在浏览器里从头玩到结尾"仍需人工过一遍。
+- 蛋糕对决的 special 卡（牧师/天使等）**刻意未实现** —— 官方自己也没开这套。
 
 ---
+
+## 来源与免责
+
+**前端不是本项目的产物。** 它来自**第三方**项目
+[`MF-Dust/Nori.Web`](https://github.com/MF-Dust/Nori.Web)（**MIT** 许可）——
+一个对 Nori 官方网页端的仿制/重建。官方服务（`os.inori.ai`）已停止运营。
+
+本项目只重写**服务端**，与前端通过 HTTP / WebSocket 对接：
+
+- **不包含**任何前端代码、角色素材或语音资源
+- **不绕过**任何付费、鉴权或访问限制
+- 本项目与 Nori 官方**没有任何关联**，也未获其授权或背书
 
 ## 版权与许可
 
 | 部分 | 归属 | 许可 |
 |---|---|---|
-| 前端（MF-Dust 发行包 + 8 个注入脚本） | [`MF-Dust/Nori.Web`](https://github.com/MF-Dust/Nori.Web) | **MIT** |
+| 前端（MF-Dust 发行包 + 注入脚本） | [`MF-Dust/Nori.Web`](https://github.com/MF-Dust/Nori.Web) | **MIT** |
 | 上游游戏 exe / 卡带引擎 | 同上（第三方构建） | 见上游仓库 |
 | **本仓库（Java 后端源码）** | 本仓库作者 | **MIT**（见根目录 [`LICENSE`](LICENSE)） |
 
 本仓库以 **MIT** 许可发布：可以自由使用、修改、分发，**包括闭源商用**。
-唯一要求是**保留版权声明与许可声明**
-
-> 前端（`MF-Dust/Nori.Web`）同样是 **MIT**，两边许可一致。
+唯一要求是**保留版权声明与许可声明**。
 
 **Nori 的角色形象、语音、剧情文本、商标**归各自权利人所有，**不随本仓库分发**。
 本仓库仅包含与它们交互的**协议实现代码**，不包含任何原始素材。
@@ -200,4 +208,4 @@ src/main/java/net/siniplise/noriosbackend/
 
 ---
 
-**技术栈**：JDK 25 · Gradle 9.8.2 · Spring Boot 4.1.2（WebFlux）· Jackson 3 · Log4j2 · SQLite(WAL)
+**技术栈**：JDK 21+（构建用 25）· Gradle 9.8.2 · Spring Boot 4.1.2（WebFlux）· Jackson 3 · Log4j2 · SQLite(WAL) · DeepSeek · Inworld TTS
