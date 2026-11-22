@@ -37,8 +37,8 @@
 
 | 能力 | Node 位置 | Java 现状 |
 |---|---|---|
-| 人格 prompt 组装（14,057 字符人格块） | `n_llm.js:1108-1161`（P0-2 已改为 brief） | ❌ 无 |
-| 记忆检索 / consolidate | `n_llm.js:930` 等 | ❌ 无（只有存档的 MemoryStore，不是同一件事） |
+| ~~人格 prompt 组装~~ | `n_llm.js:1108-1161`（P0-2 已改为 brief） | ✅ 已移植（`persona/prompt/PromptBuilder`）：11 段 + `_lastHits`；**调用点未接** |
+| ~~记忆检索 / consolidate~~ | `n_llm.js:930` 等 | ✅ 已移植（`persona/memory/Retriever` + `persona/Consolidator`）：权重/expand/护栏逐位对齐；**调用点未接** |
 | `/game-turn` 全流程 | `n_llm.js` gameTurn | ❌ 只有 `HttpGameBrain` 转发 |
 | 17 个 HTTP 端点 | `n_llm.js` | ❌ 只有 `HttpPersonaClient` 客户端 |
 | chip/segment/act 写路径 | `n_llm.js` | ❌ 无 |

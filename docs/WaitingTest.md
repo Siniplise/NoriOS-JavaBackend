@@ -50,7 +50,7 @@
 | # | 阶段 | 状态 |
 |---|---|---|
 | E1 | S1 状态层 + LlmClient | ✅ 已落地（`PersonaState`/`PersonaStore`/`LlmClient`） |
-| E2 | S2 记忆检索 + prompt 组装 | ☐ 未做 |
+| E2 | S1 后半：记忆检索 + prompt 组装 | ✅ 已移植（66 例）；**调用点未接**——`PromptBuilder.build()` / `Consolidator.consolidate()` 还没有生产调用者 |
 | E3 | S3 `/game-turn` 全流程 | ☐ 未做（现在只有 `HttpGameBrain` 转发） |
 | E4 | S4 开关双跑对照 | ☐ 未做 |
 | E5 | S5 删 25503 与 `HttpPersonaClient` | ☐ 未做 |

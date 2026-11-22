@@ -102,7 +102,7 @@ persona/
 | 阶段 | 内容 | 产出 | 验收 |
 |---|---|---|---|
 | **S0** | 只读骨架：`PersonaState`/`PersonaStore` 读文件 + `/state` `/memories` `/health` 由 Java 答 | 可对同一份 state 做只读对照 | 与 node 的 GET 输出逐字段一致（diff 脚本） |
-| **S1** | 检索 + 提示词 + LLM 调用：`/v1/chat/completions` 由 Java 答 | 聊天不再经过 node | 同一输入下 prompt 结构哈希一致；回复可用 |
+| **S1** | 检索 + 提示词 + LLM 调用：`/v1/chat/completions` 由 Java 答 | 检索 ✅ 提示词 ✅ LLM ✅ / **HTTP 端点未接**（见 §8.4） | 同一输入下 prompt 结构哈希一致；回复可用 |
 | **S2** | 写路径：`/act` `/game-note` `/nori-scriptline` `/reset` `/seed` `/reload` `/flush` | 状态可写，node 只读校验 | Java 写 → node 读成功；备份/合并写行为一致 |
 | **S3** | `/game-turn` + `/nori-chip` + `segment` | 游戏回合与分段进 Java | 用真实 fen/画猜输入各 20 局对照，动作合法率 ≥ node |
 | **S4** | 切换开关 + 双跑一周 | `NORI_PERSONA_ENGINE=java`（默认） | 线上无 5xx；state 无损坏 |
@@ -176,9 +176,12 @@ persona/
 ### 8.3 阻塞项（需要确认）
 
 - ~~LLM 接入参数~~ 已核实并落地：`NORI_LLM_UP` 默认 `https://api.deepseek.com/v1`、`NORI_LLM_MODEL` 默认 `deepseek-flash`、key 走 `DEEPSEEK_API_KEY` 或 `persona/_local_key.txt`。
-- 人格系统提示词尚未移植：现在 `LlmClient` 只有裸消息，没有 persona 前缀（S2）。
+- ~~人格系统提示词尚未移植~~ → 已移植（`persona/prompt/`，见 §8.4）。仍缺的是**调用点**：`PromptBuilder.build()` 与 `Consolidator.consolidate()` 目前没有生产调用者，是「能单测的零件」。
 
-### 8.4 S2 落地：记忆检索 + prompt 组装（2026-11-22，persona-memory）
+### 8.4 S1 后半落地：记忆检索 + prompt 组装（2026-11-22）
+
+> 编号说明：本文阶段表里 S1 = 检索+提示词+LLM，S2 = 写路径。这块属 S1；
+> 上一节记录的 `PersonaState`/`PersonaStore`/`LlmClient` 也属 S1 基础。真正的 S2（`/act` `${...}` 写端点）尚未开始。
 
 目标是把 `n_llm.js` 的「她怎么想起事、怎么被拼成一次请求」搬过来。**数值与 Node 侧逐位对齐**：
 所有期望值都不是手推的 —— 把 `n_llm.js:343-464`（核心公式）与 `:467-548`（文本块）原样抽成
