@@ -526,6 +526,14 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
                     }
                 }
                 if (commit == null || !commit.committed()) {
+                    // 只有 rules 模式才允许"替她走"。
+                    //
+                    // llm 模式下走到这里只有一种情况：planner 说这一步轮不到她。
+                    // 那时候拿 recoveryCommand 兜一步，等于让规则 AI 冒充她的决策 ——
+                    // 界面上像"她会下期"，日志里查不到任何异常，正是最该杜绝的静默降级。
+                    if (!"rules".equals(agentMode)) {
+                        return;
+                    }
                     JsonNode recovery = engine.recoveryCommand(runtime.state());
                     if (recovery == null) {
                         return;
