@@ -110,8 +110,109 @@ public final class PersonaState {
         return node instanceof ArrayNode array ? array : root.putArray("links");
     }
 
+    public ArrayNode facts() {
+        JsonNode node = root.path("facts");
+        return node instanceof ArrayNode array ? array : root.putArray("facts");
+    }
+
+    public ArrayNode working() {
+        JsonNode node = root.path("working");
+        return node instanceof ArrayNode array ? array : root.putArray("working");
+    }
+
+    public ArrayNode affect() {
+        JsonNode node = root.path("affect");
+        return node instanceof ArrayNode array ? array : root.putArray("affect");
+    }
+
+    /**
+     * 人格数值节点（trust / intimacy / curiosity / fear / suspicion / mood / goal）。
+     *
+     * <p>返回**可写**节点：{@code applyPersonaDelta()} 和 mood/goal 更新都在这上面做。
+     * 直接改它不会触发落盘 —— 改完必须由调用方 {@code store.save()}，
+     * 这是 PersonaStore 的既定契约（它按脏标记合并写，不靠字段级监听）。</p>
+     */
+    public ObjectNode persona() {
+        JsonNode node = root.path("persona");
+        return node instanceof ObjectNode obj ? obj : root.putObject("persona");
+    }
+
     public String notes() {
         return root.path("notes").asString("");
+    }
+
+    public PersonaState setNotes(String notes) {
+        root.put("notes", notes == null ? "" : notes);
+        return this;
+    }
+
+    /** 对"眼前这个人"的动态印象卡正文。 */
+    public String card() {
+        return root.path("card").asString("");
+    }
+
+    public PersonaState setCard(String card) {
+        root.put("card", card == null ? "" : card);
+        return this;
+    }
+
+    public int cardTurn() {
+        return root.path("cardTurn").asInt(0);
+    }
+
+    public PersonaState setCardTurn(int turn) {
+        root.put("cardTurn", turn);
+        return this;
+    }
+
+    /** 远期记忆摘要（每轮由抽取结果重写，≤150 字）。 */
+    public String digest() {
+        return root.path("digest").asString("");
+    }
+
+    public PersonaState setDigest(String digest) {
+        root.put("digest", digest == null ? "" : digest);
+        return this;
+    }
+
+    public int digestTurn() {
+        return root.path("digestTurn").asInt(0);
+    }
+
+    public PersonaState setDigestTurn(int turn) {
+        root.put("digestTurn", turn);
+        return this;
+    }
+
+    public PersonaState setValence(double v) {
+        root.put("valence", v);
+        return this;
+    }
+
+    public PersonaState setArousal(double a) {
+        root.put("arousal", a);
+        return this;
+    }
+
+    /**
+     * 上一轮召回结果（{@code _lastHits}）。
+     *
+     * <p>它会**持久化进 state**（源实现就是这样）：跨进程重启后 {@code rememberCard()}
+     * 仍然能给"上一轮真正被用过的那几张卡"加访问计数，否则每次重启都会漏一次。</p>
+     */
+    public JsonNode lastHits() {
+        return root.path("_lastHits");
+    }
+
+    /** 整表替换（连边超过上限时按权重裁剪用）。 */
+    public PersonaState setLinks(ArrayNode links) {
+        root.set("links", links);
+        return this;
+    }
+
+    public PersonaState setLastHits(ArrayNode hits) {
+        root.set("_lastHits", hits);
+        return this;
     }
 
     public PersonaState setTurns(int turns) {

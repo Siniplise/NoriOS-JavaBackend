@@ -177,3 +177,44 @@ persona/
 
 - ~~LLM 接入参数~~ 已核实并落地：`NORI_LLM_UP` 默认 `https://api.deepseek.com/v1`、`NORI_LLM_MODEL` 默认 `deepseek-flash`、key 走 `DEEPSEEK_API_KEY` 或 `persona/_local_key.txt`。
 - 人格系统提示词尚未移植：现在 `LlmClient` 只有裸消息，没有 persona 前缀（S2）。
+
+### 8.4 S2 落地：记忆检索 + prompt 组装（2026-11-22，persona-memory）
+
+目标是把 `n_llm.js` 的「她怎么想起事、怎么被拼成一次请求」搬过来。**数值与 Node 侧逐位对齐**：
+所有期望值都不是手推的 —— 把 `n_llm.js:343-464`（核心公式）与 `:467-548`（文本块）原样抽成
+`.mjs`，钉死 `Date.now = 1794700000000` 与 `Math.random = 0.5` 实跑，再把输出直接写进断言。
+
+| 源（n_llm.js） | Java | 对齐方式 |
+|---|---|---|
+| `h32` / `emb` :343-356 | `memory/Embedder.java` | FNV-1a 按 32 位位模式、`DIM=256`、float32 累加后 double 归一（连 `cosine(self)=1.0000000079183065` 这种 float 回绕都一致） |
+| `cosine` / `bigrams` / `jaccard` / `keywords` :358-374 | 同上 | bigram 分词与 20 词停用表逐词相同；`keywords` 保持插入序 |
+| `retrieve` / `relWeight` :426-460 | `memory/Retriever.java` | 权重 `sem .30 / emo .25 / rel .20 / plot .15 / time .10`；`relWeight = trust*.45 + intimacy*.45 + (1-fear)*.10`；时钟与随机数可注入，夹具下 4 条命中分数与 expand 完全一致 |
+| `mkCard` / `linkCards` / `rememberCard` :395-465 | `memory/MemoryCards.java` | id 生成、`summary≤120 / facts≤6 / entities≤8`、`importance` 缺省 0.5、连边权重三位小数、`>1500` 边按权重裁剪；`rememberCard` 改的是 `_lastHits` 里的**卡引用**（不是副本） |
+| `personaBlock` / `cardBlock` / `memoryBlock` / `workingBlock` :467-548 | `prompt/PromptBlocks.java` | 四段文本逐字；`workingBlock` 的 `slice(-6)` 与 report/game/truncated/script/chip/mem 六个分支都照搬（`mem` 分支的双前缀也照抄，不「修」） |
+| `buildPrompt` :567-587 | `prompt/PromptBuilder.java` | 11 段顺序、`\n\n` 拼接；`_lastHits` 写回 state（字段序 `m,score,sem,emo,kwh`，`m` 存卡引用） |
+| `CONTRACT` / `STYLE` / `ANCHOR` / `CONSOLIDATE_PROMPT` / persona 兜底句 :92-142、:550-565、:762-779 | `prompt/PromptText.java` | 由脚本从 JS 源文件抽取，不手抄（手抄必然漂移） |
+| `standardFileFor` / `STANDARD_FILES` / `loadStandard` :282-318 | `prompt/StandardMemory.java` | 清洗规则（丢 `>` 说明行与一级标题、二~六级标题去 `#` 留文字、空行压缩）；正文没变就不重写 notes |
+| `applyPersonaDelta` :901-915 | `memory/PersonaDelta.java` | 单轮 ±0.06、正增长渐近、负向自动回落、硬上下限；期望值取自 JS 实跑（渐近与回落叠加后手算容易差最后一位） |
+| `consolidate` :917-992 | `persona/Consolidator.java` | 战报分岔（文本前缀 `【NoriOS战报` 或 `source=report`）、首发 0.4 / 重试 0.5 且最后一次关思考、`safeJson` 贪婪提取、记忆卡与事实增量上限 400 / 60、只落盘一次 |
+
+测试：新增 **66 例**（Embedder 7、EmotionSpace 4、MemoryCards 8、Retriever 6、PersonaDelta 7、
+PromptBlocks 10、PromptBuilder 7、StandardMemory 7、Consolidator 10）。
+`tools/gtest.sh --offline test --tests "*persona*"` = **84 例全绿**（另 18 例是已有的 store / client 测试）。
+
+**刻意没 1:1 的四处（都写清原因）**
+
+1. `PARA_JOIN` :53 没搬：它只用于**回复分段**（`:708` 的 `text: out.join(PARA_JOIN)` 与 `:1619` 的字幕切分），
+   不在 prompt 组装路径上，属于 TTS / 分段 lane。
+2. `writeMemoryMd()` :994-1030 没搬：它把 state 渲染成 `nori_memory.md` 供人查看，是**诊断产物**，不参与任何一轮对话。
+   `consolidate` 末尾因此只有 `save.run()`（生产传 `store::save`）。要做建议单独一个 `MemoryReport` 工具类 + 手动触发端点。
+3. `mkCard` 的 `importance` 若模型返回 `NaN`：JS 会把它带进 `clamp01` 变成 `NaN`（整张卡分数失效），
+   Java 侧当「没给」处理成 0.5。这是**有意的偏差**，源实现这里是隐患。
+4. 浮点相等只在 1e-12 内成立（double 累加顺序不同），测试统一 `isCloseTo(..., within(1e-12))`。
+
+**下一步建议**
+
+1. 把 `PromptBuilder` / `Consolidator` 接进真实链路：谁调 `build()`、谁在回复后调 `consolidate()`、
+   `state.turns` 在哪加一。目前两块都是「能单测的零件」，还没有调用点。
+2. `applyGameAffect`（对局情绪的轻量通路）仍无 Java 实现；战报路径现在只靠 `consolidate(source=report)`
+   同步 valence / arousal。
+3. 若要继续 1:1，下一个该搬的是 `writeMemoryMd` 与 `parseReply`（回复分段），二者都在 TTS / 前端 lane 的边界上。
