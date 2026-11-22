@@ -38,6 +38,10 @@ public class LocalGameBrain implements ArcadeAgentBrain {
     private static final JsonMapper MAPPER = JsonMapper.builder().build();
 
     /** 一次游戏回合的等待上限。超过就当她"想太久"，抛出来让人看见。 */
+    /** 重问时追加的提醒：把"逐字复制 id"再说一遍，比换一套提示词更省。 */
+    static final String RETRY_HINT =
+            "你上一次的 actions 不在「你的合法动作」里。请严格逐字复制列表中的 id，只输出 JSON。";
+
     static final long TURN_TIMEOUT_MS = 30_000L;
 
     /** 棋类/猜词只需要一两句，给太多 token 只会让她啰嗦。 */
@@ -91,38 +95,88 @@ public class LocalGameBrain implements ArcadeAgentBrain {
                     cartridgeId, 0, -1, ctx.summary(), "没有可用的 LLM key（" + llm.diagnostics() + "）", null));
         }
 
-        List<Map<String, Object>> messages = messages(request);
-        return llm.chat(LlmClient.Request.chat(messages)
-                        .withJson(true)
-                        .withTemperature(0.85)
-                        .withTimeout(TURN_TIMEOUT_MS))
-                .map(reply -> parse(reply.content(), cartridgeId, ctx))
-                .flatMap(node -> {
-                    ObjectNode command = planner.toCommand(node).orElse(null);
-                    if (command == null) {
-                        // 两种情况必须分开（2026-11-22 冒烟实测出来的坑）：
-                        //
-                        // ① 她明确说"不走"（ok=false，或 actions 给的是空数组）→ Mono.empty()，
-                        //    这是正常收手，玩家下一步照样能走；
-                        // ② 她给了一串动作，但**没有一个引擎认**（例如在 pick 相位回 claim:0）
-                        //    → 抛异常。以前这里也是 Mono.empty()，现象是"局面卡在轮到她、
-                        //    服务端零日志、玩家干等"——正是最该杜绝的静默降级。
-                        if (hasActions(node)) {
-                            throw new ArcadeAgentException(cartridgeId, 0, -1, ctx.summary(),
-                                    "她给的动作没有一个合法：" + node.path("actions")
-                                            + "（完整回复 " + head(node.toString()) + "）", null);
-                        }
-                        // 大脑答了但没给动作：要能看见，不然她会一直"莫名 pass"
-                        log.warn("arcade: {} 大脑没给出可执行动作（reply={}）", cartridgeId, head(node.toString()));
-                        return Mono.empty();
-                    }
-                    log.info("arcade: {} 她的决定 {}", cartridgeId, command);
-                    return Mono.<JsonNode>just(command);
-                })
+        return ask(cartridgeId, request, planner, ctx, false)
                 .onErrorMap(e -> e instanceof ArcadeAgentException
                         ? e
                         : new ArcadeAgentException(cartridgeId, 0, -1, ctx.summary(),
                                 "问她的时候炸了：" + describe(e), e));
+    }
+
+    /**
+     * 问一次，返回她能执行的命令。
+     *
+     * <p>{@code retrying=false} 时，如果她给的动作<b>一个都不合法</b>，会带着一句提醒重问一次
+     * （见 {@link #askWithHint}）；{@code retrying=true} 还不行就抛
+     * {@link ArcadeAgentException}，交由上层打日志 + 广播 {@code agent_error}。
+     *
+     * <p>为什么要重问：冒烟里出现过她在 pick 相位回 {@code claim:0}，一次就把回合卡死。
+     * 这类错误是模型的"口误"，同一局面再问一次基本能纠正；但**不能无限重试**，
+     * 否则一个坏局面会反复烧推理，玩家看到的是长时间无响应。
+     */
+    private Mono<JsonNode> ask(String cartridgeId, GameTurnRequest request,
+                               TurnPlanner planner, TurnContext ctx, boolean retrying) {
+        return askWithHint(cartridgeId, request, planner, ctx, retrying ? RETRY_HINT : null)
+                .flatMap(node -> {
+                    ObjectNode command = planner.toCommand(node).orElse(null);
+                    if (command != null) {
+                        log.info("arcade: {} 她的决定 {}", cartridgeId, command);
+                        return Mono.<JsonNode>just(command);
+                    }
+                    // 两种情况必须分开（2026-11-22 冒烟实测出来的坑）：
+                    //
+                    // ① 她明确说"不走"（ok=false，或 actions 给的是空数组）→ Mono.empty()，
+                    //    这是正常收手，玩家下一步照样能走；
+                    // ② 她给了一串动作，但**没有一个引擎认**（例如在 pick 相位回 claim:0）
+                    //    → 先重问一次；仍然不行就抛异常。
+                    //    以前这里直接 Mono.empty()，现象是"局面卡在轮到她、服务端零日志、
+                    //    玩家干等"——正是最该杜绝的静默降级。
+                    if (!hasActions(node)) {
+                        // 大脑答了但没给动作：要能看见，不然她会一直"莫名 pass"
+                        log.warn("arcade: {} 大脑没给出可执行动作（reply={}）",
+                                cartridgeId, head(node.toString()));
+                        return Mono.empty();
+                    }
+                    String why = "她给的动作没有一个合法：" + node.path("actions")
+                            + "（完整回复 " + head(node.toString()) + "）";
+                    if (retrying) {
+                        return Mono.error(new ArcadeAgentException(
+                                cartridgeId, 0, -1, ctx.summary(), "重问一次仍不行 —— " + why, null));
+                    }
+                    log.warn("arcade: {} {}，带着提醒重问一次", cartridgeId, why);
+                    return Mono.<JsonNode>error(new RetryableReply(node));
+                })
+                .onErrorResume(RetryableReply.class,
+                        e -> ask(cartridgeId, request, planner, ctx, true));
+    }
+
+    /** 真正发一次请求；{@code hint} 非空时追加一条 user 提醒（重问用）。 */
+    private Mono<JsonNode> askWithHint(String cartridgeId, GameTurnRequest request,
+                                       TurnPlanner planner, TurnContext ctx, String hint) {
+        List<Map<String, Object>> messages = messages(request);
+        if (hint != null) {
+            messages = new ArrayList<>(messages);
+            messages.add(Map.of("role", "user", "content", hint));
+        }
+        return llm.chat(LlmClient.Request.chat(messages)
+                        .withJson(true)
+                        .withTemperature(0.85)
+                        .withTimeout(TURN_TIMEOUT_MS))
+                .map(reply -> parse(reply.content(), cartridgeId, ctx));
+    }
+
+    /**
+     * 第一次回复里有动作但全不合法 —— 内部信号，只用于触发一次重问，不外泄。
+     *
+     * <p>继承 {@link RuntimeException} 是为了能在 reactor 的 error 通道里走；
+     * {@link #ask} 的 {@code onErrorResume} 会吃掉它，最终不会传到调用方。
+     */
+    private static final class RetryableReply extends RuntimeException {
+        private final transient JsonNode reply;
+
+        RetryableReply(JsonNode reply) {
+            super("reply actions not executable", null, false, false);
+            this.reply = reply;
+        }
     }
 
     /** 回复里是否"真的给了动作"（非空数组；给了对象/空串不算）。 */

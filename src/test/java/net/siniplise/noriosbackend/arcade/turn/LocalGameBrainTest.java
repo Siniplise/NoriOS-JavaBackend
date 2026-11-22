@@ -7,6 +7,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import net.siniplise.noriosbackend.arcade.ArcadeAgentException;
 import net.siniplise.noriosbackend.config.NoriConfig;
@@ -107,6 +108,19 @@ class LocalGameBrainTest {
         }
     }
 
+    /** 按调用次序回不同 body 的假上游：第一次 {@code first}，之后都是 {@code then}。 */
+    private static LlmClient fakeLlmSequence(String first, String then, AtomicInteger calls) {
+        WebClient http = WebClient.builder().exchangeFunction(req -> {
+            String body = calls.getAndIncrement() == 0 ? first : then;
+            return Mono.just(ClientResponse.create(org.springframework.http.HttpStatus.OK)
+                    .header("Content-Type", MediaType.APPLICATION_JSON_VALUE)
+                    .body(body)
+                    .build());
+        }).build();
+        NoriConfig.Llm cfg = new NoriConfig.Llm("https://example.invalid/v1", "deepseek-flash", 0, true);
+        return new LlmClient(cfg, "DEEPSEEK_API_KEY", k -> "test-key", "", http);
+    }
+
     private static LlmClient fakeLlm(String body, AtomicReference<String> seen) {
         WebClient http = WebClient.builder().exchangeFunction(req -> {
             seen.set("called");
@@ -177,6 +191,34 @@ class LocalGameBrainTest {
                 new TurnPlannerRegistry(List.of(new FakePlanner("chess"))),
                 fakeLlm(okBody("{\"ok\":true,\"actions\":[]}"), new AtomicReference<>()));
         assertThat(brain.nextCommand("chess", state("agent")).block()).isNull();
+    }
+
+    @Test
+    @DisplayName("第一次动作全不合法：带提醒重问一次，第二次合法就照走")
+    void retriesOnceThenSucceeds() {
+        AtomicInteger calls = new AtomicInteger();
+        LocalGameBrain brain = new LocalGameBrain(
+                new TurnPlannerRegistry(List.of(new PickyPlanner("cakeduel"))),
+                fakeLlmSequence(okBody("{\"ok\":true,\"actions\":[\"claim:0\"]}"),
+                                okBody("{\"ok\":true,\"actions\":[\"e2e4\"]}"), calls));
+        JsonNode out = brain.nextCommand("cakeduel", state("agent")).block();
+        assertThat(out).isNotNull();
+        assertThat(out.get("id").asString()).isEqualTo("e2e4");
+        assertThat(calls.get()).isEqualTo(2);   // 确实重问了一次
+    }
+
+    @Test
+    @DisplayName("重问一次仍然不合法：抛异常（不无限重试）")
+    void retriesOnlyOnce() {
+        AtomicInteger calls = new AtomicInteger();
+        LocalGameBrain brain = new LocalGameBrain(
+                new TurnPlannerRegistry(List.of(new PickyPlanner("cakeduel"))),
+                fakeLlmSequence(okBody("{\"ok\":true,\"actions\":[\"claim:0\"]}"),
+                                okBody("{\"ok\":true,\"actions\":[\"claim:0\"]}"), calls));
+        assertThatThrownBy(() -> brain.nextCommand("cakeduel", state("agent")).block())
+                .isInstanceOf(ArcadeAgentException.class)
+                .hasMessageContaining("重问一次仍不行");
+        assertThat(calls.get()).isEqualTo(2);
     }
 
     @Test
