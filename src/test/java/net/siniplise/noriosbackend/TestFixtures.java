@@ -91,7 +91,12 @@ public final class TestFixtures {
                 Path.of("C:/Users/sinip/WorkBuddy/NoriOSNew", fileName),
                 // Linux 上手放一份
                 Path.of(home, "WorkBuddy", "NoriOSNew", "iso", "backend", "data", fileName),
-                Path.of(home, "WorkBuddy", "NoriOSNew", fileName));
+                Path.of(home, "WorkBuddy", "NoriOSNew", fileName),
+                // 工作区实际布局（2026-11 整理后）：台词表在 90_scratch/txt，
+                // 运行时副本在 Cleaned_Space_Current 下。少了这两条，真实台词表的
+                // 结构自洽用例会一直 SKIP —— 跳过等于没测。
+                Path.of(home, "WorkBuddy", "NoriOSNew", "Cleaned_Space_Current", "90_scratch", "txt", fileName),
+                Path.of(home, "WorkBuddy", "NoriOSNew", "Cleaned_Space_Current", "01_runtime", "proxy", "backend", fileName));
     }
 
     private static Path firstExisting(String... values) {
