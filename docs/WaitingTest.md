@@ -70,11 +70,11 @@
 
 | # | 项 | 怎么测 | 期望 |
 |---|---|---|---|
-| G1 | coldopen 顺序 | 冷启动进桌面 | 两枚 fact 按官方顺序到，`s1_desktop` 1200ms 后开口 |
-| G2 | 一次性 beat | 重玩到 `virus.cleared` | `s4_after_d2` 响；`memoryWritten` 不被 `resetStory` 清掉 |
-| G3 | `after.sentinel` | 读到 `arg.cult_truth` 前 | 相关台词不出（不前后矛盾） |
-| G4 | StoryBeats 补发链 | 无 `system.tick` 的环境 | 《请帮帮我》邮件解锁、`corrupt.armed`、`act3.void_open` 能出 |
-| G5 | 最大算力只升不降 | 回灌旧快照 | `idle.maxCompute` 不跟着降 |
+| G1 | coldopen 顺序 | `python3 tools/story_probe.py` | ✅ 实测：「欢迎回来，我等你好久了。」1200ms 后出；单测钉住 600ms 空 / 3000ms 出 |
+| G2 | 一次性 beat | probe 发 `virus.cleared` | ✅ 实测：「......刚才，发生了什么？我的头，好晕......」；冷却窗口内连发 boot 不重开（`SessionStoryTest`） |
+| G3 | `after.sentinel` | probe 先不发票据后补发 | ✅ 实测：`s7_cult` 等 `arg.cult_truth` 到达才放行，正反两面都测 |
+| G4 | StoryBeats 补发链 | probe 只发 5 份 `dirt.*` | ✅ 实测：`arg.honeypot_access` 被补发并直接说了台词；同批 5 条补发有日志可证。规则表 21 条见 `docs/STORY_BEATS_TABLE.md` |
+| G5 | 最大算力只升不降 | 单测（probe 构造不出回灌帧） | ✅ `SessionStoryTest.maxComputeOnlyRisesNoMatterWhereItHides`：`variables.idle` 与顶层 `idle` 两种形态、5→2 仍 5、缺字段不清值 |
 
 ---
 
@@ -89,3 +89,6 @@
 - **H7** `LocalGameBrain` 首次调用要建 TLS + 推理，实测能到 20 秒以上；探针窗口别设太短（现在 90 秒）。
 - **H8** `GameReport` 的 `headVersion` 在整局报告里取的是**最后**一版的版本号，不是每条的版本。
 - **H9** 战报点评是异步 `subscribe`，如果一局结束得很快（比如认输），点评可能晚到甚至被连接关闭丢掉。
+- **H10** `onFactInLoop` 的 boot 分支只 `script.resetStory()`，**不清 `pendingBeats`**；而 public `SessionRuntime.resetStory()` 会清并打日志。上一局挂起的 sentinel beat 可能在新局被放行。低危，probe 未复现，待观察。
+- **H11** `StoryBeats.allowRetry` 的 8s/12 次窗口实际不可达（`fired` 命中即加、从不移除）。对齐 JS 的冗余，**别顺手修**。
+- **H12** admin 端口（如 4293）并不总监听，`/api/admin/config` 挂在主端口上应答；探针要两个端口都试。
