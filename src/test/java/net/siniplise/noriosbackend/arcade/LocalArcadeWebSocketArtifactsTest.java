@@ -1,0 +1,248 @@
+package net.siniplise.noriosbackend.arcade;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
+/**
+ * 工件通道 + facts 下发（B1/B2）的回归钉子。
+ *
+ * <p>两组断言各钉一件事：
+ * <ul>
+ *   <li><b>工件</b>：客户端发一条 {@code manifold.artifacts.request/fetch}（event 帧），
+ *       能拿到世界包里的原始 JSON（含 {@code body_md/body_html} 这种被旧版丢掉的正文）。</li>
+ *   <li><b>facts</b>：会话事实变化会产出一条真实的 {@code runtime_transition}
+ *       （{@code patches=/facts}、{@code events=factEmitted/factRetracted}）与
+ *       {@code manifold.facts.changed}，前端靠这两条重取窗口内容。</li>
+ * </ul>
+ */
+class LocalArcadeWebSocketArtifactsTest {
+
+    private static final JsonMapper MAPPER = JsonMapper.builder().build();
+
+    /** 一个最小世界包：四类工件 + 一页浏览器（元素没有 type，靠数组名认）。 */
+    private static final String MINI_PACK = """
+            {
+              "world_id": "test-world",
+              "mail_artifacts": [
+                {"id": "mail.advisory", "type": "mail",
+                 "data": {"subject": "咨询建议", "from": "advisory@beneath", "body_md": "**别开门**"},
+                 "surfacedAt": 1790414911899},
+                {"id": "mail.quiet", "type": "mail", "data": {"subject": "第二封", "body_md": "嗯"}}
+              ],
+              "file_artifacts": [
+                {"id": "file.note_fragment", "type": "file",
+                 "data": {"display_path": "/home/nori/note.txt", "folder": "home",
+                          "body_md": "# 残页"}}
+              ],
+              "signal_thread_artifacts": [
+                {"id": "thread.daniel", "type": "signal_thread",
+                 "data": {"thread_id": "thread.daniel", "title": "Daniel", "participants": ["daniel"]}}
+              ],
+              "signal_message_artifacts": [
+                {"id": "msg.daniel.1", "type": "signal_message",
+                 "data": {"thread_id": "thread.daniel", "message_id": "m1", "body_md": "在吗"}}
+              ],
+              "browser_pages": [
+                {"key": "https://beneath-all-seas.net/", "id": "browser.beneath.root",
+                 "data": {"url": "https://beneath-all-seas.net/", "title": "Beneath",
+                          "body_html": "<h1>海</h1>"}},
+                {"key": "http://futurum-prize.verify-now.com/claim",
+                 "id": "browser.futurum.claim",
+                 "data": {"url": "https://futurum-prize.verify-now.com/claim", "title": "Claim",
+                          "body_html": "<p>领奖</p>"}}
+              ]
+            }
+            """;
+
+    private static JsonNode json(String text) {
+        return MAPPER.readTree(text);
+    }
+
+    private static LocalArcadeWebSocket wsWithPack(Path pack) {
+        LocalArcadeWebSocket ws = new LocalArcadeWebSocket();
+        ws.attachArtifacts(new net.siniplise.noriosbackend.content.WorldPack(pack));
+        return ws;
+    }
+
+    private static Path writePack(Path dir) throws Exception {
+        Path file = dir.resolve("mini_pack.json");
+        Files.writeString(file, MINI_PACK);
+        return file;
+    }
+
+    // ── 工件通道 ─────────────────────────────────────────────
+
+    @Test
+    @DisplayName("artifacts.request：四类工件都能取到，正文没被丢掉")
+    void artifactRequestReturnsRawBodies(@TempDir Path dir) throws Exception {
+        LocalArcadeWebSocket ws = wsWithPack(writePack(dir));
+        List<String> out = new ArrayList<>();
+
+        ws.handleEvent(json("""
+                {"type":"event","channel":"manifold.artifacts.request","cartridgeId":"manifold.web",
+                 "requestId":"r-1","payload":{"artifactType":"mail"}}
+                """), out::add);
+
+        assertThat(out).hasSize(1);
+        JsonNode frame = json(out.get(0));
+        assertThat(frame.path("type").asString()).isEqualTo("event");
+        assertThat(frame.path("channel").asString()).isEqualTo("manifold.artifacts.response");
+        // 回包必须带 cartridgeId：客户端的 RuntimeBinding.onEvent 按它过滤，丢了就超时
+        assertThat(frame.path("cartridgeId").asString()).isEqualTo("manifold.web");
+        assertThat(frame.path("requestId").asString()).isEqualTo("r-1");
+        JsonNode payload = frame.path("payload");
+        assertThat(payload.path("ok").asBoolean()).isTrue();
+        assertThat(payload.path("artifacts")).hasSize(2);
+        JsonNode mail = payload.path("artifacts").path(0);
+        assertThat(mail.path("id").asString()).isEqualTo("mail.advisory");
+        assertThat(mail.path("type").asString()).isEqualTo("mail");
+        assertThat(mail.path("data").path("body_md").asString()).isEqualTo("**别开门**");
+        assertThat(mail.path("surfacedAt").asLong()).isEqualTo(1790414911899L);
+    }
+
+    @Test
+    @DisplayName("artifacts.request：browser_pages 靠数组名认类型，全文可读")
+    void browserPagesInferredByFieldName(@TempDir Path dir) throws Exception {
+        LocalArcadeWebSocket ws = wsWithPack(writePack(dir));
+        List<String> out = new ArrayList<>();
+
+        ws.handleEvent(json("""
+                {"type":"event","channel":"manifold.artifacts.request","cartridgeId":"manifold.web",
+                 "payload":{"artifactType":"browser_page"}}
+                """), out::add);
+
+        JsonNode artifacts = json(out.get(0)).path("payload").path("artifacts");
+        assertThat(artifacts).hasSize(2);
+        assertThat(artifacts.path(0).path("type").asString()).isEqualTo("browser_page");
+        assertThat(artifacts.path(0).path("data").path("body_html").asString()).contains("海");
+        // 内部查找键不进通道
+        assertThat(artifacts.path(0).has("_lookup")).isFalse();
+    }
+
+    @Test
+    @DisplayName("artifacts.fetch：id / url / 包里的 key 都能命中；没有则 404")
+    void fetchByLookupKey(@TempDir Path dir) throws Exception {
+        LocalArcadeWebSocket ws = wsWithPack(writePack(dir));
+
+        JsonNode byId = fetch(ws, "mail", "mail.advisory");
+        assertThat(byId.path("ok").asBoolean()).isTrue();
+        assertThat(byId.path("artifact").path("id").asString()).isEqualTo("mail.advisory");
+
+        JsonNode byKey = fetch(ws, "browser_page", "http://futurum-prize.verify-now.com/claim");
+        assertThat(byKey.path("ok").asBoolean()).isTrue();
+        assertThat(byKey.path("artifact").path("id").asString()).isEqualTo("browser.futurum.claim");
+
+        JsonNode missing = fetch(ws, "mail", "mail.nope");
+        assertThat(missing.path("ok").asBoolean()).isFalse();
+        assertThat(missing.path("status").asInt()).isEqualTo(404);
+    }
+
+    private static JsonNode fetch(LocalArcadeWebSocket ws, String type, String key) {
+        List<String> out = new ArrayList<>();
+        ws.handleEvent(json("""
+                {"type":"event","channel":"manifold.artifacts.fetch","cartridgeId":"manifold.web",
+                 "requestId":"r-f","payload":{"artifactType":"%s","lookup_key":"%s"}}
+                """.formatted(type, key)), out::add);
+        return json(out.get(0)).path("payload");
+    }
+
+    @Test
+    @DisplayName("没装世界包时：请求照常应答，列表为空（不卡前端）")
+    void emptyStoreStillAnswers() {
+        LocalArcadeWebSocket ws = new LocalArcadeWebSocket();
+        List<String> out = new ArrayList<>();
+
+        ws.handleEvent(json("""
+                {"type":"event","channel":"manifold.artifacts.request","cartridgeId":"manifold.web",
+                 "payload":{"artifactType":"mail"}}
+                """), out::add);
+
+        JsonNode payload = json(out.get(0)).path("payload");
+        assertThat(payload.path("ok").asBoolean()).isTrue();
+        assertThat(payload.path("artifacts")).isEmpty();
+    }
+
+    // ── facts 下发（B1/B2）────────────────────────────────────
+
+    @Test
+    @DisplayName("B1/B2：facts 变化 → runtime_transition(/facts) + factEmitted + facts.changed")
+    void syncFactsProducesRealTransition() {
+        LocalArcadeWebSocket ws = new LocalArcadeWebSocket();
+        List<String> broadcasts = new ArrayList<>();
+        ws.outboxes.add(broadcasts::add);
+
+        ws.syncFacts(Set.of("arg.cult_truth", "mail.advisory.read"));
+
+        JsonNode transition = json(broadcasts.get(0));
+        assertThat(transition.path("type").asString()).isEqualTo("runtime_transition");
+        assertThat(transition.path("cartridgeId").asString()).isEqualTo("manifold.web");
+        assertThat(transition.path("version").asLong()).isEqualTo(1L);
+        JsonNode t = transition.path("transition");
+        assertThat(t.path("patches")).hasSize(1);
+        assertThat(t.path("patches").path(0).path("op").asString()).isEqualTo("replace");
+        assertThat(t.path("patches").path(0).path("path").asString()).isEqualTo("/facts");
+        JsonNode facts = t.path("patches").path(0).path("value");
+        assertThat(facts.path("arg.cult_truth").asBoolean()).isTrue();
+        assertThat(facts.path("mail.advisory.read").asBoolean()).isTrue();
+        assertThat(t.path("events")).hasSize(2);
+        assertThat(t.path("events").path(0).path("type").asString()).isEqualTo("factEmitted");
+        assertThat(t.path("events").path(0).path("version").asLong()).isEqualTo(1L);
+
+        JsonNode changed = json(broadcasts.get(2));
+        assertThat(changed.path("channel").asString()).isEqualTo("manifold.facts.changed");
+        assertThat(changed.path("cartridgeId").asString()).isEqualTo("manifold.web");
+        JsonNode payload = changed.path("payload");
+        assertThat(payload.path("emitted")).hasSize(2);
+        assertThat(payload.path("retracted")).isEmpty();
+        assertThat(payload.path("snapshot").path("arg.cult_truth").asBoolean()).isTrue();
+        // arg.cult_truth 解锁 file + app（见 ArtifactHooks.ART_SIGNAL_HOOK）
+        assertThat(payload.path("changedArtifactTypes").toString()).contains("file");
+    }
+
+    @Test
+    @DisplayName("facts 集合没变就不发帧；事实撤回发 factRetracted")
+    void syncFactsIsIdempotentAndRetracts() {
+        LocalArcadeWebSocket ws = new LocalArcadeWebSocket();
+        List<String> broadcasts = new ArrayList<>();
+        ws.outboxes.add(broadcasts::add);
+
+        ws.syncFacts(Set.of("a"));
+        int afterFirst = broadcasts.size();
+        ws.syncFacts(Set.of("a"));
+        assertThat(broadcasts).hasSize(afterFirst);
+
+        ws.syncFacts(Set.of("b"));
+        String retractFrame = broadcasts.get(broadcasts.size() - 1);
+        JsonNode payload = json(retractFrame).path("payload");
+        assertThat(payload.path("retracted").toString()).contains("\"a\"");
+        assertThat(payload.path("emitted").toString()).contains("\"b\"");
+    }
+
+    @Test
+    @DisplayName("world_joined 的 manifold.web 快照带上已同步的 facts")
+    void worldJoinedCarriesFacts() {
+        LocalArcadeWebSocket ws = new LocalArcadeWebSocket();
+        ws.outboxes.add(s -> { });
+        ws.syncFacts(Set.of("arg.cult_truth"));
+
+        JsonNode wj = ws.worldJoined("grant-1");
+        JsonNode facts = null;
+        for (JsonNode mounted : wj.path("world").path("mountedCartridges")) {
+            if ("manifold.web".equals(mounted.path("cartridgeId").asString())) {
+                facts = mounted.path("runtimes").path(0).path("state").path("facts");
+            }
+        }
+        assertThat(facts).isNotNull();
+        assertThat(facts.path("arg.cult_truth").asBoolean()).isTrue();
+    }
+}

@@ -17,6 +17,7 @@ import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -56,6 +57,19 @@ public final class WorldPack {
 
     /** 只有这四类对象承载「读/下载事实」。{@code browser_pages} 之类没有事实可补。 */
     private static final Set<String> ART_KINDS = Set.of("mail", "file", "signal_thread", "signal_message");
+
+    /**
+     * 客户端能点开的工件类型（{@code manifold.artifacts.request} 的 {@code artifactType}）。
+     *
+     * <p>前四类在节点上自带 {@code type}；{@code browser_page} 例外 —— 世界包把它们放在
+     * {@code browser_pages} 数组里，元素只有 {@code key/id/data}，没有 {@code type}，
+     * 类型得由**所在的数组名**推出来（见 {@link #typeOf}）。
+     */
+    private static final Set<String> ARTIFACT_TYPES =
+            Set.of("mail", "file", "signal_thread", "signal_message", "app", "browser_page");
+
+    /** 元素没有 {@code type} 时，靠数组名认类型的字段。 */
+    private static final String BROWSER_PAGES_FIELD = "browser_pages";
 
     /**
      * 账户恢复码：{@code XXXX-XXXX-XXXX-XXXX}。
@@ -108,6 +122,13 @@ public final class WorldPack {
     private final Set<String> recoveryCodes;
     private final String tempPassword;
     private final long sigUnlockBatch;
+    /**
+     * 原始工件：{@code type → [{id,type,data,surfacedAt?}, ...]}（按包里出现顺序）。
+     *
+     * <p>之前的版本只萃取 fact 映射，工件本体（{@code subject/body_md/body_html/...}）被丢掉了，
+     * 于是客户端拿不到任何可显示的内容。这里留一份只读视图给 {@link ArtifactStore}。
+     */
+    private final Map<String, List<JsonNode>> artifactsByType;
     private final boolean loaded;
 
     /**
@@ -133,6 +154,7 @@ public final class WorldPack {
             this.recoveryCodes = Set.of();
             this.tempPassword = "";
             this.sigUnlockBatch = 0L;
+            this.artifactsByType = Map.of();
             this.loaded = false;
             return;
         }
@@ -147,6 +169,9 @@ public final class WorldPack {
         this.recoveryCodes = Collections.unmodifiableSet(acc.recoveryCodes);
         this.tempPassword = acc.tempPassword;
         this.sigUnlockBatch = acc.sigUnlockBatch;
+        Map<String, List<JsonNode>> raws = new LinkedHashMap<>();
+        acc.rawByType.forEach((k, v) -> raws.put(k, List.copyOf(v)));
+        this.artifactsByType = Collections.unmodifiableMap(raws);
         this.loaded = true;
     }
 
@@ -196,6 +221,17 @@ public final class WorldPack {
      */
     public long sigUnlockBatch() {
         return sigUnlockBatch;
+    }
+
+    /**
+     * 原始工件视图：{@code type → 只读工件节点}。
+     *
+     * <p>节点形状就是前端 schema 要的 {@code {id,type,data,surfacedAt?}}：
+     * 只保留这四个字段，其余包装字段（{@code key/aliases} 等）不进通道。
+     * 返回的 {@link JsonNode} 是加载期解析树的一份引用，**调用方不得修改**。
+     */
+    public Map<String, List<JsonNode>> artifactsByType() {
+        return artifactsByType;
     }
 
     /** 包是否真的读到了。{@code false} 表示后面所有表都是空的（走兜底逻辑）。 */
@@ -295,6 +331,8 @@ public final class WorldPack {
         /** 邮件附件：[文件名, 下载事实]。 */
         final List<String[]> dlMap = new ArrayList<>();
         final Set<String> seen = new LinkedHashSet<>();
+        /** 工件本体：type → 规范化节点 {@code {id,type,data,surfacedAt?}}。 */
+        final Map<String, List<ObjectNode>> rawByType = new LinkedHashMap<>();
         String tempPassword = "";
         long sigUnlockBatch = 0L;
     }
@@ -318,7 +356,7 @@ public final class WorldPack {
             String raw = Files.readString(json, StandardCharsets.UTF_8);
             JsonNode doc = MAPPER.readTree(raw);
             Acc acc = new Acc();
-            visit(doc, 0, acc);
+            visit(doc, 0, acc, "");
             finish(doc, acc);
             log.info("世界包已加载 {}：读/下载事实 {} 条、密封卷 {} 个、下载门控 {} 条、线程 {}/{}、消息事实 {} 条、"
                             + "恢复码 {} 个、临时密码={}",
@@ -339,13 +377,13 @@ public final class WorldPack {
      *
      * <p>注意命中工件后仍要继续往下走：工件的 {@code data} 里可能嵌着别的工件。
      */
-    private static void visit(JsonNode node, int depth, Acc acc) {
+    private static void visit(JsonNode node, int depth, Acc acc, String field) {
         if (node == null || depth > MAX_DEPTH) {
             return;
         }
         if (node.isArray()) {
             for (JsonNode child : node.values()) {
-                visit(child, depth + 1, acc);
+                visit(child, depth + 1, acc, field);
             }
             return;
         }
@@ -356,13 +394,53 @@ public final class WorldPack {
         JsonNode data = node.get("data");
         if (id != null && id.isString() && data != null && data.isObject() && acc.seen.add(id.asString())) {
             collect(node, id.asString(), data, acc);
+            captureRaw(node, id.asString(), data, field, acc);
         }
         for (Map.Entry<String, JsonNode> e : node.properties()) {
             JsonNode v = e.getValue();
             if (v != null && (v.isObject() || v.isArray())) {
-                visit(v, depth + 1, acc);
+                visit(v, depth + 1, acc, e.getKey());
             }
         }
+    }
+
+    /**
+     * 工件类型。节点自带 {@code type} 时用它；没有时（{@code browser_pages} 的元素）
+     * 靠数组名推出 {@code browser_page}，其余无类型对象不算工件。
+     */
+    private static String typeOf(JsonNode node, String field) {
+        String type = text(node, "type");
+        if (!type.isEmpty()) {
+            return type;
+        }
+        return BROWSER_PAGES_FIELD.equals(field) ? "browser_page" : "";
+    }
+
+    /**
+     * 留一份原始工件（只保留前端 schema 认的四个字段）。
+     *
+     * <p>不做 deepCopy：{@code browser_pages} 单页正文几十 KB、全包 359 页，
+     * 每次加载都复制一遍没有收益；解析树在加载后只读。
+     */
+    private static void captureRaw(JsonNode node, String id, JsonNode data, String field, Acc acc) {
+        String type = typeOf(node, field);
+        if (!ARTIFACT_TYPES.contains(type)) {
+            return;
+        }
+        ObjectNode art = MAPPER.createObjectNode();
+        art.put("id", id);
+        art.put("type", type);
+        art.set("data", data);
+        JsonNode surfacedAt = node.get("surfacedAt");
+        if (surfacedAt != null && surfacedAt.isNumber()) {
+            art.set("surfacedAt", surfacedAt);
+        }
+        // browser_pages 的 key 不进通道（schema 里没有），但 ArtifactStore 查找时要用
+        JsonNode key = node.get("key");
+        if (key != null && key.isString() && !key.asString().isEmpty()) {
+            art.put("_lookup", key.asString());
+        }
+        acc.rawByType.computeIfAbsent(type, k -> new ArrayList<>()).add(art);
     }
 
     /** 单个工件的派生：读/下载事实、信号线程与消息、文件元数据与闸门、邮件附件。 */

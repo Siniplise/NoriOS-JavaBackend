@@ -225,12 +225,17 @@ ctx.registerTurnPolicy("cakeduel", gs -> ...);   // 覆盖"该谁动"
 ✅ dispatch 真执行（CartridgeRegistry 注册四个引擎；events + JSON-Pointer patches）
 ☐ runtime_transition 端到端联调（本地 WS 实链路回放）
 ☐ golden 回放等价（codenames/pictionary 无抓包帧，只能按前端 reducer 对照）
+✅ 四个卡带都走 LLM（LocalGameBrain + 四 TurnPlanner；cakeduel 整局实测她赢、chess/codenames 实测她接手）
+✅ 战报结构化（GameReport + 整局一条 + LLM 点评）
 ```
 
-### 第三步：桌面内容
+### 第三步：桌面内容 —— 🟡 工件通道已通，芯片未做
 ```
-☐ manifold.web 的 facts 逐项实现（邮件/文件/浏览器/消息……）
-☐ 芯片控制器（manifold.chip.*，注意 ChipPayloadSanitizer）
+✅ 工件通道（manifold.artifacts.request / fetch）：六类 artifact 都能按类型取原始 JSON
+✅ facts 投影（B1/B2）：manifold.web.state.facts 不再空、transition 带 /facts patch + factEmitted
+✅ 世界包解析补全：WorldPack 保留 display_path/mime/body_md/subject/from/… 原始工件
+☐ 芯片控制器（manifold.chip.*）——本地模式收到 manifold.chip.scan 需按 persona/chip.json 回 scan.result
+☐ 事实门控（未解锁的邮件/文件在数据层仍可请求，只靠前端不显示，见 WaitingTest H23）
 ```
 
 ### 第四步：删掉 4174

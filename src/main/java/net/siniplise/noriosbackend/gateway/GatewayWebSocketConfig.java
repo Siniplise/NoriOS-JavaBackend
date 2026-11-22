@@ -30,6 +30,8 @@ import org.springframework.web.reactive.socket.server.support.WebSocketHandlerAd
 @Configuration
 public class GatewayWebSocketConfig {
 
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(GatewayWebSocketConfig.class);
+
     @Bean
     public HandlerMapping arcadeWebSocketMapping(
             ObjectProvider<ArcadeWebSocketProxy> proxyProvider,
@@ -37,7 +39,8 @@ public class GatewayWebSocketConfig {
             ObjectProvider<CartridgeRegistry> registryProvider,
             ObjectProvider<net.siniplise.noriosbackend.app.SessionRuntime> sessionProvider,
             ObjectProvider<net.siniplise.noriosbackend.config.ConfigLoader.Loaded> configProvider,
-            ObjectProvider<net.siniplise.noriosbackend.arcade.turn.TurnPlannerRegistry> plannerProvider) {
+            ObjectProvider<net.siniplise.noriosbackend.arcade.turn.TurnPlannerRegistry> plannerProvider,
+            ObjectProvider<net.siniplise.noriosbackend.content.WorldPack> packProvider) {
 
         ArcadeMode mode = modeProvider.getIfAvailable();
         Map<String, WebSocketHandler> routes;
@@ -78,6 +81,15 @@ public class GatewayWebSocketConfig {
             LocalArcadeWebSocket local = new LocalArcadeWebSocket(
                     registry, sessionProvider.getIfAvailable(), brain,
                     LocalArcadeWebSocket.agentModeFromEnv(), commentator, agentPool::execute);
+            // 工件通道：把世界包里的原始工件交给本地运行时（邮件/文件/浏览器页...）。
+            // 没有世界包也照常挂载：请求会回 `ok:true, artifacts:[]`，不会卡住前端。
+            net.siniplise.noriosbackend.content.WorldPack pack = packProvider.getIfAvailable();
+            if (pack != null && pack.loaded()) {
+                local.attachArtifacts(pack);
+                log.info("arcade: 工件通道已装载（{} 类）", pack.artifactsByType().keySet());
+            } else {
+                log.warn("arcade: 没有可用的世界包，工件通道将只回空列表");
+            }
             routes = Map.of(
                     NoriPaths.WS_MAIN, local,
                     NoriPaths.WS_MEDIA, new LocalArcadeWebSocket.Media());

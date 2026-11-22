@@ -102,7 +102,7 @@ public final class CartridgeRuntime {
     }
 
     /** 前端快照：`{visibilityFenceId, headVersion, visibleVersion, state}`。 */
-    public ObjectNode snapshot() {
+    public synchronized ObjectNode snapshot() {
         ObjectNode runtime = MAPPER.createObjectNode();
         runtime.put("visibilityFenceId", fenceId);
         runtime.put("headVersion", headVersion);
@@ -112,7 +112,7 @@ public final class CartridgeRuntime {
     }
 
     /** 客户端 advance_visibility_fence：只会向前，且不超过 head。 */
-    public void advanceVisible(long requestedVersion) {
+    public synchronized void advanceVisible(long requestedVersion) {
         visibleVersion = Math.max(visibleVersion, Math.min(requestedVersion, headVersion));
     }
 
@@ -123,7 +123,7 @@ public final class CartridgeRuntime {
      *
      * @throws CommandRejected 规则拒绝（调用方回 `command_rejected`）
      */
-    public Commit dispatch(String actor, JsonNode cmd) {
+    public synchronized Commit dispatch(String actor, JsonNode cmd) {
         if (engine == null) {
             return new Commit(false, headVersion, null, MAPPER.createObjectNode());
         }
@@ -160,6 +160,57 @@ public final class CartridgeRuntime {
         log.debug("arcade: {} 提交 v{}（patches={}，events={}）",
                 cartridgeId, version, patches.size(), events.size());
         return new Commit(true, version, transition, reduced.result());
+    }
+
+    /**
+     * **无引擎卡带**的权威状态更新：后端自己就是这份 state 的权威（`manifold.web` 用）。
+     *
+     * <p>`manifold.web` 的状态不是游戏局面，而是「会话事实的投影」——facts 只在会话里变，
+     * 由 {@code SessionRuntime} 记账，这里把它同步成卡带 state 并产出**真实** transition：
+     * {@code patches} 走同一套 {@link JsonDiffs#topLevelPatch}，{@code events} 由调用方给
+     * （`factEmitted` / `factRetracted`），版本号 +1，前端 `onTransition` 才会重取 facts。
+     *
+     * <p>与 {@link #dispatch} 的区别：这里不经过 {@link CartridgeEngine}，也不执行客户端命令 ——
+     * 只用于「后端已经知道新状态」的推送，绝不替客户端伪造执行。
+     *
+     * @param events 可为 null；元素会被补上 `version/index`（与引擎路径一致）
+     */
+    public synchronized Commit commitState(String actor, ObjectNode cmd, ObjectNode newState, ArrayNode events) {
+        if (newState == null) {
+            throw new CommandRejected("newState is required");
+        }
+        ArrayNode patches = JsonDiffs.topLevelPatch(state, newState);
+        ArrayNode evs = events == null ? MAPPER.createArrayNode() : events;
+        if (patches.isEmpty() && evs.isEmpty()) {
+            return new Commit(false, headVersion, null, null);
+        }
+        long version = headVersion + 1;
+        for (int i = 0; i < evs.size(); i++) {
+            JsonNode event = evs.get(i);
+            if (!event.isObject()) {
+                throw new CommandRejected("transition event must be an object");
+            }
+            ObjectNode envelope = (ObjectNode) event;
+            envelope.put("version", version);
+            envelope.put("index", i);
+        }
+        ObjectNode transition = MAPPER.createObjectNode();
+        transition.put("actor", actor == null ? "system" : actor);
+        if (cmd != null) {
+            transition.set("cmd", cmd);
+        } else {
+            ObjectNode synthetic = MAPPER.createObjectNode();
+            synthetic.put("type", "system.setState");
+            transition.set("cmd", synthetic);
+        }
+        transition.set("patches", patches);
+        transition.set("events", evs);
+        state = newState;
+        headVersion = version;
+        visibleVersion = version;
+        log.debug("arcade: {} 直接提交 v{}（patches={}，events={}）",
+                cartridgeId, version, patches.size(), evs.size());
+        return new Commit(true, version, transition, null);
     }
 
     /** 测试用：直接设置版本（不要在生产路径用）。 */

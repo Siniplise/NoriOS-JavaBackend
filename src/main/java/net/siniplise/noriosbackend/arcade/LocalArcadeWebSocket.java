@@ -1,8 +1,13 @@
 package net.siniplise.noriosbackend.arcade;
 
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import net.siniplise.noriosbackend.arcade.cartridge.CartridgeEngine;
 import net.siniplise.noriosbackend.arcade.cartridge.CartridgeEngine.CommandRejected;
@@ -117,6 +122,28 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
      */
     private final Consumer<Runnable> agentRunner;
 
+    /**
+     * 工件通道的数据源：{@code manifold.artifacts.request/fetch} 从这里取。
+     *
+     * <p>为 null 表示世界包没配/没读到 —— 通道仍然应答，只是列表为空
+     * （{@code ok:true, artifacts:[]}），客户端不会卡在 loading。
+     */
+    private volatile net.siniplise.noriosbackend.content.ArtifactStore artifacts;
+
+    /**
+     * 已经同步进 {@code manifold.web.state.facts} 的事实集合。
+     *
+     * <p>会话事实的权威在 {@code SessionRuntime}/{@code LifecycleMachine}；这里只是一份投影缓存，
+     * 用来算「这一轮新增/撤回了哪些事实」以及避免重复提交。
+     */
+    private volatile Set<String> knownFacts = Set.of();
+
+    /** 串行化「提交 + 广播」：dispatch 与 facts 同步各有线程，版本号与帧顺序必须一致。 */
+    private final Object commitLock = new Object();
+
+    /** 合并并发的事实刷新请求（一次 snapshot 在途时，后续请求只标记一次）。 */
+    private final AtomicBoolean factsRefreshInFlight = new AtomicBoolean();
+
     public LocalArcadeWebSocket() {
         this(new CartridgeRegistry(), null);
     }
@@ -166,7 +193,7 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
         this.commentator = commentator;
         this.agentRunner = agentRunner == null ? Runnable::run : agentRunner;
         // 出生就带着这两个卡带，与上游真实行为一致（golden 的 world_joined 里就有）
-        mounted.put("manifold.web", CartridgeRuntime.stateless("manifold.web", manifoldState()));
+        mounted.put("manifold.web", CartridgeRuntime.stateless("manifold.web", manifoldState(knownFacts)));
         mounted.put("chat", CartridgeRuntime.stateless("chat", chatState()));
     }
 
@@ -254,10 +281,23 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
         }
         String type = node.path("type").asString("");
         switch (type) {
-            case "open_my_web_world" -> reply.accept(worldJoined(mediaGrant).toString());
-            case "mount_cartridge" -> mount(node, reply);
+            case "open_my_web_world" -> {
+                reply.accept(worldJoined(mediaGrant).toString());
+                // 连接建好后立刻把会话事实投影进来：world_joined 里的 facts 可能还是空的
+                // （快照是异步读的），随后的 runtime_transition 会补上。
+                requestFactsRefresh();
+            }
+            case "mount_cartridge" -> {
+                mount(node, reply);
+                requestFactsRefresh();
+            }
             case "unmount_cartridge" -> unmount(node, reply);
-            case "ping" -> reply.accept(pong().toString());
+            case "ping" -> {
+                reply.accept(pong().toString());
+                // 心跳顺带对齐一次事实：剧情钩子可能在两次客户端动作之间改 facts，
+                // 没有轮询的话 UI 会一直停在旧解锁状态。
+                requestFactsRefresh();
+            }
             case "open_media" -> {
                 // 媒体通道是独立 WS；这条只在主通道上表示"我要开音频"。
                 // 服务端音频我们还没实现，回一条 ack 表态即可。
@@ -265,15 +305,286 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
                 ack.put("type", "media_opened");
                 reply.accept(ack.toString());
             }
-            case "dispatch" -> handleDispatch(node, reply);
-            case "advance_visibility_fence" -> handleFence(node, reply);
-            case "event" -> {
-                // 上行 fact（剧情推进靠它）。多数 channel 上游也不回执，所以不回。
-                // 但必须留日志：否则"剧情不动"时无从判断是前端没发还是我们没接。
-                log.debug("arcade: 上行 event channel={}", node.path("channel").asString("?"));
+            case "dispatch" -> {
+                handleDispatch(node, reply);
+                requestFactsRefresh();
             }
+            case "advance_visibility_fence" -> handleFence(node, reply);
+            case "event" -> handleEvent(node, reply);
             default -> log.debug("arcade: 未处理的消息类型 {}（忽略，不断连）", type);
         }
+    }
+
+    // ── 工件 / 命令通道（event 帧）──────────────────────────────
+
+    /**
+     * 客户端的世界服务调用走 `event` 帧（`publishEvent`），不是 `dispatch`：
+     * `{type:"event", channel, cartridgeId?, requestId?, payload}`。
+     *
+     * <p>回包必须**带 `cartridgeId`**：客户端的 `RuntimeBinding.onEvent` 只收
+     * `r.cartridgeId === mountedCartridgeId` 的帧，少了这个字段会被静默丢掉
+     * （表现是 `[arcade/client] World service 'manifold.artifacts.request' timed out`）。
+     */
+    void handleEvent(JsonNode node, Consumer<String> reply) {
+        String channel = node.path("channel").asString("");
+        String requestId = node.path("requestId").asString("");
+        String cartridgeId = node.path("cartridgeId").asString("");
+        if (cartridgeId.isEmpty()) {
+            cartridgeId = "manifold.web";
+        }
+        JsonNode payload = node.get("payload");
+        switch (channel) {
+            case "manifold.artifacts.request" -> reply.accept(
+                    eventFrame("manifold.artifacts.response", cartridgeId, requestId,
+                            artifactsResponse(payload)).toString());
+            case "manifold.artifacts.fetch" -> reply.accept(
+                    eventFrame("manifold.artifacts.fetch.response", cartridgeId, requestId,
+                            fetchResponse(payload)).toString());
+            case "manifold.command.request" -> reply.accept(
+                    eventFrame("manifold.command.response", cartridgeId, requestId,
+                            commandResponse(payload)).toString());
+            default -> {
+                // 上行 fact（剧情推进靠它）。多数 channel 上游也不回执，所以不回。
+                // 但必须留日志：否则"剧情不动"时无从判断是前端没发还是我们没接。
+                log.debug("arcade: 上行 event channel={}（无本地实现，忽略）", channel.isEmpty() ? "?" : channel);
+            }
+        }
+        // 工件请求常常紧跟一条读命令（点开信 → 读 → 补偿事实）：刷一次对齐。
+        requestFactsRefresh();
+    }
+
+    /** `manifold.artifacts.request`：`{artifactType, where?}` → `{ok, artifacts:[...]}`。 */
+    private ObjectNode artifactsResponse(JsonNode payload) {
+        ObjectNode root = MAPPER.createObjectNode();
+        String type = payload == null ? "" : payload.path("artifactType").asString("");
+        if (type.isBlank()) {
+            root.put("ok", false);
+            root.put("error", "artifactType is required");
+            return root;
+        }
+        List<JsonNode> list = store().list(type, payload.get("where"));
+        ArrayNode arr = root.putArray("artifacts");
+        for (JsonNode artifact : list) {
+            arr.add(artifact);
+        }
+        root.put("ok", true);
+        return root;
+    }
+
+    /** `manifold.artifacts.fetch`：`{artifactType, lookup_key}` → `{ok, artifact}` / `{ok:false,status:404}`。 */
+    private ObjectNode fetchResponse(JsonNode payload) {
+        ObjectNode root = MAPPER.createObjectNode();
+        String type = payload == null ? "" : payload.path("artifactType").asString("");
+        String lookupKey = payload == null ? "" : payload.path("lookup_key").asString("");
+        if (type.isBlank() || lookupKey.isBlank()) {
+            root.put("ok", false);
+            root.put("status", 404);
+            root.put("body", "artifactType and lookup_key are required");
+            return root;
+        }
+        JsonNode artifact = store().fetch(type, lookupKey);
+        if (artifact == null) {
+            root.put("ok", false);
+            root.put("status", 404);
+            return root;
+        }
+        root.put("ok", true);
+        root.set("artifact", artifact);
+        return root;
+    }
+
+    /**
+     * `manifold.command.request`：本地只有 `client.emitFact` 是真实可执行的
+     * （它等价于一条 dispatch 的 emitFact：真正记账的是 {@code observeUpstreamFrame}）。
+     *
+     * <p>其它命令（如 `signal.daniel.verify`）本地没有实现，**明确回 ok:false**，
+     * 不假装成功 —— 让调用方走自己的失败分支，比回一个空 result 更难排查。
+     */
+    private ObjectNode commandResponse(JsonNode payload) {
+        ObjectNode root = MAPPER.createObjectNode();
+        String command = payload == null ? "" : payload.path("command").asString("");
+        if (command.isBlank()) {
+            root.put("ok", false);
+            root.put("error", "command is required");
+            return root;
+        }
+        if ("client.emitFact".equals(command)) {
+            String factId = payload.path("payload").path("factId").asString("");
+            if (factId.isBlank()) {
+                root.put("ok", false);
+                root.put("error", "payload.factId is required");
+                return root;
+            }
+            root.put("ok", true);
+            root.putObject("result").put("queued", true);
+            return root;
+        }
+        log.debug("arcade: 未实现的本地命令 {}（回 ok:false）", command);
+        root.put("ok", false);
+        root.put("error", "local backend does not implement command: " + command);
+        return root;
+    }
+
+    private ObjectNode eventFrame(String channel, String cartridgeId, String requestId, ObjectNode payload) {
+        ObjectNode frame = MAPPER.createObjectNode();
+        frame.put("type", "event");
+        frame.put("channel", channel);
+        frame.put("cartridgeId", cartridgeId);
+        if (requestId != null && !requestId.isEmpty()) {
+            frame.put("requestId", requestId);
+        }
+        frame.set("payload", payload);
+        return frame;
+    }
+
+    // ── facts 下发（B1/B2）──────────────────────────────────
+
+    /** 世界包 → store；没配世界包时给空 store（通道照常应答）。 */
+    private net.siniplise.noriosbackend.content.ArtifactStore store() {
+        net.siniplise.noriosbackend.content.ArtifactStore current = artifacts;
+        return current != null ? current : net.siniplise.noriosbackend.content.ArtifactStore.empty(worldId);
+    }
+
+    /** 装配工件通道（世界包加载成功时由 `GatewayWebSocketConfig` 调）。 */
+    public void attachArtifacts(net.siniplise.noriosbackend.content.WorldPack pack) {
+        attachArtifacts(net.siniplise.noriosbackend.content.ArtifactStore.from(pack, worldId));
+    }
+
+    public void attachArtifacts(net.siniplise.noriosbackend.content.ArtifactStore store) {
+        this.artifacts = store;
+    }
+
+    /** 本运行时的 worldId（工件 store 按它隔离）。 */
+    public String worldId() {
+        return worldId;
+    }
+
+    /**
+     * 异步对齐一次会话事实（B1/B2）。
+     *
+     * <p>为什么异步：{@code SessionRuntime.snapshot()} 只允许在会话 loop 线程上读，
+     * 而这里是 WS 的 receive 线程 —— 同步 `.join()` 会互相等死。
+     *
+     * <p>为什么合并：一帧客户端消息可能触发多条事实，连续刷新会产出多次
+     * {@code runtime_transition}（版本号乱跳、前端白白重取）。
+     */
+    void requestFactsRefresh() {
+        if (observer == null) {
+            return;
+        }
+        if (!factsRefreshInFlight.compareAndSet(false, true)) {
+            return;
+        }
+        try {
+            observer.snapshot().whenComplete((snap, err) -> {
+                factsRefreshInFlight.set(false);
+                if (err != null) {
+                    log.debug("arcade: 读会话事实失败（不影响协议）: {}", err.toString());
+                    return;
+                }
+                if (snap == null || snap.facts() == null) {
+                    return;
+                }
+                try {
+                    syncFacts(snap.facts());
+                } catch (RuntimeException e) {
+                    log.warn("arcade: facts 同步失败（不影响协议）: {}", e.toString());
+                }
+            });
+        } catch (RuntimeException e) {
+            factsRefreshInFlight.set(false);
+            log.debug("arcade: 提交事实刷新失败: {}", e.toString());
+        }
+    }
+
+    /**
+     * 把会话事实投影进 `manifold.web` 的 state，产出真实的 transition（B2）。
+     *
+     * <p>前端只认两件事：
+     * ① {@code transition.events} 里有 {@code factEmitted}/{@code factRetracted}
+     *    ⇒ 才重取 facts Set（`Cw(E)` 读 `state.facts`）；
+     * ② {@code manifold.facts.changed.changedArtifactTypes} ⇒ 按类型重拉工件。
+     * 所以 patch + event + 通知帧一个都不能少。
+     *
+     * <p>包可见：测试直接喂事实集合，不用起完整 SessionRuntime。
+     */
+    void syncFacts(Set<String> facts) {
+        CartridgeRuntime runtime = mounted.get("manifold.web");
+        if (runtime == null) {
+            return;
+        }
+        Set<String> next = new TreeSet<>(facts == null ? Set.of() : facts);
+        synchronized (commitLock) {
+            Set<String> prev = knownFacts;
+            if (prev.equals(next)) {
+                return;
+            }
+            ObjectNode newState = runtime.state().deepCopy();
+            ObjectNode factsNode = newState.putObject("facts");
+            for (String fact : next) {
+                factsNode.put(fact, true);
+            }
+            List<String> emitted = new ArrayList<>();
+            List<String> retracted = new ArrayList<>();
+            for (String fact : next) {
+                if (!prev.contains(fact)) {
+                    emitted.add(fact);
+                }
+            }
+            for (String fact : prev) {
+                if (!next.contains(fact)) {
+                    retracted.add(fact);
+                }
+            }
+            ArrayNode events = MAPPER.createArrayNode();
+            for (String fact : emitted) {
+                ObjectNode event = events.addObject();
+                event.put("type", "factEmitted");
+                event.put("fact", fact);
+            }
+            for (String fact : retracted) {
+                ObjectNode event = events.addObject();
+                event.put("type", "factRetracted");
+                event.put("fact", fact);
+            }
+            ObjectNode cmd = MAPPER.createObjectNode();
+            cmd.put("type", "system.setState");
+            CartridgeRuntime.Commit commit = runtime.commitState("system", cmd, newState, events);
+            knownFacts = next;
+            if (!commit.committed()) {
+                return;
+            }
+            broadcast(transitionMessage("manifold.web", commit));
+            broadcast(fenceMessage("manifold.web", runtime));
+            broadcast(factsChangedMessage(emitted, retracted, next));
+            log.debug("arcade: facts 同步 v{}（+{} -{}，共 {}）",
+                    commit.version(), emitted.size(), retracted.size(), next.size());
+        }
+    }
+
+    /** `manifold.facts.changed`：客户端拿它决定要不要按类型重拉工件。 */
+    private ObjectNode factsChangedMessage(List<String> emitted, List<String> retracted, Set<String> snapshot) {
+        ObjectNode payload = MAPPER.createObjectNode();
+        ArrayNode em = payload.putArray("emitted");
+        emitted.forEach(em::add);
+        ArrayNode re = payload.putArray("retracted");
+        retracted.forEach(re::add);
+        ObjectNode snap = payload.putObject("snapshot");
+        for (String fact : snapshot) {
+            snap.put(fact, true);
+        }
+        LinkedHashSet<String> types = new LinkedHashSet<>();
+        for (String fact : emitted) {
+            types.addAll(net.siniplise.noriosbackend.content.ArtifactHooks.artifactTypesFor(fact));
+        }
+        for (String fact : retracted) {
+            types.addAll(net.siniplise.noriosbackend.content.ArtifactHooks.artifactTypesFor(fact));
+        }
+        if (!types.isEmpty()) {
+            ArrayNode arr = payload.putArray("changedArtifactTypes");
+            types.forEach(arr::add);
+        }
+        return eventFrame("manifold.facts.changed", "manifold.web", "", payload);
     }
 
     void mount(JsonNode node, Consumer<String> reply) {
@@ -364,25 +675,29 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
             }
         }
         CartridgeRuntime.Commit commit;
-        try {
-            commit = runtime.dispatch(actor, cmd);
-        } catch (CommandRejected rejected) {
-            reply.accept(dispatchFailure(cartridgeId, requestId, runtime.headVersion(),
-                    rejected.getMessage(), "command_rejected").toString());
-            return;
-        } catch (RuntimeException e) {
-            log.error("arcade: {} dispatch 内部错误: {}", cartridgeId, e.toString());
-            reply.accept(dispatchFailure(cartridgeId, requestId, runtime.headVersion(),
-                    "Local runtime dispatch error", "dispatch_error").toString());
-            return;
-        }
-        // 顺序与 upstream 一致：先广播 transition + fence，再回 ack。
-        // 这一轮（他这一步 + 她随后的几步）的事件按顺序收进 collected，最后合成一份战报。
         ArrayNode collected = MAPPER.createArrayNode();
-        if (commit.committed()) {
-            broadcast(transitionMessage(cartridgeId, commit));
-            broadcast(fenceMessage(cartridgeId, runtime));
-            copyEvents(commit.transition(), collected);
+        // 提交与广播放在同一把锁里：facts 同步可能同时在另一条线程上提交
+        // `manifold.web`，两者若交错，前端会先收到 v2 再收到 v1（版本回退/丢 patch）。
+        synchronized (commitLock) {
+            try {
+                commit = runtime.dispatch(actor, cmd);
+            } catch (CommandRejected rejected) {
+                reply.accept(dispatchFailure(cartridgeId, requestId, runtime.headVersion(),
+                        rejected.getMessage(), "command_rejected").toString());
+                return;
+            } catch (RuntimeException e) {
+                log.error("arcade: {} dispatch 内部错误: {}", cartridgeId, e.toString());
+                reply.accept(dispatchFailure(cartridgeId, requestId, runtime.headVersion(),
+                        "Local runtime dispatch error", "dispatch_error").toString());
+                return;
+            }
+            // 顺序与 upstream 一致：先广播 transition + fence，再回 ack。
+            // 这一轮（他这一步 + 她随后的几步）的事件按顺序收进 collected，最后合成一份战报。
+            if (commit.committed()) {
+                broadcast(transitionMessage(cartridgeId, commit));
+                broadcast(fenceMessage(cartridgeId, runtime));
+                copyEvents(commit.transition(), collected);
+            }
         }
         reply.accept(dispatchSuccess(cartridgeId, requestId, runtime.headVersion(),
                 commit.committed(), commit.result()).toString());
@@ -763,8 +1078,21 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
      * （`chip.heat`、`gameStats`、`idle.*` 之类），缺了会直接抛。
      */
     static ObjectNode manifoldState() {
+        return manifoldState(Set.of());
+    }
+
+    /**
+     * 桌面卡带的初始状态，{@code facts} 由调用方给（B1）。
+     *
+     * <p>构造时还读不到会话（{@code SessionRuntime.snapshot()} 是异步的），所以先给空集；
+     * 连接建立后由 {@link #requestFactsRefresh()} 补成真实集合。
+     */
+    static ObjectNode manifoldState(Set<String> facts) {
         ObjectNode st = MAPPER.createObjectNode();
-        st.putObject("facts");
+        ObjectNode factsNode = st.putObject("facts");
+        for (String fact : new TreeSet<>(facts == null ? Set.of() : facts)) {
+            factsNode.put(fact, true);
+        }
         ObjectNode vars = st.putObject("variables");
         vars.put("signalTempPassword", "sig-000-00");
         vars.put("signalSeed", "wi_" + LocalArcadeController.newWorldId());
@@ -810,8 +1138,12 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
      *
      * @return 已知形状的 state；不认识的卡带返回空对象（调用方会 warn）
      */
-    static ObjectNode initialStateFor(String cartridgeId) {
+    ObjectNode initialStateFor(String cartridgeId) {
         return switch (cartridgeId) {
+            // 桌面/聊天重挂载时也要给完整形状：`{}` 会让前端读 `state.facts` 时崩，
+            // 而且重新挂载本不该把变量与已解锁事实清空。
+            case "manifold.web" -> manifoldState(knownFacts);
+            case "chat" -> chatState();
             case "chess" -> chessIdle();
             case "pictionary" -> pictionaryIdle();
             case "codenames" -> codenamesIdle();

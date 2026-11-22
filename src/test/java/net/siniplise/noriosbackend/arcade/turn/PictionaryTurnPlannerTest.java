@@ -5,6 +5,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import java.nio.charset.StandardCharsets;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import net.siniplise.noriosbackend.arcade.CartridgeRuntime;
+import net.siniplise.noriosbackend.arcade.cartridge.PictionaryEngine;
 import net.siniplise.noriosbackend.game.GameTurnRequest;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
@@ -65,7 +67,8 @@ class PictionaryTurnPlannerTest {
         pinyin.addArray().add("j").add("ing");
         pinyin.addArray().add("y").add("u");
         ObjectNode roles = round.putObject("roles");
-        roles.put("drawer", "agent".equals(guesser) ? "agent" : "player");
+        // 引擎 roles()：drawer 与 guesser 恒互斥（第一位画者恒为玩家，之后每轮互换）
+        roles.put("drawer", "agent".equals(guesser) ? "player" : "agent");
         roles.put("guesser", guesser);
         round.put("status", roundStatus);
         round.put("noriRedrawEpoch", 0);
@@ -89,6 +92,32 @@ class PictionaryTurnPlannerTest {
         points.addObject().put("x", 0.2).put("y", 0.5);
         points.addObject().put("x", 0.8).put("y", 0.5);
         return batch;
+    }
+
+    /**
+     * 她画、玩家猜的局面（引擎第 2/4 轮的正常轮换）。
+     *
+     * @param redrawEpoch 本轮已重画次数；{@code >= 1} 表示这一轮催过了
+     * @param lastGuess   引擎写的 {@code round.lastGuess}，{@code null} 表示还没人猜
+     */
+    private static ObjectNode drawerState(int redrawEpoch, ObjectNode lastGuess) {
+        ObjectNode state = cardState("player", "PLAYING", "active");
+        ObjectNode round = (ObjectNode) state.get("gameState").get("round");
+        round.put("noriRedrawEpoch", redrawEpoch);
+        if (lastGuess != null) {
+            round.set("lastGuess", lastGuess);
+        }
+        return state;
+    }
+
+    /** 引擎 {@code submitGuess} 落在 {@code round.lastGuess} 上的那一份。 */
+    private static ObjectNode lastGuess(String text, boolean correct) {
+        ObjectNode node = MAPPER.createObjectNode();
+        node.put("by", "player");
+        node.put("text", text);
+        node.put("atMs", 2L);
+        node.put("correct", correct);
+        return node;
     }
 
     // ── 该不该问 ───────────────────────────────────────────────────────
@@ -116,10 +145,53 @@ class PictionaryTurnPlannerTest {
     }
 
     @Test
-    @DisplayName("玩家是猜方（她在画）⇒ 空，本轮不做她画的另一侧")
-    void emptyWhenPlayerGuesses() {
-        assertThat(planner.plan(TurnContext.of(cardState("player", "PLAYING", "active"))
-                .withImage(PNG_BYTES))).isEmpty();
+    @DisplayName("她在画、还没人猜 ⇒ 空：开局直接让前端播画，不问她")
+    void emptyWhenSheDrawsAndNobodyGuessedYet() {
+        assertThat(planner.plan(TurnContext.of(drawerState(0, null)).withImage(PNG_BYTES))).isEmpty();
+    }
+
+    @Test
+    @DisplayName("她画、他刚猜错 ⇒ 有请求：legal 只有 redraw/wait，不带图、不是 clueMode")
+    void plansRedrawWhenHeGuessedWrong() {
+        var ctx = TurnContext.of(drawerState(0, lastGuess("鲨鱼", false)))
+                .withDirective("再画清楚点");
+
+        var plan = planner.plan(ctx);
+
+        assertThat(plan).isPresent();
+        GameTurnRequest req = plan.get();
+        assertThat(req.game()).isEqualTo("pictionary");
+        assertThat(req.legalIds()).as("她画时的全部合法动作").containsExactly("redraw", "wait");
+        assertThat(req.maxActions()).isEqualTo(1);
+        assertThat(req.clueMode()).as("clueMode 是森林寻宝给词用的").isFalse();
+        assertThat(req.image()).as("题目在她手里，不用画布").isNull();
+        assertThat(req.directive()).isEqualTo("再画清楚点");
+        assertThat(req.observation())
+                .as("要告诉她题目和他猜错的词")
+                .contains("你在画", "鲸鱼", "鲨鱼");
+    }
+
+    @Test
+    @DisplayName("她画、本轮已重画过 ⇒ 空：noriRedraw 是 committed 的，没有这道闸就会连步重画")
+    void emptyWhenSheAlreadyRedrewThisRound() {
+        assertThat(planner.plan(TurnContext.of(drawerState(1, lastGuess("鲨鱼", false))))).isEmpty();
+        assertThat(planner.plan(TurnContext.of(drawerState(3, lastGuess("鲨鱼", false))))).isEmpty();
+    }
+
+    @Test
+    @DisplayName("她画、他猜对了 ⇒ 空（status 也已经是 solved）")
+    void emptyWhenHeGuessedRightWhileSheDraws() {
+        assertThat(planner.plan(TurnContext.of(drawerState(0, lastGuess("鲸鱼", true))))).isEmpty();
+        assertThat(planner.plan(TurnContext.of(
+                cardState("player", "PLAYING", "solved").deepCopy()))).isEmpty();
+    }
+
+    @Test
+    @DisplayName("她既不是画者也不是猜者（脏/旁观局面）⇒ 空")
+    void emptyWhenSheIsNeither() {
+        ObjectNode state = cardState("player", "PLAYING", "active");
+        ((ObjectNode) state.get("gameState").get("round").get("roles")).put("drawer", "player");
+        assertThat(planner.plan(TurnContext.of(state).withImage(PNG_BYTES))).isEmpty();
     }
 
     @Test
@@ -192,6 +264,26 @@ class PictionaryTurnPlannerTest {
     }
 
     @Test
+    @DisplayName("画者回复 actions=[\"redraw\"] ⇒ noriRedraw（引擎 switch 认的那个 type，且只带 type）")
+    void toCommandRedraw() {
+        var cmd = planner.toCommand(reply(
+                "{\"ok\":true,\"actions\":[\"redraw\"],\"lines\":[\"我重画一遍。\"]}"));
+
+        assertThat(cmd).isPresent();
+        ObjectNode node = cmd.get();
+        assertThat(node.path("type").asString()).isEqualTo("noriRedraw");
+        assertThat(node.size()).as("别塞引擎不认的字段").isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("画者回复 actions=[\"wait\"] ⇒ 空：她明确选择不动")
+    void toCommandWaitDoesNothing() {
+        assertThat(planner.toCommand(reply("{\"ok\":true,\"actions\":[\"wait\"]}"))).isEmpty();
+        assertThat(planner.toCommand(reply("{\"ok\":true,\"actions\":[\"wait\",\"redraw\"]}")))
+                .as("先命中者胜：wait 在前就不动").isEmpty();
+    }
+
+    @Test
     @DisplayName("没有可执行动作 / ok 非 true / 只有占位 id ⇒ 空")
     void emptyWhenNothingExecutable() {
         assertThat(planner.toCommand(reply("{\"ok\":true,\"actions\":[]}"))).as("空数组").isEmpty();
@@ -214,6 +306,47 @@ class PictionaryTurnPlannerTest {
 
         assertThat(cmd).isPresent();
         assertThat(cmd.get().path("text").asString()).hasSize(50);
+    }
+
+    // ── 命令形状 ↔ 引擎 ───────────────────────────────────────────────
+
+    private static ObjectNode cmd(String type) {
+        ObjectNode c = MAPPER.createObjectNode();
+        c.put("type", type);
+        return c;
+    }
+
+    @Test
+    @DisplayName("端到端：她画的一拍 → noriRedraw → 引擎接受（committed、epoch+1），再问就空")
+    void redrawIsAcceptedByEngineAndStopsAfterOneStep() {
+        CartridgeRuntime runtime = CartridgeRuntime.of(new PictionaryEngine());
+        runtime.dispatch("player", cmd("startSession"));
+        // 第 1 轮她是猜方（引擎：第一位画者恒为玩家）；跳过它，第 2 轮才是她画
+        runtime.dispatch("player", cmd("skipRound"));
+        runtime.dispatch("player", cmd("startNextRound"));
+        assertThat(runtime.state().path("gameState").path("round").path("roles").path("drawer").asString())
+                .as("第 2 轮 role 互换 ⇒ 她是画者").isEqualTo("agent");
+
+        // 玩家猜错一次；用拉丁字母保证 zh 的"子串包含"判定必然不命中
+        ObjectNode guess = cmd("submitGuess");
+        guess.put("text", "abc");
+        assertThat(runtime.dispatch("player", guess).result().path("correct").asBoolean()).isFalse();
+
+        assertThat(planner.plan(TurnContext.of(runtime.state())))
+                .as("他猜错了 ⇒ 轮到她决定要不要重画").isPresent();
+
+        var command = planner.toCommand(reply("{\"ok\":true,\"actions\":[\"redraw\"]}"));
+        assertThat(command).isPresent();
+
+        CartridgeRuntime.Commit commit = runtime.dispatch("agent", command.get());
+        assertThat(commit.committed()).as("noriRedraw 改 state 且有事件").isTrue();
+        assertThat(commit.result().path("epoch").asInt()).isEqualTo(1);
+        assertThat(runtime.state().path("gameState").path("round").path("noriRedrawEpoch").asInt())
+                .as("state 真的进了 epoch").isEqualTo(1);
+
+        assertThat(planner.plan(TurnContext.of(runtime.state())))
+                .as("本轮已重画 ⇒ 不再问她，runAgentTurns 的连步循环在这一步退出")
+                .isEmpty();
     }
 
     // ── 注册 ──────────────────────────────────────────────────────────

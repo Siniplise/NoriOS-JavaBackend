@@ -259,3 +259,25 @@ PromptBlocks 10、PromptBuilder 7、StandardMemory 7、Consolidator 10）。
 2. `applyGameAffect` 仍无 Java 实现（`/game-turn` 传 null）——战报路径靠 `consolidate(source=report)` 补。
 3. 自答模式丢掉了 `ChatGate` 的摸头/摸尾巴固定台词（`PersonaService` 没有等价分支）。
 4. 自答模式的 `usage` 恒 0（见 `docs/WaitingTest.md` H15）。
+
+### 8.6 S5 清单：删 25503 要动哪些地方（未执行，等实测）
+
+现在默认仍是"转发 25503"，所以下面每一处都还在用。切默认之前先跑够一轮真实使用，
+然后按这个顺序改（从外到内，每步都能单独回滚）：
+
+| # | 位置 | 现在 | 改法 | 风险 |
+|---|---|---|---|---|
+| 1 | `src/main/resources/config/nori-backend.json:11` | `upstreams.persona: http://127.0.0.1:25503` | 改成空串（本地实现），或指向 `http://127.0.0.1:4183` | 空串时 `HttpPersonaClient` 必须能优雅禁用，不能每次请求都报连接失败 |
+| 2 | `tools/start-all.sh:192-204` | 起 `node n_llm.js`（25503） | 整段删掉；`status`/`--stop` 里的 `persona` 一起删 | 用户已经习惯 `start-all.sh` 一键起，删了要确认没别的脚本依赖 |
+| 3 | `chat/NoriChatController` | 转发 25503 | 默认排除它（`@ConditionalOnProperty` 的 `matchIfMissing` 改 false） | **这是行为切换点**，必须与第 4 步一起做 |
+| 4 | `persona/web/PersonaChatController` | `self-chat=true` 才启用 | 改成 `matchIfMissing=true` | 同上；切过去会失去 `ChatGate` 的摸头/摸尾巴固定台词 |
+| 5 | `persona/HttpPersonaClient` | 全量转发客户端 | 保留但加 `@ConditionalOnProperty`，只在 `self-chat=false` 时装配 | 还有 `/nori-scriptline`、`/game-note` 等调用点，删之前要 grep 全量 |
+| 6 | `gateway/HttpReverseProxy` | `/v1/*` 与 `PERSONA_PATHS` 前缀转发 | 本地已实现，改成"先问本地、未命中的才转发" | 别忘了"漏登记白名单的表现是 502"（H14） |
+| 7 | `app/NoriBackendApplication` 启动日志 | `upstreams: … persona=http://127.0.0.1:25503` | 去掉 persona 那一项 | 纯日志 |
+| 8 | `docs/` 多处 | 都把 25503 当活组件 | 加"已由 Java 承接"标注 | 文档漂移比代码漂移更烦人 |
+
+**`HttpPersonaClient` 的调用点（删之前必须逐个确认）**：
+`chat/NoriChatController`、`persona/web/PersonaStateController` 的 `/nori-scriptline` 与 `/game-note`、
+`app/SessionConfig` 的装配、`game/HttpGameBrain` 的 `game-turn`。
+
+**不建议一次全删**：先跑 `self-chat=true` 一周，再删脚本；否则出问题连回退路径都没了。

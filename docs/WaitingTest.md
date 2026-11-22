@@ -14,8 +14,9 @@
 | A2 | cakeduel 整局 | `python3 tools/arcade_probe.py 4290 cakeduel --play` | 21/21，她赢或输一整局，战报 1 条 | 战报文件 `build/arcade-reports/game-report.jsonl` |
 | A3 | 战报落盘 | 上面跑完 `wc -l build/arcade-reports/game-report.jsonl` | 一局一行（不是一步一行） | `GameReportFactory.endsGame` |
 | A4 | 战报点评第一人称 | 看日志 `她说（战报）——` | 说"我/他"，不自称第三人称 | `GameCommentator.SYSTEM` |
-| A5 | **pictionary 她"画"** | 未实现 | — | 需要出图链路，见 H1 |
-| A6 | pictionary 她"猜" | 需玩家先画一笔或她画 | 她猜 `submitGuess` | 由 `PictionaryTurnPlannerTest` 11 例盖住，真机未测 |
+| A5 | **pictionary 她"画"** | ✅ Java 侧已实现（`noriRedraw`，画本身由前端 `NoriAutoDrawer` 播放画稿动画） | 他猜错一次后她可催重画（每轮上限 1 次） | 真机未测：需确认前端 `noriRedrawEpoch` 依赖真的会重播，见 H1 |
+| A6 | pictionary 她"猜" | 需玩家先画一笔或她画 | 她猜 `submitGuess` | 由 `PictionaryTurnPlannerTest` 18 例盖住，真机未测 |
+| A8 | **本地工件通道** | ✅ 实测 `python3 tools/artifacts_probe.py 4290 mail` → 9 PASS / 0 FAIL | 15 封邮件可取正文、`fetch` 带 `body_md`、未知 id 回 `ok:false` | 世界包 6 类共 426 条；`browser_page` 359 条单次响应 ~11 MB 未设上限（H22） |
 | A7 | 浏览器真机整局 | 开 4290，进桌面 → 开游戏 → 真玩一局 | 她按 LLM 决策应对、不卡 | 前端 `isMyTurn` 与本地规则是否一致（HANDOFF §5 坑表） |
 
 ## B · 25503 人格硬化（C/P0-2/P0-3/F/P1）
@@ -83,7 +84,7 @@
 
 ## H · 可疑点（随手记，实测时修）
 
-- **H1** pictionary 她"画"没有链路：`PictionaryTurnPlanner` 只处理"她是猜的人"；当她是画的人时需要出图（Node 版走 `nori_redraw`），Java 侧没有对应实现。
+- **H1（已解决，2026-11-22）** pictionary 她"画"：Node 后端根本没有"她画"分支（`nori_game.js:2193 picTick()` 只要不是猜者就早退；`noriRedraw` 全树从未被 Node 发过）。**画是前端画的**——`GameScreen-*.js` 的 `NoriAutoDrawer` 按 `round.drawingId` 从 `pictionary/drawings.json` 查预设画稿逐笔播放；`submitStrokeBatch` 在前端 reducer 里硬拒 agent（"Only player can submit strokes"），Java 引擎同样只收 `player`。所以 Java 侧唯一合法的动作就是 `noriRedraw`（`noriRedrawEpoch + 1` → 前端重播），已实现于 `PictionaryTurnPlanner#planRedraw`，每轮上限 1 次防死循环。画稿覆盖度已核对：`drawings.json` 345 key 与引擎词库 zh/en 各 325 条 drawingId 零缺失。
 - ~~**H2** `speech/SpeechService` 与 `SessionRuntime` 的 `tts.synthesize32k` 是两套平行实现~~ → ✅ 已删（2026-11-22），漂移证据见 `docs/TTS_JAVA_DIRECT.md` §8。
 - **H3** codenames 的 PRNG 用 `java.util.Random(seed)`，上游是 `HV(seed)` ⇒ **精确局面不一致**；只有 `restore` 能复现特定局。
 - **H4** pictionary 缺繁转简；`played` 桌面 facts 未做；半角 `!` 归一化照抄了前端（可能本来就是个 bug）。
@@ -101,3 +102,8 @@
 - **H16** `/v1/chat/completions` 收到 `stream:true` 也返回**整段 JSON**，不是 SSE `data:` 分块。与 Node 版一致（Node 也没实现流式），不是回归；但前端若哪天要逐字打字效果，这是拦路虎。
 - **H17** `/v1/models` 两种模式返回不同：转发模式 1 条（`owned_by:"nori-backend"`），自答模式 2 条（`deepseek-chat` + `deepseek-v4-pro`，`owned_by:"nori"`）。目前没有消费者因此出错，但切开关前要确认前端不把它当稳定契约。
 - **H18** 冒烟用的 `--nori.persona.self-chat=true` 只验证了"能切"，没验证"切过去后摸头/摸尾巴固定台词"——那些在 `ChatGate` 里，走 Java 自答就没了（`PersonaService` 没有等价分支）。要不要补进 `PersonaService` 是个产品决定。
+- **H19** `SessionRuntime.sendArtifactInvalidate`（`app/SessionRuntime.java:676-681`）手拼的 `manifold.artifacts.invalidated` 帧**缺 `cartridgeId`**，前端 `RuntimeBinding.onEvent` 会静默丢弃。禁改文件，暂未修；本地模式靠 `manifold.facts.changed` 替代。
+- **H20** facts 刷新只在收到上行帧时触发（`open_my_web_world`/`mount`/`ping`/`dispatch`/`event`），**没有服务端定时器**：玩家纯挂机时剧情新解锁的事实要等下一次上行才到 UI。
+- **H21** 本地 `manifold.web` 的 `system.setState`（facts 投影）走 `commitState`，诚实回 `committed:true`；但 EXIT 文档说的"回执失败重试"在当前 bundle 不成立（前端把 `committed:false` 视作 `handled_noop`），所以 B3 维持原样没改。
+- **H22** `manifold.artifacts.request` 里 `browser_page` 全量响应约 **11 MB**，未设字节上限（靠前端单页 `fetch` 规避）。真实世界包 359 条 browser_page。
+- **H23** 本地模式五类 artifact 里 `mail/file/signal_thread/signal_message` 通道已通但**未做事实门控**（本地没有 surface 时间轴，交给客户端按 facts 过滤），意味着"还没解锁的信"在数据层是可以被请求到的——只靠前端不显示。

@@ -76,6 +76,25 @@ public class SessionConfig {
         return new ChatGate(table);
     }
 
+    /**
+     * 世界包：工件通道（{@code manifold.artifacts.*}）与内容层补偿共用同一份索引。
+     *
+     * <p>以前它只在 {@link #sessionRuntime} 内部 new 一次，WS 拿不到 ——
+     * 于是本地模式没有任何工件可发。做成 bean 后两个装配点共享同一份解析结果
+     * （12 MB 的包不值得读两遍）。
+     *
+     * <p>没配 {@code paths.worldPack} 或读失败时返回空包（{@link WorldPack#loaded()} 为 false），
+     * 不阻断启动。
+     */
+    @Bean
+    public net.siniplise.noriosbackend.content.WorldPack worldPack(ConfigLoader.Loaded loaded) {
+        String packPath = loaded.config().paths().worldPack();
+        if (packPath == null || packPath.isBlank()) {
+            return new net.siniplise.noriosbackend.content.WorldPack(null);
+        }
+        return new net.siniplise.noriosbackend.content.WorldPack(java.nio.file.Path.of(packPath));
+    }
+
     @Bean
     public SessionRuntime sessionRuntime(TtsClient tts, MediaHub media, ScriptTable table,
                                          PersonaClient persona, ScriptStateStore scriptStore,
@@ -83,7 +102,8 @@ public class SessionConfig {
                                          net.siniplise.noriosbackend.game.GameBrain gameBrain,
                                          ConfigLoader.Loaded loaded,
                                          net.siniplise.noriosbackend.save.AccountStore accounts,
-                                         net.siniplise.noriosbackend.save.MemoryStore memories) {
+                                         net.siniplise.noriosbackend.save.MemoryStore memories,
+                                         net.siniplise.noriosbackend.content.WorldPack pack) {
         SessionRuntime runtime = new SessionRuntime("main", tts, media, table, persona, scriptStore,
                 upstream, gameBrain);
         var script = loaded.config().script();
@@ -92,12 +112,8 @@ public class SessionConfig {
         runtime.attachAccounts(accounts);
         runtime.attachMemories(memories);
         // 内容层：工件失效通知 + 归档卷恢复。世界包没配就等于这两件事不做（不报错）
-        String packPath = loaded.config().paths().worldPack();
-        if (packPath != null && !packPath.isBlank()) {
-            var pack = new net.siniplise.noriosbackend.content.WorldPack(java.nio.file.Path.of(packPath));
-            if (pack.loaded()) {
-                runtime.attachContent(new net.siniplise.noriosbackend.content.ArtifactHooks(pack));
-            }
+        if (pack.loaded()) {
+            runtime.attachContent(new net.siniplise.noriosbackend.content.ArtifactHooks(pack));
         }
         return runtime;
     }

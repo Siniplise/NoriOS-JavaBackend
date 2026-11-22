@@ -1,6 +1,9 @@
 package net.siniplise.noriosbackend.arcade.turn;
 
 import java.util.Base64;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import net.siniplise.noriosbackend.game.GameTurnReply;
 import net.siniplise.noriosbackend.game.GameTurnRequest;
@@ -13,10 +16,22 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * 你画我猜的「猜词」侧翻译器：本地局面 + 画布 → {@code /game-turn} 请求；
- * 回复 → {@code submitGuess}。
+ * 你画我猜的回合翻译器，她这一侧的两副面孔都在这里：
+ * <ul>
+ *   <li><b>她猜</b>（{@code round.roles.guesser == "agent"}）：局面 + 画布 → 请求；回复 → {@code submitGuess}；</li>
+ *   <li><b>她画</b>（{@code round.roles.drawer == "agent"}）：只能决定<b>要不要重画</b>；
+ *       回复 → {@code noriRedraw}（或什么都不做）。</li>
+ * </ul>
  *
- * <p>本轮只管<b>她猜</b>；{@code noriRedraw}（她画）不在这个类的范围内。
+ * <h2>她画的时候为什么没有"给笔画"这条命令</h2>
+ * 上游只让玩家交笔画：前端 reducer 的原文是 {@code "Only player can submit strokes"}
+ * （{@code GameScreen-*.js} 的 {@code submitStrokeBatch}，EXE 里同一句在 {@code 65176100}），
+ * 本地 {@code PictionaryEngine#submitStrokeBatch} 同样硬性要求 {@code actor == "player"}。
+ * 她那一侧的画是<b>前端</b>的 {@code NoriAutoDrawer} 按 {@code round.drawingId} 从
+ * {@code /pictionary/drawings.json} 播放的画稿动画（它挂在 {@code DrawingView} 里，
+ * 条件 {@code active && drawer === 'agent' && drawingId}）。
+ * 所以后端对她这侧唯一的合法动作就是 {@code noriRedraw} —— 一个"清空画布、从头再播一遍"
+ * 的信号（{@code round.noriRedrawEpoch + 1}，前端 effect 依赖里确实带着它）。
  *
  * <h2>三处别猜，要按真实来源来</h2>
  * <ol>
@@ -56,6 +71,22 @@ public class PictionaryTurnPlanner implements TurnPlanner {
     /** {@code submitGuess.text} 的上限，与 {@code GameDriverService#onPicReply} 一致。 */
     private static final int MAX_GUESS_CHARS = 50;
 
+    private static final String ROLE_AGENT = "agent";
+
+    /** 她画时的合法动作 id（**不是**命令名，映射见 {@link #toCommand}）。 */
+    static final String ACTION_REDRAW = "redraw";
+    static final String ACTION_WAIT = "wait";
+
+    /**
+     * 一轮里最多催几次重画。
+     *
+     * <p>{@code noriRedraw} 改 state（{@code noriRedrawEpoch + 1}）并带事件 ⇒ 运行时回
+     * {@code committed:true}，{@code runAgentTurns} 会接着<b>再问她一次</b>。没有这个上限就是
+     * 死循环：每步都重画，前端动画被反复清空重播，玩家永远看不到画完的那一刻。
+     * 达到上限后 {@link #plan} 返回空，循环自然退出。
+     */
+    private static final int MAX_REDRAWS_PER_ROUND = 1;
+
     private static final JsonMapper MAPPER = JsonMapper.builder().build();
 
     @Override
@@ -71,6 +102,12 @@ public class PictionaryTurnPlanner implements TurnPlanner {
         JsonNode gameState = gameStateOf(ctx.state());
         if (gameState == null || !gameState.isObject() || !roundPlayable(gameState)) {
             return Optional.empty();
+        }
+
+        // 画者分支在画布之前：她画的时候手里有题目，不需要看图，也不用渲染 PNG。
+        JsonNode round = gameState.get("round");
+        if (ROLE_AGENT.equals(TurnContext.text(round.path("roles"), "drawer"))) {
+            return planRedraw(round, ctx.directive());
         }
 
         PictionaryBoard board = restoreBoard(ctx.state(), gameState);
@@ -110,6 +147,19 @@ public class PictionaryTurnPlanner implements TurnPlanner {
         if (parsed == null) {
             return Optional.empty();
         }
+        // 猜词的回复一定带答案词（clue.word）；没有它才可能是她画那一侧的动作。
+        // toCommand 拿不到 state，这条"有没有答案"就是区分两副面孔的可靠依据。
+        if (!hasAnswerWord(parsed)) {
+            String action = drawerActionOf(parsed.actions());
+            if (action != null) {
+                if (!ACTION_REDRAW.equals(action)) {
+                    return Optional.empty();   // wait：她明确选择不动
+                }
+                ObjectNode cmd = MAPPER.createObjectNode();
+                cmd.put("type", "noriRedraw");
+                return Optional.of(cmd);
+            }
+        }
         String guess = PictionaryPosition.guessOf(parsed);
         if (guess == null || guess.isBlank()) {
             return Optional.empty();
@@ -118,6 +168,95 @@ public class PictionaryTurnPlanner implements TurnPlanner {
         cmd.put("type", "submitGuess");
         cmd.put("text", guess.length() > MAX_GUESS_CHARS ? guess.substring(0, MAX_GUESS_CHARS) : guess);
         return Optional.of(cmd);
+    }
+
+    // ── 她画 ──────────────────────────────────────────────────────────
+
+    /**
+     * 她当画者的一拍：只在**他刚猜错、且本轮还没重画过**时才给她一次决定权。
+     *
+     * <p>两个闸门各自挡一种坏结果：
+     * <ol>
+     *   <li>还没人猜（开局）或他刚猜对 ⇒ 不问她。开局就问一次等于每轮白烧一次推理；
+     *       而且这时重画只会把刚开始播放的动画打断。</li>
+     *   <li>本轮已重画过（{@code noriRedrawEpoch >= 1}）⇒ 不问她。见
+     *       {@link #MAX_REDRAWS_PER_ROUND}：{@code noriRedraw} 是 committed 的，
+     *       不设上限会被 {@code runAgentTurns} 连步触发。</li>
+     * </ol>
+     *
+     * <p><b>不提供"跳过这一轮"</b>：{@code skipRound} 对她这个画者虽然合法，但让模型
+     * 自己决定放弃题目太容易误伤（他可能只差一个词），跳过一直由玩家按按钮触发。
+     */
+    private static Optional<GameTurnRequest> planRedraw(JsonNode round, String directive) {
+        int epoch = TurnContext.integer(round, "noriRedrawEpoch", 0);
+        if (epoch >= MAX_REDRAWS_PER_ROUND) {
+            return Optional.empty();
+        }
+        JsonNode lastGuess = round.get("lastGuess");
+        if (lastGuess == null || !lastGuess.isObject() || TurnContext.bool(lastGuess, "correct", true)) {
+            return Optional.empty();
+        }
+        return Optional.of(new GameTurnRequest(
+                CARTRIDGE_ID,
+                drawerObservation(round, TurnContext.text(lastGuess, "text")),
+                directive,
+                drawerOptions(),
+                1,
+                false,     // clueMode 是森林寻宝"给提示词"的模式，这里不是
+                null));    // 题目在她手里，不用图
+    }
+
+    /** 她画时的局面描述：题目 + 他刚才猜错的那个词，以及"你只能重画"这件事。 */
+    private static String drawerObservation(JsonNode round, String wrongGuess) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("你画我猜：这一轮**你在画**，玩家在猜。\n");
+        String word = TurnContext.text(round, "word");
+        if (word != null && !word.isBlank()) {
+            sb.append("本轮题目：").append(word).append('\n');
+        }
+        if (wrongGuess != null && !wrongGuess.isBlank()) {
+            sb.append("他刚猜的是「").append(wrongGuess).append("」——猜错了。\n");
+        }
+        sb.append("这一轮的画由前端按画稿自动播给你和他看，你不能改动笔画。\n");
+        sb.append("你唯一能决定的是：要不要把这一轮**从头再画一遍**（画布会清空、笔画重新播放）。\n");
+        sb.append("他还在盯着看的时候选 ").append(ACTION_WAIT)
+                .append("；觉得他没看清、或者画到一半像卡住了才选 ").append(ACTION_REDRAW).append("。");
+        return sb.toString();
+    }
+
+    /** 她画时的合法动作：重画 / 不动。 */
+    private static List<Map<String, Object>> drawerOptions() {
+        Map<String, Object> redraw = new LinkedHashMap<>();
+        redraw.put("id", ACTION_REDRAW);
+        redraw.put("desc", "把这一轮重画一遍：画布清空，笔画从头播放");
+        Map<String, Object> wait = new LinkedHashMap<>();
+        wait.put("id", ACTION_WAIT);
+        wait.put("desc", "先不动，让他继续看现在这张画");
+        return List.of(redraw, wait);
+    }
+
+    /** 回复里的画者动作：{@code redraw}/{@code wait} 先命中者胜；都不是返回 null（按猜词处理）。 */
+    private static String drawerActionOf(List<String> actions) {
+        for (String action : actions) {
+            if (action == null) {
+                continue;
+            }
+            String id = action.strip();
+            if (ACTION_REDRAW.equals(id) || ACTION_WAIT.equals(id)) {
+                return id;
+            }
+        }
+        return null;
+    }
+
+    /** 回复里有没有答案词（{@code clue.word}）—— 猜词那一侧的标志。 */
+    private static boolean hasAnswerWord(GameTurnReply reply) {
+        var clue = reply.clueNode();
+        if (clue.isEmpty() || !clue.get().isObject()) {
+            return false;
+        }
+        JsonNode word = clue.get().get("word");
+        return word != null && !word.isNull() && !word.asString().isBlank();
     }
 
     // ── 局面 ──────────────────────────────────────────────────────────

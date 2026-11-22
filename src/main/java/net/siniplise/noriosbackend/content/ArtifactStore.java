@@ -1,0 +1,251 @@
+package net.siniplise.noriosbackend.content;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
+
+/**
+ * 工件通道的数据源：按类型取原始工件 JSON，按 world 隔离，带容量上限。
+ *
+ * <h2>为什么单独一层</h2>
+ * {@link WorldPack} 是「事实补偿表」——它只关心 {@code read_fact/download_fact}，
+ * 工件本体被丢掉了。客户端（`manifold.artifacts.request/fetch`）要的是完整节点
+ * {@code {id,type,data,surfacedAt?}}，所以在这一层把世界包里的原始工件重新索引一遍。
+ *
+ * <p>本类**不**做事实门控。官方的门控是「服务端只返回已 surface 的工件」，本地没有那条时间轴；
+ * 客户端自己按 facts 过滤（`fr(fact)` / `hbe`），先把包里的东西完整给它，
+ * 比教它「哪些还不该看见」更接近真实行为，也不会因为漏判把整封信藏掉。
+ *
+ * <h2>world 隔离</h2>
+ * 一个世界一份 store（{@link #worldId()}）：多开/重开世界时工件列表不会串。
+ * 世界包本身是只读的，所以共享同一份 {@link WorldPack} 是安全的。
+ *
+ * <h2>容量上限</h2>
+ * 世界包可能被人塞进几万条工件（或指错文件），一次请求全序列化出去会把 WS 打爆。
+ * 每个类型留前 {@code maxPerType} 条（按包里顺序，稳定可复现），超出的记 warn 并丢弃。
+ */
+public final class ArtifactStore {
+
+    private static final JsonMapper MAPPER = JsonMapper.builder().build();
+
+    /** 每个类型的默认容量。真实包最大的是 {@code browser_pages}=359，留足余量。 */
+    public static final int DEFAULT_MAX_PER_TYPE = 1024;
+
+    private final String worldId;
+    private final Map<String, List<JsonNode>> byType;
+    /** type → (lookup key → 工件)。key 认 id、data.url、包里的 key。 */
+    private final Map<String, Map<String, JsonNode>> byKey;
+    private final int maxPerType;
+
+    private ArtifactStore(String worldId, Map<String, List<JsonNode>> byType,
+                          Map<String, Map<String, JsonNode>> byKey, int maxPerType) {
+        this.worldId = worldId;
+        this.byType = byType;
+        this.byKey = byKey;
+        this.maxPerType = maxPerType;
+    }
+
+    /** 空 store：世界包没配/没读到时的合法降级（请求一律回 {@code ok:true, artifacts:[]}）。 */
+    public static ArtifactStore empty(String worldId) {
+        return new ArtifactStore(worldId, Map.of(), Map.of(), DEFAULT_MAX_PER_TYPE);
+    }
+
+    public static ArtifactStore from(WorldPack pack, String worldId) {
+        return from(pack, worldId, DEFAULT_MAX_PER_TYPE);
+    }
+
+    /**
+     * 从世界包建索引。
+     *
+     * @param maxPerType 每个类型最多保留多少条（≤0 表示不限制，仅测试/排障用）
+     */
+    public static ArtifactStore from(WorldPack pack, String worldId, int maxPerType) {
+        if (pack == null) {
+            return empty(worldId);
+        }
+        Map<String, List<JsonNode>> byType = new LinkedHashMap<>();
+        Map<String, Map<String, JsonNode>> byKey = new LinkedHashMap<>();
+        for (Map.Entry<String, List<JsonNode>> e : pack.artifactsByType().entrySet()) {
+            String type = e.getKey();
+            List<JsonNode> out = new ArrayList<>();
+            Map<String, JsonNode> keys = new LinkedHashMap<>();
+            for (JsonNode raw : e.getValue()) {
+                if (maxPerType > 0 && out.size() >= maxPerType) {
+                    break;
+                }
+                JsonNode artifact = exposed(raw);
+                out.add(artifact);
+                for (String key : lookupKeys(raw)) {
+                    keys.putIfAbsent(key, artifact);
+                }
+            }
+            byType.put(type, List.copyOf(out));
+            byKey.put(type, Collections.unmodifiableMap(keys));
+        }
+        return new ArtifactStore(worldId, Collections.unmodifiableMap(byType),
+                Collections.unmodifiableMap(byKey), maxPerType);
+    }
+
+    public String worldId() {
+        return worldId;
+    }
+
+    public int maxPerType() {
+        return maxPerType;
+    }
+
+    /** 该类型有多少条（截断后）。 */
+    public int size(String type) {
+        List<JsonNode> list = type == null ? null : byType.get(normalize(type));
+        return list == null ? 0 : list.size();
+    }
+
+    /**
+     * 类型列表；{@code where} 为空时返回该类型全部。
+     *
+     * <p>{@code where} 是前端 schema 里那个可选过滤（{@code Record<string, scalar|scalar[]>}）：
+     * 每个键依次在工件节点顶层与 {@code data} 里找同名值；值相等（或落在数组里）即命中，
+     * 多个键是**与**关系。找不到对应字段的工件不算命中。
+     */
+    public List<JsonNode> list(String type, JsonNode where) {
+        List<JsonNode> all = byType.get(normalize(type));
+        if (all == null) {
+            return List.of();
+        }
+        if (where == null || !where.isObject() || where.isEmpty()) {
+            return all;
+        }
+        List<JsonNode> hits = new ArrayList<>();
+        for (JsonNode artifact : all) {
+            if (matches(artifact, where)) {
+                hits.add(artifact);
+            }
+        }
+        return List.copyOf(hits);
+    }
+
+    /**
+     * 按 lookup key 取单件。
+     *
+     * @return 命中返回工件；没有返回 {@code null}（调用方回 404）
+     */
+    public JsonNode fetch(String type, String lookupKey) {
+        if (lookupKey == null) {
+            return null;
+        }
+        Map<String, JsonNode> keys = byKey.get(normalize(type));
+        if (keys == null) {
+            return null;
+        }
+        JsonNode hit = keys.get(lookupKey);
+        if (hit != null) {
+            return hit;
+        }
+        // 大小写不敏感再试一次：URL 主机名大小写不该决定 404
+        return keys.get(lookupKey.toLowerCase(Locale.ROOT));
+    }
+
+    /** 端到端可见的类型（有内容的）。 */
+    public List<String> types() {
+        return List.copyOf(byType.keySet());
+    }
+
+    // ───────────────────────── 索引细节 ─────────────────────────
+
+    /**
+     * 一条工件的查找键：{@code id}、{@code data.url}、包里的 {@code _lookup}（= 浏览器页 key），
+     * 以及 {@code data.key}。都做小写副本，供大小写不敏感兜底。
+     */
+    private static List<String> lookupKeys(JsonNode raw) {
+        List<String> keys = new ArrayList<>(4);
+        addKey(keys, text(raw, "id"));
+        addKey(keys, text(raw, "_lookup"));
+        JsonNode data = raw.get("data");
+        if (data != null && data.isObject()) {
+            addKey(keys, text(data, "url"));
+            addKey(keys, text(data, "key"));
+        }
+        return keys;
+    }
+
+    private static void addKey(List<String> keys, String value) {
+        if (value == null || value.isEmpty()) {
+            return;
+        }
+        if (!keys.contains(value)) {
+            keys.add(value);
+        }
+        String lower = value.toLowerCase(Locale.ROOT);
+        if (!keys.contains(lower)) {
+            keys.add(lower);
+        }
+    }
+
+    /** 去掉内部字段 {@code _lookup}，只留前端 schema 认的四个键。 */
+    private static JsonNode exposed(JsonNode raw) {
+        ObjectNode out = MAPPER.createObjectNode();
+        out.put("id", text(raw, "id"));
+        out.put("type", text(raw, "type"));
+        JsonNode data = raw.get("data");
+        out.set("data", data == null ? MAPPER.createObjectNode() : data);
+        JsonNode surfacedAt = raw.get("surfacedAt");
+        if (surfacedAt != null && surfacedAt.isNumber()) {
+            out.set("surfacedAt", surfacedAt);
+        }
+        return out;
+    }
+
+    private static boolean matches(JsonNode artifact, JsonNode where) {
+        JsonNode data = artifact.get("data");
+        for (Map.Entry<String, JsonNode> e : where.properties()) {
+            JsonNode wanted = e.getValue();
+            JsonNode actual = artifact.get(e.getKey());
+            if (actual == null && data != null && data.isObject()) {
+                actual = data.get(e.getKey());
+            }
+            if (actual == null) {
+                return false;
+            }
+            if (wanted.isArray()) {
+                boolean any = false;
+                for (JsonNode candidate : wanted.values()) {
+                    if (sameValue(actual, candidate)) {
+                        any = true;
+                        break;
+                    }
+                }
+                if (!any) {
+                    return false;
+                }
+            } else if (!sameValue(actual, wanted)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean sameValue(JsonNode a, JsonNode b) {
+        if (a.isNumber() && b.isNumber()) {
+            return a.asDouble() == b.asDouble();
+        }
+        return a.isValueNode() && b.isValueNode() && a.asString().equals(b.asString());
+    }
+
+    private static String normalize(String type) {
+        return type == null ? "" : type.trim();
+    }
+
+    private static String text(JsonNode node, String field) {
+        if (node == null) {
+            return "";
+        }
+        JsonNode v = node.get(field);
+        return v != null && v.isString() ? v.asString() : "";
+    }
+}
