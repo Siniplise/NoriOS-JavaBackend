@@ -1,0 +1,91 @@
+# 待实测清单（WaitingTest）
+
+> 口径：**代码已落盘、但还没在真环境里跑过**的项，以及"跑过一次但条件不完整"的项。
+> 每条都写清：怎么测、期望看到什么、失败了先看哪里。测过的划 `✅`，别删——留档。
+> 维护：新写的东西只要没经过真机验证，就追加到这里；实测完改成 ✅ 并注明日期。
+
+---
+
+## A · arcade：她真会玩（本轮）
+
+| # | 项 | 怎么测 | 期望 | 失败先看 |
+|---|---|---|---|---|
+| A1 | 四个卡带她走 LLM | `NORI_ARCADE_LOCAL=on NORI_ARCADE_AGENT=llm NORI_PORT=4290 ./gradlew --offline bootRun`，再 `python3 tools/arcade_agent_probe.py 4290` | chess/codenames 各 PASS，日志有 `她的决定 {...}` | `LocalGameBrain:75 轮到她，问她这一步` 有没有出现；没出现就是 planner 判定问题 |
+| A2 | cakeduel 整局 | `python3 tools/arcade_probe.py 4290 cakeduel --play` | 21/21，她赢或输一整局，战报 1 条 | 战报文件 `build/arcade-reports/game-report.jsonl` |
+| A3 | 战报落盘 | 上面跑完 `wc -l build/arcade-reports/game-report.jsonl` | 一局一行（不是一步一行） | `GameReportFactory.endsGame` |
+| A4 | 战报点评第一人称 | 看日志 `她说（战报）——` | 说"我/他"，不自称第三人称 | `GameCommentator.SYSTEM` |
+| A5 | **pictionary 她"画"** | 未实现 | — | 需要出图链路，见 H1 |
+| A6 | pictionary 她"猜" | 需玩家先画一笔或她画 | 她猜 `submitGuess` | 由 `PictionaryTurnPlannerTest` 11 例盖住，真机未测 |
+| A7 | 浏览器真机整局 | 开 4290，进桌面 → 开游戏 → 真玩一局 | 她按 LLM 决策应对、不卡 | 前端 `isMyTurn` 与本地规则是否一致（HANDOFF §5 坑表） |
+
+## B · 25503 人格硬化（C/P0-2/P0-3/F/P1）
+
+| # | 项 | 怎么测 | 期望 |
+|---|---|---|---|
+| B1 | `last_ok` 三档 | 起 25503（或 25504 测试端口），分别注入 nojson / 500 / 正常回复 | `gameLog.last_ok` = null/true，日志 `NO-JSON`·`UPSTREAM-ERR` 可辨 |
+| B2 | P0-2 brief 开关 | `NORI_GAME_PERSONA_BRIEF=1` 起，打一回合 | system 从 18,594 → 7,989 字符（-57%） |
+| B3 | **P0-2 真上游 ptok** | 有网时跑一回合，读真实 usage.prompt_tokens | 预期 ≈4,700/回合（现在是推算，没实测） |
+| B4 | P0-3 无变化跳写 | 连续两回合不改状态 | state 文件 mtime 不变；删主文件后仍能从 .bak 重建 |
+| B5 | P1 判责 | 前端说"说了不演"时看 `nori-speech` / 前端 agent actor | 结论已留档 `build/persona-c/P1-verdict.md`；落点不在 n_llm.js |
+
+## C · 记忆清理
+
+| # | 项 | 怎么测 | 期望 |
+|---|---|---|---|
+| C1 | `--apply` 真跑 | `python3 tools/persona_memory_dedup.py --apply`（先备份） | 62 → 14 张，links 1500 → 75；mtime 更新；`--json` 仍是纯 JSON |
+| C2 | 幂等 | 再跑一次 | 14 → 14，dropped 0 |
+| C3 | 线上会话不受污染 | apply 后重启 25503，跑一两轮 | 不出现重复摸头卡；`consolidate` 不再注入 |
+
+## D · 4174 退出（方案已出，未执行）
+
+| # | 项 | 依据 |
+|---|---|---|
+| D1 | 工件通道 6 类 artifact 移植 | `docs/EXIT_4174_PLAN.md` §2 |
+| D2 | `manifold.web` 的 facts 有状态化 | `LocalArcadeWebSocket.manifoldState()` 现在只给 `{}` |
+| D3 | `manifold.chip.*` 控制器 | 本地无实现 |
+| D4 | 删 4174 脚本前先显式化探测开关 | `PROBE_TIMEOUT_MS=800` 白等 |
+
+## E · 全量 Java 化（persona）
+
+| # | 阶段 | 状态 |
+|---|---|---|
+| E1 | S1 状态层 + LlmClient | ✅ 已落地（`PersonaState`/`PersonaStore`/`LlmClient`） |
+| E2 | S2 记忆检索 + prompt 组装 | ☐ 未做 |
+| E3 | S3 `/game-turn` 全流程 | ☐ 未做（现在只有 `HttpGameBrain` 转发） |
+| E4 | S4 开关双跑对照 | ☐ 未做 |
+| E5 | S5 删 25503 与 `HttpPersonaClient` | ☐ 未做 |
+| E6 | 17 个 HTTP 端点 | ☐ 未做 |
+
+## F · TTS
+
+| # | 项 | 怎么测 | 期望 |
+|---|---|---|---|
+| F1 | 8880 回退路径 | `NORI_TTS_PROVIDER=http` 起 | 仍能出声（旧桥），失败时报错清楚 |
+| F2 | Inworld 真机听感 | 真机听一段台词 | `STABLE` + speakingRate 0.95 听感正常 |
+| F3 | 并发闸门 | 同时排 3 条台词 | 最多 2 条在飞，不串音 |
+| F4 | `SpeechService` 去留 | 读代码定夺 | 生产零引用；要么接进 `SessionRuntime`，要么删 |
+| F5 | 缺 key 行为 | 不配 `INWORLD_API_KEY` | 显式 `TtsException`，不静默降级；`/nori-tts/health` 只报 bool |
+
+## G · 剧情钩子
+
+| # | 项 | 怎么测 | 期望 |
+|---|---|---|---|
+| G1 | coldopen 顺序 | 冷启动进桌面 | 两枚 fact 按官方顺序到，`s1_desktop` 1200ms 后开口 |
+| G2 | 一次性 beat | 重玩到 `virus.cleared` | `s4_after_d2` 响；`memoryWritten` 不被 `resetStory` 清掉 |
+| G3 | `after.sentinel` | 读到 `arg.cult_truth` 前 | 相关台词不出（不前后矛盾） |
+| G4 | StoryBeats 补发链 | 无 `system.tick` 的环境 | 《请帮帮我》邮件解锁、`corrupt.armed`、`act3.void_open` 能出 |
+| G5 | 最大算力只升不降 | 回灌旧快照 | `idle.maxCompute` 不跟着降 |
+
+---
+
+## H · 可疑点（随手记，实测时修）
+
+- **H1** pictionary 她"画"没有链路：`PictionaryTurnPlanner` 只处理"她是猜的人"；当她是画的人时需要出图（Node 版走 `nori_redraw`），Java 侧没有对应实现。
+- **H2** `speech/SpeechService` 与 `SessionRuntime` 的 `tts.synthesize32k` 是两套平行实现，语义可能已经漂移。
+- **H3** codenames 的 PRNG 用 `java.util.Random(seed)`，上游是 `HV(seed)` ⇒ **精确局面不一致**；只有 `restore` 能复现特定局。
+- **H4** pictionary 缺繁转简；`played` 桌面 facts 未做；半角 `!` 归一化照抄了前端（可能本来就是个 bug）。
+- **H5** `chat.applyCut` 全库没有 dispatch —— 前端 `speechCut` 触发的切段在本地模式下没人接。
+- **H6** chess 的 `recoveryCommand` 在她 LLM 失败时仍会兜底走一步（`LocalArcadeWebSocket:536`）。这对可排查性是退步：应该报错而不是替她走。
+- **H7** `LocalGameBrain` 首次调用要建 TLS + 推理，实测能到 20 秒以上；探针窗口别设太短（现在 90 秒）。
+- **H8** `GameReport` 的 `headVersion` 在整局报告里取的是**最后**一版的版本号，不是每条的版本。
+- **H9** 战报点评是异步 `subscribe`，如果一局结束得很快（比如认输），点评可能晚到甚至被连接关闭丢掉。
