@@ -80,12 +80,12 @@ public final class GameReportFactory {
             case "sudden_death" -> add(lines, Kind.SYSTEM, null, "进入决胜回合");
             case "game_over" -> {
                 String winner = text(e, "winner");
-                out[0] = new Outcome(winner, switch (nz(winner)) {
-                    case "team" -> "player";
-                    case "assassin" -> "player";
+                String side = switch (nz(winner)) {
+                    case "team", "assassin" -> "player";
                     case "bystander" -> "agent";
                     default -> null;
-                });
+                };
+                out[0] = new Outcome("agent".equals(side) ? "win" : "player".equals(side) ? "loss" : null, side);
                 add(lines, Kind.RESULT, null, "局终：" + switch (nz(winner)) {
                     case "team" -> "他们找齐了";
                     case "assassin" -> "黑牌被踩中";
@@ -159,15 +159,17 @@ public final class GameReportFactory {
             if ("claim_made".equals(innerType)) {
                 JsonNode player = inner == null ? null : inner.get("player");
                 String by = player != null && player.asInt(0) == 1 ? "agent" : "player";
-                add(lines, Kind.SYSTEM, by, who(by) + "声明了「" + nz(text(inner, "claim")) + "」");
+                add(lines, Kind.SCORE, by, who(by) + "声明了「" + nz(text(inner, "claim")) + "」");
             }
             return;
         }
         if ("game_outcome".equals(type)) {
-            String outcome = text(e, "outcome");
-            String winner = "win".equals(outcome) ? "player" : "loss".equals(outcome) ? "agent" : null;
-            out[0] = new Outcome(outcome, winner);
-            add(lines, Kind.RESULT, null, "局终：" + ("player".equals(winner) ? "他赢了" : "她赢了"));
+            // 引擎的 outcome 是**玩家视角**（win=玩家赢）；Outcome.status 统一成**她的**视角，
+            // 否则会出现 "status=loss 但 winner=agent" 这种自相矛盾的战报。
+            String engineOutcome = text(e, "outcome");
+            String winner = "win".equals(engineOutcome) ? "player" : "loss".equals(engineOutcome) ? "agent" : null;
+            out[0] = new Outcome("agent".equals(winner) ? "win" : "player".equals(winner) ? "loss" : null, winner);
+            add(lines, Kind.RESULT, null, "局终：" + ("player".equals(winner) ? "他赢了" : "agent".equals(winner) ? "她赢了" : "平局"));
         }
     }
 
@@ -222,7 +224,31 @@ public final class GameReportFactory {
 
     // ── 小工具 ────────────────────────────────────────────────
 
+    /**
+     * 加一行；<b>连续重复的完全相同内容合并成一条</b>并标 {@code ×N}。
+     *
+     * <p>蛋糕对决里她会连着声明同一张牌（引擎每拍都会发 {@code claim_made}），
+     * 不合并的话一局战报会变成十行"她声明了「soldier」"，人看着就是噪音。
+     */
     private static void add(List<Line> lines, Kind kind, String by, String text) {
+        if (!lines.isEmpty()) {
+            Line last = lines.get(lines.size() - 1);
+            if (last.kind() == kind && java.util.Objects.equals(last.by(), by)
+                    && last.text().startsWith(text)) {
+                int at = last.text().indexOf(" ×");
+                String base = at >= 0 ? last.text().substring(0, at) : last.text();
+                int count = 2;
+                if (at >= 0) {
+                    try {
+                        count = Integer.parseInt(last.text().substring(at + 2)) + 1;
+                    } catch (NumberFormatException ignored) {
+                        count = 2;
+                    }
+                }
+                lines.set(lines.size() - 1, new Line(kind, by, base + " ×" + count));
+                return;
+            }
+        }
         lines.add(new Line(kind, by, text));
     }
 

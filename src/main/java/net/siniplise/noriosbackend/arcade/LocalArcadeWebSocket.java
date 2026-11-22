@@ -98,11 +98,24 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
     /** 本地模式下她的「大脑」；{@code rules} 模式不用它，{@code llm} 模式必须非空。 */
     private final ArcadeAgentBrain brain;
 
+    /** 本局攒下来的事件（按卡带），局终出完战报就清掉。 */
+    private final Map<String, ArrayNode> reportEvents = new ConcurrentHashMap<>();
+
     /** 战报落盘。默认写 build/arcade-reports/game-report.jsonl；{@code -Dnori.arcade.report=off} 关掉。 */
     private final net.siniplise.noriosbackend.arcade.report.GameReportLog reportLog;
 
     /** 战报点评（可空）：接上后她会就这一局说一两句。失败只 warn，不影响对局。 */
     private final net.siniplise.noriosbackend.arcade.report.GameCommentator commentator;
+
+    /**
+     * 她的回合在哪跑。
+     *
+     * <p><b>为什么必须可换</b>：{@code runAgentTurns} 里会同步 {@code .join()} 等 LLM
+     * （最长 30s）。在 WS 的 receive 线程上做这件事会把同一条连接的事件循环一起堵住 ——
+     * 现象是玩家的 {@code dispatch} 迟迟收不到 {@code dispatch_ack}（血泪：整局卡在第 1 步）。
+     * 生产路径传一个单线程执行器；单元测试传 {@code Runnable::run} 保持同步断言。
+     */
+    private final Consumer<Runnable> agentRunner;
 
     public LocalArcadeWebSocket() {
         this(new CartridgeRegistry(), null);
@@ -135,6 +148,15 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
                                 ArcadeAgentBrain brain,
                                 String agentMode,
                                 net.siniplise.noriosbackend.arcade.report.GameCommentator commentator) {
+        this(registry, observer, brain, agentMode, commentator, Runnable::run);
+    }
+
+    public LocalArcadeWebSocket(CartridgeRegistry registry,
+                                net.siniplise.noriosbackend.app.SessionRuntime observer,
+                                ArcadeAgentBrain brain,
+                                String agentMode,
+                                net.siniplise.noriosbackend.arcade.report.GameCommentator commentator,
+                                Consumer<Runnable> agentRunner) {
         this.registry = registry;
         this.observer = observer;
         this.brain = brain;
@@ -142,6 +164,7 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
         this.reportLog = net.siniplise.noriosbackend.arcade.report.GameReportLog
                 .of(System.getProperty("nori.arcade.report"));
         this.commentator = commentator;
+        this.agentRunner = agentRunner == null ? Runnable::run : agentRunner;
         // 出生就带着这两个卡带，与上游真实行为一致（golden 的 world_joined 里就有）
         mounted.put("manifold.web", CartridgeRuntime.stateless("manifold.web", manifoldState()));
         mounted.put("chat", CartridgeRuntime.stateless("chat", chatState()));
@@ -364,14 +387,19 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
         reply.accept(dispatchSuccess(cartridgeId, requestId, runtime.headVersion(),
                 commit.committed(), commit.result()).toString());
         if (commit.committed()) {
-            try {
-                runAgentTurns(cartridgeId, collected);
-            } catch (ArcadeAgentException e) {
-                // 不吞：完整现场进日志，同时让前端知道她这步没走成（而不是静默卡住）
-                log.error("arcade: 她的回合中断 —— {}", e.scene(), e);
-                broadcast(agentErrorFrame(cartridgeId, e));
-            }
-            appendReport(cartridgeId, runtime, collected);
+            final CartridgeRuntime target = runtime;
+            final ArrayNode events = collected;
+            agentRunner.accept(() -> {
+                try {
+                    runAgentTurns(cartridgeId, events);
+                } catch (ArcadeAgentException e) {
+                    // 不吞：完整现场进日志，同时让前端知道她这步没走成（而不是静默卡住）
+                    log.error("arcade: 她的回合中断 —— {}", e.scene(), e);
+                    broadcast(agentErrorFrame(cartridgeId, e));
+                } finally {
+                    appendReport(cartridgeId, target, events);
+                }
+            });
         }
     }
 
@@ -392,11 +420,30 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
      * <p>放在她和他的动作都提交之后，所以一份战报里"他这步 → 她这几步"是完整的一轮。
      * 生成失败只 warn：战报是旁路，不能让对局因为统计代码崩掉。
      */
+    /**
+     * 攒这一局的事件；<b>只有局终才出一条战报</b>。
+     *
+     * <p>为什么不在每一步都出：早先按 dispatch 出，一局能落 29 条 JSONL、每条只有一个 line，
+     * headVersion 还来回重复。Node 版（{@code nori_game.js#finishTurn}）就是整局一条，
+     * 所以这里也按整局攒。
+     *
+     * @param ended 本次事件里是否出现终局事件（见 {@link #endsGame}）
+     */
     private void appendReport(String cartridgeId, CartridgeRuntime runtime, ArrayNode events) {
+        ArrayNode acc = reportEvents.computeIfAbsent(cartridgeId, k -> MAPPER.createArrayNode());
+        for (JsonNode event : events) {
+            acc.add(event);
+        }
+        if (!endsGame(events)) {
+            return;
+        }
+        ArrayNode snapshot = acc.deepCopy();
+        reportEvents.remove(cartridgeId);
+
         net.siniplise.noriosbackend.arcade.report.GameReport report;
         try {
             report = net.siniplise.noriosbackend.arcade.report.GameReportFactory
-                    .build(cartridgeId, worldId, runtime.headVersion(), events);
+                    .build(cartridgeId, worldId, runtime.headVersion(), snapshot);
             reportLog.append(report);
         } catch (RuntimeException e) {
             log.warn("arcade: 战报生成失败（{}）: {}", cartridgeId, e.toString());
@@ -409,6 +456,21 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
         commentator.comment(report).subscribe(
                 line -> broadcastComment(cartridgeId, line),
                 err -> log.warn("arcade: 战报点评失败（{}）: {}", cartridgeId, err.toString()));
+    }
+
+    /** 这四个是四套引擎各自的终局事件名（引擎里写死，别再发明第五个）。 */
+    private static boolean endsGame(ArrayNode events) {
+        if (events == null) {
+            return false;
+        }
+        for (JsonNode event : events) {
+            String type = event.path("type").asString("");
+            if ("game_over".equals(type) || "game_ended".equals(type)
+                    || "game_outcome".equals(type) || "session_finished".equals(type)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** 她说的一句话（战报点评）。前端按 {@code type:agent_line} 渲染成对话气泡即可。 */

@@ -457,6 +457,7 @@ def play_round(cli, joined):
     steps = 0
     committed = 0
     rejected = []
+    waited = 0   # 轮到她时玩家发命令被拒 —— 这是正常的，不该算失败
     claimed_once = False
     while steps < 80:
         phase = g.get("phase")
@@ -487,8 +488,14 @@ def play_round(cli, joined):
             if action["type"] == "claim":
                 claimed_once = True
         else:
-            rejected.append("step%d %s: %s" % (steps, action["type"],
-                                               str(ack.get("error"))[:40]))
+            err = str(ack.get("error"))
+            if "Not the phasing player" in err:
+                # 现在轮到她：她正在后端走一步（可能要等 LLM）。等她的 transition 再继续。
+                waited += 1
+                cli.pump_until("runtime_transition", 25)
+                g = game_from(cli.inbox[before:]) or g
+                continue
+            rejected.append("step%d %s: %s" % (steps, action["type"], err[:40]))
             if action["type"] == "claim":
                 claimed_once = True   # 别死磕，下一步换 pass
         # 收集这一步之后的新 transition
@@ -498,6 +505,7 @@ def play_round(cli, joined):
         check("打到了 gameEnded", False, "80 步内没结束（phase=%s）" % g.get("phase"))
 
     check("中途有提交成功", committed > 0, "committed=%d 步" % committed)
+    check("她在自己回合接手（玩家被拒属正常）", waited <= 60, "%d 次让路" % waited)
     check("被拒次数不多（≤3）", len(rejected) <= 3,
           ("%d 次: %s" % (len(rejected), rejected[:3])) if rejected else "0 次")
     print("    最终 phase=%s boutWinners=%s" % (g.get("phase"), g.get("boutWinners")))

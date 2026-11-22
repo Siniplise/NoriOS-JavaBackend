@@ -36,7 +36,8 @@ public class GatewayWebSocketConfig {
             ObjectProvider<ArcadeMode> modeProvider,
             ObjectProvider<CartridgeRegistry> registryProvider,
             ObjectProvider<net.siniplise.noriosbackend.app.SessionRuntime> sessionProvider,
-            ObjectProvider<net.siniplise.noriosbackend.config.ConfigLoader.Loaded> configProvider) {
+            ObjectProvider<net.siniplise.noriosbackend.config.ConfigLoader.Loaded> configProvider,
+            ObjectProvider<net.siniplise.noriosbackend.arcade.turn.TurnPlannerRegistry> plannerProvider) {
 
         ArcadeMode mode = modeProvider.getIfAvailable();
         Map<String, WebSocketHandler> routes;
@@ -53,13 +54,30 @@ public class GatewayWebSocketConfig {
             // 战报点评：有配置就接 LlmClient；没有配置（或没配 key）时 GameCommentator 自己
             // configured()==false，不会发请求，也不会在日志里刷错误。
             var loaded = configProvider.getIfAvailable();
+            net.siniplise.noriosbackend.persona.llm.LlmClient llm =
+                    loaded == null ? null : new net.siniplise.noriosbackend.persona.llm.LlmClient(loaded);
             net.siniplise.noriosbackend.arcade.report.GameCommentator commentator =
-                    loaded == null ? null
-                            : new net.siniplise.noriosbackend.arcade.report.GameCommentator(
-                                    new net.siniplise.noriosbackend.persona.llm.LlmClient(loaded));
+                    llm == null ? null
+                            : new net.siniplise.noriosbackend.arcade.report.GameCommentator(llm);
+            // 她自己走子的脑子：planner 按卡带翻译局面，LlmClient 负责问她。
+            // 没有 planner 注册表或没有 LLM 配置时给 null —— LocalArcadeWebSocket 在
+            // agentMode=llm 且 brain==null 时会抛 ArcadeAgentException（不静默降级）。
+            net.siniplise.noriosbackend.arcade.turn.TurnPlannerRegistry planners = plannerProvider.getIfAvailable();
+            net.siniplise.noriosbackend.arcade.ArcadeAgentBrain brain =
+                    planners == null || llm == null
+                            ? null
+                            : new net.siniplise.noriosbackend.arcade.turn.LocalGameBrain(planners, llm);
+            // 她的回合放到**单线程**上跑：LLM 一次要几秒，不能占着 WS 的 receive 线程
+            // （占了就会让同一条连接上后续的 dispatch_ack 迟迟发不出去）。
+            java.util.concurrent.ExecutorService agentPool =
+                    java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+                        Thread t = new Thread(r, "nori-arcade-agent");
+                        t.setDaemon(true);
+                        return t;
+                    });
             LocalArcadeWebSocket local = new LocalArcadeWebSocket(
-                    registry, sessionProvider.getIfAvailable(), null,
-                    LocalArcadeWebSocket.agentModeFromEnv(), commentator);
+                    registry, sessionProvider.getIfAvailable(), brain,
+                    LocalArcadeWebSocket.agentModeFromEnv(), commentator, agentPool::execute);
             routes = Map.of(
                     NoriPaths.WS_MAIN, local,
                     NoriPaths.WS_MEDIA, new LocalArcadeWebSocket.Media());

@@ -23,13 +23,16 @@
 | 帧流驱动（四卡带回合判定 + 问大脑 + 回写指令） | `game/driver/GameDriverService.java` | `-Dnori.game.driver=on` | 构造与三个触发点已接：`SessionRuntime.java:56/142/1077/1174/1184`。关闭原因见 `GameDriverService.java:43`：它会替她往**上游**发命令，本地模式没有上游 |
 | 支持卡带 | `GameDriverService.java:332/428/448/495` | 同上 | pictionary / chess / cakeduel / codenames 全覆盖 |
 
-## 三、已实现、**未接线**（本次要处理的）
+## 三、已实现、**已接线**（2026-11-22 补齐）
 
-| 能力 | 位置 | 现状 | 影响 |
-|---|---|---|---|
-| 本地卡带的她的回合 | `arcade/LocalArcadeWebSocket.java:317-357 runAgentTurns` | 只调 `engine.agentCommand()` + `recoveryCommand()`，即**确定性规则 AI** | 本地模式下她不会思考，只会走规则；`GameBrain` 链路完全绕开 |
-| 她怎么给提示 / 怎么猜 | `game/codenames/CodenamesClueSpec.java`、`game/pictionary/PictionaryPosition.java#guessOf`、`PictionaryCanvas.java` | 只在 `GameDriverService` 内被使用 | 驱动不开 ⇒ 这些实现是死代码 |
-| 语音合成服务 | `speech/SpeechService.java:25 @Service` | 生产零引用，只有 `SpeechServiceTest` | 实际出帧走 `SessionRuntime` 里的 `tts.synthesize32k` + `SpeechFramer`；`SpeechService` 是平行实现 |
+| 能力 | 位置 | 现状 |
+|---|---|---|
+| 本地卡带的她的回合 | `arcade/turn/TurnPlanner`（四个实现）+ `LocalGameBrain` + `ArcadeAgentBrain` | ✅ 走 LLM：`state → TurnPlanner.plan → LlmClient → toCommand → dispatch`；`nori.arcade.agent=llm`（默认）/`rules`（对照）/`off` |
+| 她怎么给提示 / 怎么猜 | `game/codenames/CodenamesClueSpec.java`、`game/pictionary/PictionaryPosition.java#guessOf`、`PictionaryCanvas.java` | ✅ 由各自的 TurnPlanner 复用（不再只在 `GameDriverService` 内） |
+| 战报（整局一条） | `arcade/report/GameReport` + `GameReportFactory` + `GameReportLog` + `GameCommentator` | ✅ 局终落 JSONL + 广播 `agent_line`；`-Dnori.arcade.report=off` 关 |
+
+> 仍**未接线**：`speech/SpeechService.java`（见上表末行）。
+| ~~语音合成服务~~ | `speech/SpeechService.java:25 @Service` | 生产零引用，只有 `SpeechServiceTest` | 实际出帧走 `SessionRuntime` 里的 `tts.synthesize32k` + `SpeechFramer`；`SpeechService` 是平行实现，**待决定删还是接** |
 
 ## 四、只有 Node 侧、Java 内无对应（移植目标）
 
