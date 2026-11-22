@@ -278,6 +278,45 @@ class InworldTtsClientTest {
     }
 
     @Test
+    @DisplayName("F3：同时排 3 句，上游同时在飞**恰好** 2 条（闸门挡第三句，不是串行也不是放行）")
+    void threeQueuedLinesKeepExactlyTwoInFlight() {
+        nextStatus = 200;
+        nextContentType = "application/json";
+        nextBody = jsonResponse(pcm16le(10));
+        maxInFlight.set(0);
+        int before = calls.get();
+        InworldTtsClient client = client(Map.of("INWORLD_API_KEY", "test-key"), 2);
+
+        // 3 句同时排进来 —— F3 的原始场景（旧链路 Java 闸门 3 × Python 闸门 2 = 实际 2）
+        Flux.range(1, 3)
+                .flatMap(i -> client.pcm32kBytes("slow", null), 3)
+                .then()
+                .block(Duration.ofSeconds(20));
+
+        assertThat(maxInFlight.get())
+                .as("恰好用满 2 条；=3 说明闸门没生效，=1 说明被意外串行化")
+                .isEqualTo(2);
+        assertThat(calls.get() - before).as("3 句都要真的合成，不能靠丢请求凑上限").isEqualTo(3);
+    }
+
+    @Test
+    @DisplayName("F5：缺 key 时整段 WAV 与真流式也显式失败（不是空音频/空流）")
+    void missingKeyFailsOnEveryPath() {
+        InworldTtsClient client = client(Map.of());
+
+        Throwable wav = catchThrowable(() -> client.wav48kBytes("测试", null).block(Duration.ofSeconds(5)));
+        assertThat(wav).isInstanceOf(TtsException.class);
+        assertThat(wav.getMessage()).contains("INWORLD_API_KEY");
+
+        // 流式是 Flux：最坏情况是"发个空流就结束"，前端会当成空音频。必须是 error。
+        Throwable stream = catchThrowable(() -> client.streamPcm32k("测试", null)
+                .collectList()
+                .block(Duration.ofSeconds(5)));
+        assertThat(stream).isInstanceOf(TtsException.class);
+        assertThat(stream.getMessage()).contains("INWORLD_API_KEY");
+    }
+
+    @Test
     @DisplayName("健康诊断：只报供应商/参数/密钥是否就绪，绝不回显 key")
     void diagnosticsNeverLeaksKey() {
         var diagnostics = client().diagnostics();

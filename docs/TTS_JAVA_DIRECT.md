@@ -3,6 +3,9 @@
 > 状态：**2026-11-15 06:3x 已实现并冒烟通过**。基线 `ee45eb9` 起（那条提交被并行线顺手带上了
 > 本线的前半部分代码，本文记录**最终设计**与剩余事项）。
 >
+> **2026-11-22 收敛**：删掉平行的 `speech/SpeechService`（结论与证据见 §8），
+> 补上 F1/F3/F5 的单测（`TtsConfigTest`、`NoriTtsHealthTest`、`InworldTtsClientTest` 新增两例）。
+>
 > 一句话：`Java → 8880 Python(aiohttp + inworld-tts SDK) → api.inworld.ai`
 > 变成 `Java → api.inworld.ai`。少一个进程、少一份 Python 运行时依赖。
 
@@ -13,7 +16,7 @@
 ```
 浏览器 / 台词队列
    │
-   ├─ 内部台词（SpeechQueue → SpeechService → TtsClient）── 要 PCM@32k（直接切帧，无解码/重采样）
+   ├─ 内部台词（SpeechQueue → SessionRuntime.speakLines → TtsClient）── 要 PCM@32k（直接切帧，无解码/重采样）
    │
    └─ /nori-tts（前端 shim）── 默认 WAV@48k；?stream=1 裸 PCM@32k
           │
@@ -74,7 +77,7 @@
    **共用同一个闸门**（旧 Python 的 concurrency 就是全局的）；
 3. 想放宽到 3+：显式改 `tts.parallel`，并观察 Inworld 的 429/延迟。
 
-> 注意：`SpeechService` 的预取会并发起多个 `synthesize32k`；闸门在 client 里，
+> 注意：`SessionRuntime.enqueueLine` 的预取会并发起多个 `synthesize32k`；闸门在 client 里，
 > 所以并发上限对"内部 + 端点"合并生效。
 
 ---
@@ -131,3 +134,69 @@ WAV bytes=189114       tookMs=1852（热连接）  riffSize/dataSize 回填正�
 3. 前端 `nori-game-voice.js` 目前 `streamMode` 默认 `off`（全整段）；直连后首字节/总耗时数据
    再决定是否恢复流式。
 4. 不在本线范围：`/game-turn` 的 `clueMode`、25503 超时打架（见 `PARALLEL_LANES.md` §2）。
+
+---
+
+## 8 · 遗留：SpeechService 的处置（F4）
+
+**结论：删。** `speech/SpeechService.java` 与 `speech/SpeechServiceTest.java` 已于 2026-11-22 删除。
+
+理由（按证据强弱排序）：
+
+1. **生产零引用，真实路径不在它身上。**
+   `SessionRuntime.java:190` 的 `speak()` 与 `SessionRuntime.java:454`/`:467` 的
+   `speakLines()`/`speakOne()` 直接 `tts.synthesize32k(...) → framer.sentence(...) → sink.send(...)`。
+   删之前全库（排除 `build/`、`.git/`）只有这些地方提到它：
+   `SpeechServiceTest`（唯一消费者）、`docs/TTS_JAVA_DIRECT.md`（本文 §1 链路图、§3 提示，已改）、
+   `docs/PORT_INVENTORY.md:34-35`（"未接线"清单）、`docs/WaitingTest.md:66/84`（F4/H2 条目）。
+   生产代码 0 引用。
+
+2. **它不是"少了一层"，而是少三样主路径必须的东西。**
+   `SpeechService.framesFor` 只做「合成 → 组帧 → 返回 `List<ArcadeFrame>`」，而真正出帧要求：
+   - **回到会话线程组帧**（`SessionRuntime.java:195` 的 `onLoop`）——`SpeechFramer` 的
+     `sequence/chunkId` 必须与发送顺序同源（Q5）。`framesFor` 的 `map` 跑在 reactor 线程。
+   - **推给媒体通道**（`SessionRuntime.java:198-206`、`:481-487` 的 `MediaSink.send`）。
+   - **预取**（`SessionRuntime.java:426-441` 的 `enqueueLine` 直接写 `ttsPrefetch`，
+     `speakOne` 再取，失败 `onErrorReturn(new short[0])`）。`SpeechService` 不参与预取。
+
+3. **平行实现已经漂移了，而且漂在"失败兜底"这种最要命的地方。**
+   `SpeechService.placeholder` 用
+   `UUID.nameUUIDFromBytes(("op-" + blockId).getBytes())` 现造一个 operationId，再配随机 messageId；
+   主路径的 `SpeechFramer` 用的是整条连接唯一的真实 `operationId/messageId`。
+   前端按 operationId 关联一次回复，两个来源就是"同一 block 两种 op id"。
+   而它想做的事 `SpeechFramer` 本来就会做：`sentence(new short[0], blockId)` 产出一个 complete 空帧
+   （`TtsPipelineTest.emptySentenceStillCompletes` 钉着），主路径的兜底是
+   `onErrorReturn(new short[0])` + `framer.sentence(...)`，不需要第二种写法。
+   另外 `placeholder` 从来没被 `SpeechServiceTest` 测过（3 例只覆盖 `framesFor`）。
+
+4. **"接"的代价大于收益，而且会踩禁区。**
+   要让它接管主路径，得把 loop 线程、`MediaSink` 推送、预取、失败兜底全搬进这个类——
+   等于把一个知道 `TtsClient` 和 32k PCM 的**媒体通道层**改造成**线程/推送层**；
+   而 `SessionRuntime` 在 §5 的「不要碰」清单里（三方共用）。
+   `_arch/94_speech_orchestrator_plan.md` 给编排层定的铁律是「只做分段、排队、决定何时放哪句；
+   不得知道供应商、音频格式、采样率、音色、合成耗时」——那层在 Java 侧是
+   `SpeechQueue` + `NoriLineController` + `SessionRuntime`；`SpeechService` 恰好是"知道格式的那层"，
+   不该再往上长。
+
+5. **删掉不减少覆盖。** 原 `SpeechServiceTest` 的三条语义在 `TtsPipelineTest` 都有等价用例：
+   1 秒 → 6 帧且末帧 complete（`slicesOneSentence`）、gap 拼进末帧（`gapIsAppendedIntoLastFrame`）、
+   chunkId 跨句累计（`chunkIdAccumulatesAcrossSentences`）。
+
+**后续**：`docs/PORT_INVENTORY.md:34-35` 的「未接线」清单还列着 `speech/SpeechService.java`，
+需要同步删掉（该文件不在本次改动的写作用域内）。
+
+## 9 · 遗留问题的验收（F1 / F3 / F5）
+
+| 项 | 场景 | 测试 |
+|---|---|---|
+| F1 | `provider=http` 时 `@Primary TtsClient` 选出 `HttpTtsClient`；且它真的按 `upstreams.tts` 请求 `/tts`（WAV@48k → PCM@32k） | `TtsConfigTest`（4 例，含大小写与缺省走 inworld 的反向断言） |
+| F3 | 同时排 3 句，上游同时在飞**恰好** 2 条（=3 说明闸门失效，=1 说明被意外串行化），且 3 句都真的完成合成 | `InworldTtsClientTest.threeQueuedLinesKeepExactlyTwoInFlight`（另有 4 并发 ≤2 的上限回归） |
+| F5 | 缺 key 时 `synthesize32k` / `wav48kBytes` / `streamPcm32k` 三条路都抛 `TtsException` 并点名 `INWORLD_API_KEY` | `InworldTtsClientTest.missingKeyFailsExplicitly` + `missingKeyFailsOnEveryPath` |
+| F5 | `GET /nori-tts/health` 只报 `keyConfigured: true/false`，响应体不含 key；`provider=http` 时报 `bridge`、不报 key 状态 | `NoriTtsHealthTest`（3 例） |
+
+验证命令（多 agent 共用 `build/` 时必须走 flock 包装，否则会抢 test worker）：
+
+```sh
+tools/gtest.sh --offline test --tests "*tts*" --tests "*speech*"
+# 2026-11-22：9 个测试类 / 49 tests / 0 failures，BUILD SUCCESSFUL
+```

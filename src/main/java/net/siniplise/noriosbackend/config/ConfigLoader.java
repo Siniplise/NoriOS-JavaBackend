@@ -143,6 +143,22 @@ public final class ConfigLoader {
             return new Loaded(next, effectiveJson, effectiveTree, unknownKeys, source);
         }
 
+        /**
+         * 换状态库路径（不动配置文件）。
+         *
+         * <p>{@link SqliteScriptStateStore} 默认拿 {@code memory.path} 当自己的 sqlite 文件，
+         * 那是**全局唯一**路径 —— 多个测试类共用一个库时，台词轮换游标、一次性闸门都会互相串。
+         * 测试要独立状态就换一份临时库。
+         */
+        public Loaded withMemoryPath(String path) {
+            var m = config.memory();
+            var next = new NoriConfig(config.ports(), config.upstreams(), config.paths(), config.secrets(),
+                    config.llm(), config.tts(), config.script(), config.speech(), config.touch(),
+                    new NoriConfig.Memory(m.store(), path, m.recallTopK()),
+                    config.save(), config.obs());
+            return new Loaded(next, effectiveJson, effectiveTree, unknownKeys, source);
+        }
+
         /** 换一个游戏上游（不动配置文件）。影子对比与网关测试都靠它换个目标。 */
         public Loaded withGameExe(String gameExe) {
             var u = config.upstreams();

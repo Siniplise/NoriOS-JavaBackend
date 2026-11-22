@@ -50,10 +50,23 @@ class NoriEndpointsTest {
         }
     }
 
+    private static String tempStateDb() {
+        try {
+            Path dir = Files.createTempDirectory("nori-state-");
+            dir.toFile().deleteOnExit();
+            return dir.resolve("script-state.sqlite").toString();
+        } catch (IOException e) {
+            throw new IllegalStateException("建临时状态库失败", e);
+        }
+    }
+
     private static Env start() {
         ConfigLoader.Loaded loaded = ConfigLoader.load()
                 .withGameExe("http://127.0.0.1:1")
-                .withScriptLinesFile(fixtureTable().toString());
+                .withScriptLinesFile(fixtureTable().toString())
+                // 状态库也隔离：默认路径是全局唯一的一份，和别的测试类共用会让
+                // 台词轮换游标、一次性闸门互相串（症状：期望「一……」拿到「三……」）
+                .withMemoryPath(tempStateDb());
         SpringApplication app = NoriBackendApplication.newApplication(loaded);
         ConfigurableApplicationContext context = app.run("--server.port=0");
         String port = context.getEnvironment().getProperty("local.server.port");
