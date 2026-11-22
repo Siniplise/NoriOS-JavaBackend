@@ -31,8 +31,7 @@
 | 她怎么给提示 / 怎么猜 | `game/codenames/CodenamesClueSpec.java`、`game/pictionary/PictionaryPosition.java#guessOf`、`PictionaryCanvas.java` | ✅ 由各自的 TurnPlanner 复用（不再只在 `GameDriverService` 内） |
 | 战报（整局一条） | `arcade/report/GameReport` + `GameReportFactory` + `GameReportLog` + `GameCommentator` | ✅ 局终落 JSONL + 广播 `agent_line`；`-Dnori.arcade.report=off` 关 |
 
-> 仍**未接线**：`speech/SpeechService.java`（见上表末行）。
-| ~~语音合成服务~~ | `speech/SpeechService.java:25 @Service` | 生产零引用，只有 `SpeechServiceTest` | 实际出帧走 `SessionRuntime` 里的 `tts.synthesize32k` + `SpeechFramer`；`SpeechService` 是平行实现，**待决定删还是接** |
+| ~~语音合成服务~~ | ~~`speech/SpeechService.java`~~ **已删除**（2026-11-22） | 生产零引用、只被自己的测试引用，且与主路径已漂移（`placeholder` 现造 operationId，主路径用连接的真实 op/msg）。出帧统一走 `SessionRuntime.speak()/speakLines()` → `tts.synthesize32k` + `SpeechFramer`。原 3 条断言在 `TtsPipelineTest` 有等价覆盖 |
 
 ## 四、只有 Node 侧、Java 内无对应（移植目标）
 

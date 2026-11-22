@@ -60,11 +60,11 @@
 
 | # | 项 | 怎么测 | 期望 |
 |---|---|---|---|
-| F1 | 8880 回退路径 | `NORI_TTS_PROVIDER=http` 起 | 仍能出声（旧桥），失败时报错清楚 |
+| F1 | 8880 回退路径 | `NORI_TTS_PROVIDER=http` 起 | ✅ 单测覆盖：`TtsConfigTest` 4 例（含 `HTTP` 大小写、缺省走 Inworld、选中后真打 `/tts`）；未真连 8880 |
 | F2 | Inworld 真机听感 | 真机听一段台词 | `STABLE` + speakingRate 0.95 听感正常 |
-| F3 | 并发闸门 | 同时排 3 条台词 | 最多 2 条在飞，不串音 |
-| F4 | `SpeechService` 去留 | 读代码定夺 | 生产零引用；要么接进 `SessionRuntime`，要么删 |
-| F5 | 缺 key 行为 | 不配 `INWORLD_API_KEY` | 显式 `TtsException`，不静默降级；`/nori-tts/health` 只报 bool |
+| F3 | 并发闸门 | 同时排 3 条台词 | ✅ `InworldTtsClientTest.threeQueuedLinesKeepExactlyTwoInFlight`：3 句并发恰好 2 条在飞，第 3 句排队 |
+| F4 | `SpeechService` 去留 | 读代码定夺 | ✅ **已删**（连同 `SpeechServiceTest`）。理由与证据见 `docs/TTS_JAVA_DIRECT.md` §8 |
+| F5 | 缺 key 行为 | 不配 `INWORLD_API_KEY` | ✅ `InworldTtsClientTest.missingKeyFailsOnEveryPath`（三条路径都抛）+ `NoriTtsHealthTest` 3 例（只报 `keyConfigured` 布尔，响应体不含 key） |
 
 ## G · 剧情钩子
 
@@ -81,7 +81,7 @@
 ## H · 可疑点（随手记，实测时修）
 
 - **H1** pictionary 她"画"没有链路：`PictionaryTurnPlanner` 只处理"她是猜的人"；当她是画的人时需要出图（Node 版走 `nori_redraw`），Java 侧没有对应实现。
-- **H2** `speech/SpeechService` 与 `SessionRuntime` 的 `tts.synthesize32k` 是两套平行实现，语义可能已经漂移。
+- ~~**H2** `speech/SpeechService` 与 `SessionRuntime` 的 `tts.synthesize32k` 是两套平行实现~~ → ✅ 已删（2026-11-22），漂移证据见 `docs/TTS_JAVA_DIRECT.md` §8。
 - **H3** codenames 的 PRNG 用 `java.util.Random(seed)`，上游是 `HV(seed)` ⇒ **精确局面不一致**；只有 `restore` 能复现特定局。
 - **H4** pictionary 缺繁转简；`played` 桌面 facts 未做；半角 `!` 归一化照抄了前端（可能本来就是个 bug）。
 - **H5** `chat.applyCut` 全库没有 dispatch —— 前端 `speechCut` 触发的切段在本地模式下没人接。
