@@ -229,12 +229,12 @@ ctx.registerTurnPolicy("cakeduel", gs -> ...);   // 覆盖"该谁动"
 ✅ 战报结构化（GameReport + 整局一条 + LLM 点评）
 ```
 
-### 第三步：桌面内容 —— 🟡 工件通道已通，芯片未做
+### 第三步：桌面内容 —— ✅ 工件通道 + 芯片通道已通
 ```
 ✅ 工件通道（manifold.artifacts.request / fetch）：六类 artifact 都能按类型取原始 JSON
 ✅ facts 投影（B1/B2）：manifold.web.state.facts 不再空、transition 带 /facts patch + factEmitted
 ✅ 世界包解析补全：WorldPack 保留 display_path/mime/body_md/subject/from/… 原始工件
-☐ 芯片控制器（manifold.chip.*）——本地模式收到 manifold.chip.scan 需按 persona/chip.json 回 scan.result
+☑ 芯片控制器（manifold.chip.*）——`arcade/ChipCatalog` + `LocalArcadeWebSocket` 的 scan/status 分支；只有 `nori:self` 与 buckonair 两条真有读数，其余 87 键不接管（不伪造，见 WaitingTest H25）
 ☐ 事实门控（未解锁的邮件/文件在数据层仍可请求，只靠前端不显示，见 WaitingTest H23）
 ```
 

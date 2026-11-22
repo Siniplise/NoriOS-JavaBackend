@@ -90,6 +90,24 @@ public class GatewayWebSocketConfig {
             } else {
                 log.warn("arcade: 没有可用的世界包，工件通道将只回空列表");
             }
+            // 芯片通道：补丁表在人格目录里（`<personaDir>/chip.json`）。读到什么算什么 ——
+            // 没配人格目录、没这个文件、JSON 坏了都退回空表，扫描一律不接管（前端自己降级）。
+            if (loaded != null) {
+                String personaDir = loaded.config().paths().personaDir();
+                net.siniplise.noriosbackend.arcade.ChipCatalog chips =
+                        personaDir == null || personaDir.isBlank()
+                                ? net.siniplise.noriosbackend.arcade.ChipCatalog.empty()
+                                : net.siniplise.noriosbackend.arcade.ChipCatalog.load(
+                                        java.nio.file.Path.of(personaDir).resolve("chip.json"));
+                local.attachChips(chips);
+            } else {
+                log.warn("arcade: 没有配置可读，芯片通道不接管任何扫描");
+            }
+            // 画布缓存：玩家笔画不进 state（服务端只回 ack），单独攒一份给她的猜词回合看。
+            // WS 与 brain 共享同一个实例 —— 观察与读取必须是同一份。
+            net.siniplise.noriosbackend.arcade.turn.PaintingCache paintings =
+                    new net.siniplise.noriosbackend.arcade.turn.PaintingCache();
+            local.attachPaintings(paintings);
             routes = Map.of(
                     NoriPaths.WS_MAIN, local,
                     NoriPaths.WS_MEDIA, new LocalArcadeWebSocket.Media());

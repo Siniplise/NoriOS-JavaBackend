@@ -53,6 +53,17 @@ public class LocalGameBrain implements ArcadeAgentBrain {
 
     @Override
     public Mono<JsonNode> nextCommand(String cartridgeId, JsonNode state) {
+        return nextCommand(cartridgeId, state, null);
+    }
+
+    /**
+     * 带画面地问一次 —— 你画我猜她得看得见那张画。
+     *
+     * <p>{@code image} 是裸 PNG 字节（{@link PaintingCache#pngBytes}）；planner 负责包成
+     * {@code data:image/png;base64,...} 塞进 {@code GameTurnRequest.image}。
+     */
+    @Override
+    public Mono<JsonNode> nextCommand(String cartridgeId, JsonNode state, byte[] image) {
         TurnPlanner planner = planners.find(cartridgeId).orElse(null);
         if (planner == null) {
             // 这个卡带还没有翻译器：不是错误，只是"她还不会玩这个"。
@@ -60,7 +71,8 @@ public class LocalGameBrain implements ArcadeAgentBrain {
             return Mono.empty();
         }
 
-        TurnContext ctx = TurnContext.of(state);
+        TurnContext base = TurnContext.of(state);
+        final TurnContext ctx = image != null && image.length > 0 ? base.withImage(image) : base;
         GameTurnRequest request;
         try {
             request = planner.plan(ctx).orElse(null);

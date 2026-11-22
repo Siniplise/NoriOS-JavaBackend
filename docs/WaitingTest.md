@@ -107,3 +107,8 @@
 - **H21** 本地 `manifold.web` 的 `system.setState`（facts 投影）走 `commitState`，诚实回 `committed:true`；但 EXIT 文档说的"回执失败重试"在当前 bundle 不成立（前端把 `committed:false` 视作 `handled_noop`），所以 B3 维持原样没改。
 - **H22** `manifold.artifacts.request` 里 `browser_page` 全量响应约 **11 MB**，未设字节上限（靠前端单页 `fetch` 规避）。真实世界包 359 条 browser_page。
 - **H23** 本地模式五类 artifact 里 `mail/file/signal_thread/signal_message` 通道已通但**未做事实门控**（本地没有 surface 时间轴，交给客户端按 facts 过滤），意味着"还没解锁的信"在数据层是可以被请求到的——只靠前端不显示。
+- **H24（已修，待真机验证）** 本地模式 pictionary 她看不见画：玩家的笔画只存在前端，`submitStrokeBatch` 服务端只回 ack、不存笔画（`PictionaryEngine#submitStrokeBatch` 的 commit 是 `committed:false`）。Node 靠 `nori_game.js:1065 noteStrokes(cmd)` 攒进 `this.pic.strokes`（上限 600）再 `picKick()`。Java 侧已补：`arcade/turn/PaintingCache`（`observe/pngBytes/clear`，`PaintingCacheTest` 6 例）+ `LocalArcadeWebSocket.notePainting`（dispatch 认了就攒，`startSession`/`startNextRound`/`noriRedraw` 清空）+ `decide()` 把 `pngBytes` 传给 `ArcadeAgentBrain.nextCommand(id, state, image)`（默认方法，规则 AI 不受影响）。**真机未验证**：要有人在浏览器里画满一局，看她是否据此猜中。
+- **H25** 芯片表 89 个键里**只有 2 条带读数**（`nori:self`、buckonair），其余 87 条只有 `_title/_note` 骨架。本地模式扫到它们一律不接管 ⇒ 前端 5 秒后自己报「扫描失败」。这是"不伪造读数"的代价；要更好的观感得接 `/nori-chip`（humanized_display + 世界包正文）并把 `fixed_chat` 逐句上屏。
+- **H26** `persona/chip.json` **不热重载**：改表要重启进程（`ChipCatalog` 在装配时读一次）。
+- **H27** 本地 `manifold.chip.status` 恒回 `heat:0`、不给 `nextCoolAtMs`、不主动推 `status.changed`：本地没有充能/冷却的时间轴，给了就是倒计时到假时刻。
+- **H28** `arcade/turn/PaintingCache` 的观测点只挂 `notePainting`（`pictionary` 四个命令），**没有单元测试覆盖 WS 接线**（`PaintingCache` 本身 6 例）；真实链路要等真机画一局。

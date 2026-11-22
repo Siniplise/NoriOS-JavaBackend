@@ -35,6 +35,18 @@ public interface ArcadeAgentBrain {
      */
     Mono<JsonNode> nextCommand(String cartridgeId, JsonNode state);
 
+    /**
+     * 带画面地问一次（你画我猜她需要看图）。
+     *
+     * <p>默认实现直接忽略 {@code image} 交给两参版本 —— 这样规则 AI、转发实现都不用改。
+     * 只有真正会看图的大脑（{@code LocalGameBrain}）覆盖它。
+     *
+     * @param image 裸 PNG 字节（不带 {@code data:} 前缀）；{@code null} 表示这一步没有画面
+     */
+    default Mono<JsonNode> nextCommand(String cartridgeId, JsonNode state, byte[] image) {
+        return nextCommand(cartridgeId, state);
+    }
+
     /** 把规则 AI 包成这个接口——供 {@code nori.arcade.agent=rules} 的对照模式使用。 */
     static ArcadeAgentBrain rules(CartridgeEngine engine) {
         return (cartridgeId, state) -> Mono.justOrEmpty(engine.agentCommand(state));

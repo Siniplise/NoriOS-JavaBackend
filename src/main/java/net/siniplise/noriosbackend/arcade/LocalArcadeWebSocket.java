@@ -12,6 +12,7 @@ import java.util.function.Consumer;
 import net.siniplise.noriosbackend.arcade.cartridge.CartridgeEngine;
 import net.siniplise.noriosbackend.arcade.cartridge.CartridgeEngine.CommandRejected;
 import net.siniplise.noriosbackend.arcade.cartridge.CartridgeRegistry;
+import net.siniplise.noriosbackend.arcade.turn.PaintingCache;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.web.reactive.socket.WebSocketHandler;
@@ -137,6 +138,26 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
      * 用来算「这一轮新增/撤回了哪些事实」以及避免重复提交。
      */
     private volatile Set<String> knownFacts = Set.of();
+
+    /**
+     * 芯片补丁表（{@code persona/chip.json}）：`manifold.chip.scan` 的回包文本从这里来。
+     *
+     * <p>空表是正常状态（没配 {@code paths.personaDir} / 没这个文件）—— 此时扫描一律不接管，
+     * 前端会走它自己的 {@code chip.scan_failed} 分支。
+     */
+    private volatile ChipCatalog chips = ChipCatalog.empty();
+
+    /**
+     * 玩家笔画的暂存（你画我猜她猜的时候要看图）。
+     *
+     * <p>默认自带一个空缓存：没有装配时通道照常跑，只是她"看不见画"（旧行为）。
+     */
+    private volatile PaintingCache paintings = new PaintingCache();
+
+    /** 装上画布缓存；{@code null} 等于换回一个空缓存。生产在 {@code GatewayWebSocketConfig} 装配。 */
+    public void attachPaintings(PaintingCache cache) {
+        this.paintings = cache == null ? new PaintingCache() : cache;
+    }
 
     /** 串行化「提交 + 广播」：dispatch 与 facts 同步各有线程，版本号与帧顺序必须一致。 */
     private final Object commitLock = new Object();
@@ -343,6 +364,22 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
             case "manifold.command.request" -> reply.accept(
                     eventFrame("manifold.command.response", cartridgeId, requestId,
                             commandResponse(payload)).toString());
+            case "manifold.chip.scan" -> {
+                ObjectNode result = chipScan(payload);
+                if (result == null) {
+                    // 表里没有这条键 / 阶段未到 / 只有骨架 —— **不接管**。
+                    // 这里没有「官方读数」可以透传（本地模式没有 4174 的 exe），
+                    // 编一句 text 会把前端从 chip.scan_failed 换成一个假读数，更糟。
+                    log.debug("arcade: chip.scan 未命中补丁表（contentKey={}），不接管",
+                            payload == null ? "?" : payload.path("contentKey").asString("?"));
+                } else {
+                    reply.accept(eventFrame("manifold.chip.scan.result", cartridgeId, requestId, result)
+                            .toString());
+                }
+            }
+            case "manifold.chip.status" -> reply.accept(
+                    eventFrame("manifold.chip.status.result", cartridgeId, requestId, chipStatus())
+                            .toString());
             default -> {
                 // 上行 fact（剧情推进靠它）。多数 channel 上游也不回执，所以不回。
                 // 但必须留日志：否则"剧情不动"时无从判断是前端没发还是我们没接。
@@ -422,6 +459,90 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
         log.debug("arcade: 未实现的本地命令 {}（回 ok:false）", command);
         root.put("ok", false);
         root.put("error", "local backend does not implement command: " + command);
+        return root;
+    }
+
+    // ── 芯片通道（manifold.chip.*）────────────────────────────
+
+    /** 芯片容量与每格冷却：取 4174 `sanitizeChip()` 的兜底值（5 格 / 5 分钟一格）。 */
+    private static final int CHIP_CAPACITY = 5;
+
+    private static final long CHIP_COOL_EVERY_MS = 300_000L;
+
+    /** 装配补丁表（`persona/chip.json` 读到就叫，读不到就别叫 —— 空表 = 一律不接管）。 */
+    public void attachChips(ChipCatalog catalog) {
+        this.chips = catalog != null ? catalog : ChipCatalog.empty();
+    }
+
+    /**
+     * `manifold.chip.scan`：`{appId, windowType, contentKey, title?}` → `{kind, text}`。
+     *
+     * <p>text 只可能来自补丁表的 `display` / `display_stages`：官方读数由 4174 本地 exe 产出，
+     * 删掉 4174 后没有来源；`humanized_display` 是给 LLM 的转述（会走 `/nori-chip`，不上屏）；
+     * 世界包正文也不该整段塞进 OSD 那个小窗。所以「命中」= 键存在**且有可上屏读数**。
+     *
+     * @return 要回给前端的 payload；{@code null} = 不接管（调用方不回帧）
+     */
+    private ObjectNode chipScan(JsonNode payload) {
+        if (payload == null || !payload.isObject()) {
+            return null;
+        }
+        String appId = payload.path("appId").asString("").strip();
+        String contentKey = payload.path("contentKey").asString("").strip();
+        if (appId.isEmpty() || contentKey.isEmpty()) {
+            // 前端 schema 是 .strict() 且这两个字段 min(1)，畸形帧不该出现；真来了也别抛。
+            log.debug("arcade: chip.scan 缺 appId/contentKey（appId={}, contentKey={}），不接管",
+                    appId, contentKey);
+            return null;
+        }
+        ChipCatalog.Scan scan = chips.resolve(chipKeys(appId, contentKey), knownFacts);
+        if (scan == null) {
+            return null;
+        }
+        ObjectNode result = MAPPER.createObjectNode();
+        result.put("kind", "readout");
+        result.put("text", scan.text());
+        return result;
+    }
+
+    /**
+     * 候选键：主键 + （浏览器页）pageId 短键。
+     *
+     * <p>浏览器上行的 `contentKey` 是 `page:<完整 URL>`，而 chip.json 那半边是人写的短键
+     * （`browser:browser.buckonair.episode.aleph-pro.aleph-pro`）。URL → pageId 只能问世界包要，
+     * 查不到就只留主键（不猜）。
+     */
+    private List<String> chipKeys(String appId, String contentKey) {
+        List<String> keys = new ArrayList<>(2);
+        keys.add(ChipCatalog.key(appId, contentKey));
+        if (contentKey.startsWith("page:")) {
+            String url = contentKey.substring("page:".length());
+            JsonNode page = store().fetch("browser_page", url);
+            String pageId = page == null ? "" : page.path("id").asString("");
+            if (!pageId.isEmpty()) {
+                keys.add(ChipCatalog.key(appId, pageId));
+            }
+        }
+        return keys;
+    }
+
+    /**
+     * `manifold.chip.status`：`{}` → `{capacity, heat, coolEveryMs, serverNowMs}`。
+     *
+     * <p>它和 `manifold.chip.status.changed` 共用同一套 **strict** schema（多一个键前端就抛
+     * Zod 错，见 HANDOFF.md §2.7「多一个 scanCount 就抛错」），所以这里只放这 4 个。
+     *
+     * <p>heat 从 `manifold.web` 的 `variables.chip.heat` 读（本地模式没有消耗点，恒 0 ⇒ 满格）。
+     * **不给 `nextCoolAtMs`**：本地既不扣充能也不恢复，给了就等于倒计时到一个假时刻。
+     */
+    private ObjectNode chipStatus() {
+        JsonNode chip = manifoldState(knownFacts).path("variables").path("chip");
+        int heat = Math.max(0, Math.min(CHIP_CAPACITY, chip.path("heat").asInt(0)));
+        ObjectNode root = MAPPER.createObjectNode();
+        root.put("capacity", CHIP_CAPACITY);
+        root.put("heat", heat);
+        root.put("coolEveryMs", CHIP_COOL_EVERY_MS);
+        root.put("serverNowMs", System.currentTimeMillis());
         return root;
     }
 
@@ -681,6 +802,10 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
         synchronized (commitLock) {
             try {
                 commit = runtime.dispatch(actor, cmd);
+                // 笔画不进 state（commit 是 committed:false 的空 ack），所以必须在
+                // "引擎认了这条命令"之后、committed 判断之外单独攒下来，
+                // 否则她下一拍看图时永远是一张白纸。
+                notePainting(cartridgeId, cmd);
             } catch (CommandRejected rejected) {
                 reply.accept(dispatchFailure(cartridgeId, requestId, runtime.headVersion(),
                         rejected.getMessage(), "command_rejected").toString());
@@ -718,6 +843,27 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
         }
     }
 
+    /**
+     * 记下玩家这一步对画布的影响 —— 本地模式下笔画只走服务端、不进 state，
+     * 不在这里攒一份，她猜的时候就"看不见画"。
+     *
+     * <ul>
+     *   <li>{@code submitStrokeBatch} —— 攒笔画（上限见 {@link PaintingCache}）；</li>
+     *   <li>{@code startSession} / {@code startNextRound} / {@code noriRedraw} —— 清空，
+     *       旧墨迹作废（Node 的 {@code noriRedraw} 语义就是"重画"）。</li>
+     * </ul>
+     */
+    private void notePainting(String cartridgeId, JsonNode cmd) {
+        if (cmd == null || !"pictionary".equals(cartridgeId)) {
+            return;
+        }
+        switch (cmd.path("type").asString("")) {
+            case "submitStrokeBatch" -> paintings.observe(cartridgeId, cmd);
+            case "startSession", "startNextRound", "noriRedraw" -> paintings.clear(cartridgeId);
+            default -> { }
+        }
+    }
+
     /** 把一份 transition 里的 events 追加进本轮收集器（没有 events 就什么都不做）。 */
     private static void copyEvents(JsonNode transition, ArrayNode into) {
         JsonNode events = transition == null ? null : transition.get("events");
@@ -729,12 +875,6 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
         }
     }
 
-    /**
-     * 本轮战报：结构化落盘 + 一行可读日志。
-     *
-     * <p>放在她和他的动作都提交之后，所以一份战报里"他这步 → 她这几步"是完整的一轮。
-     * 生成失败只 warn：战报是旁路，不能让对局因为统计代码崩掉。
-     */
     /**
      * 攒这一局的事件；<b>只有局终才出一条战报</b>。
      *
@@ -892,7 +1032,7 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
         try {
             // 本地单机：这一步同步等结果。接内嵌 LLM 后改成回到 loop 的异步链（S3）。
             java.util.Optional<JsonNode> decided = brain
-                    .nextCommand(cartridgeId, runtime.state())
+                    .nextCommand(cartridgeId, runtime.state(), paintings.pngBytes(cartridgeId))
                     .map(java.util.Optional::of)
                     .defaultIfEmpty(java.util.Optional.empty())
                     .toFuture()
