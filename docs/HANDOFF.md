@@ -575,3 +575,39 @@ node tools/cdp-net-fail.js 4183 15
 本地模式下没人调 ⇒ 前端上报 `boot.completed` 却没人接 ⇒ 冷开场不播、
 `/nori-line` 永远空 ⇒ 观感是"Nori 一句话都不说"，**且日志里没有任何错误**。
 修法：`LocalArcadeWebSocket` 注入 `SessionRuntime`，`dispatch()` 一开始就喂给它。
+
+---
+
+## 14 · 默认形态切到全 Java（2026-11-29）
+
+**目标**：把"线"接到 Java —— 进程内自答成为默认路径，Node 版 `n_llm.js` 原样保留但不再被调用。
+
+### 改了什么
+
+| 文件 | 改动 |
+|---|---|
+| `persona/web/PersonaChatController.java` | `@ConditionalOnProperty` 加 `matchIfMissing = true`（默认装载）；构造注入 `ChatGate`，`handleChat` 开头先判摸头/摸尾巴，命中回 `chatcmpl-nori-fixed`（与转发控制器同一套形状） |
+| `chat/NoriChatController.java` | 去掉 `matchIfMissing = true` —— 只有显式 `--nori.persona.self-chat=false` 才装载 |
+| `NoriChatControllerTest` | 显式传 `--nori.persona.self-chat=false`（本类测的是转发分支） |
+| `README.md` | 运行形态表改成「C 全 Java 默认」；A 转发标注"旧，需显式开" |
+| `docs/WaitingTest.md` | H18 标已解决 |
+
+### 为什么 `ChatGate` 要跟着搬
+
+`ChatGate` 的摸头/摸尾巴固定台词原本只长在转发控制器里。自答模式接管 `/v1/*` 后那个控制器
+不装载，闸门若不跟着搬，玩家说"摸摸头"就会变成模型即兴发挥——退化且不一致。现在
+`PersonaChatController` 也注入它，两边响应体逐字段相同。
+
+### 验证
+
+- 全量 `./tools/gtest.sh --offline test --rerun-tasks` = **872 tests / 0 failed / 51 skipped**
+- 默认启动（不传任何开关）+ `NORI_PERSONA_DIR` 指向副本：日志**没有** `chat: LLM 出口`
+  （转发控制器的日志），有 `persona: 共享 PersonaStore` / `persona-llm ... configured=true`
+  / `persona-state: 13 个端点就绪`
+- `GET /v1/models` → 两条 `owned_by:"nori"`（自答模式特征）
+- `POST /v1/chat/completions` "摸摸头" → `chatcmpl-nori-fixed` + `[emotion:happy]` + 八行固定台词（没花 LLM）
+- `POST /v1/chat/completions` "你今天怎么样？" → `chatcmpl-nori-<ts>` + 真模型回复
+
+### 回退
+
+`--nori.persona.self-chat=false` 即回到转发形态（要求 25503 在跑），行为与切换前完全一致。

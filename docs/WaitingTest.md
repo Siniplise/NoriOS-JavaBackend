@@ -101,7 +101,7 @@
 - **H15** Java 自答模式的 `/v1/chat/completions` 返回的 `usage` **恒为 0**（`prompt_tokens/completion_tokens/total_tokens` 全零）。Node 版透传上游真实用量。影响：费用统计、上下文占用观测、以及"这一轮吃了多少 token"的排查全瞎。修法：`LlmClient.Reply.usage()` 已经拿得到上游 usage，`PersonaService` 拼响应时把它写回去。
 - **H16** `/v1/chat/completions` 收到 `stream:true` 也返回**整段 JSON**，不是 SSE `data:` 分块。与 Node 版一致（Node 也没实现流式），不是回归；但前端若哪天要逐字打字效果，这是拦路虎。
 - **H17** `/v1/models` 两种模式返回不同：转发模式 1 条（`owned_by:"nori-backend"`），自答模式 2 条（`deepseek-chat` + `deepseek-v4-pro`，`owned_by:"nori"`）。目前没有消费者因此出错，但切开关前要确认前端不把它当稳定契约。
-- **H18** 冒烟用的 `--nori.persona.self-chat=true` 只验证了"能切"，没验证"切过去后摸头/摸尾巴固定台词"——那些在 `ChatGate` 里，走 Java 自答就没了（`PersonaService` 没有等价分支）。要不要补进 `PersonaService` 是个产品决定。
+- **H18（已解决，2026-11-29）** 自答模式的摸头/摸尾巴固定台词：`ChatGate` 已注入 `PersonaChatController`，命中直接回 `chatcmpl-nori-fixed`（形状与转发控制器逐字段一致，不花 LLM 调用）。实测"摸摸头"返回 `[emotion:happy]` + 固定台词八行。
 - **H19** `SessionRuntime.sendArtifactInvalidate`（`app/SessionRuntime.java:676-681`）手拼的 `manifold.artifacts.invalidated` 帧**缺 `cartridgeId`**，前端 `RuntimeBinding.onEvent` 会静默丢弃。禁改文件，暂未修；本地模式靠 `manifold.facts.changed` 替代。
 - **H20** facts 刷新只在收到上行帧时触发（`open_my_web_world`/`mount`/`ping`/`dispatch`/`event`），**没有服务端定时器**：玩家纯挂机时剧情新解锁的事实要等下一次上行才到 UI。
 - **H21** 本地 `manifold.web` 的 `system.setState`（facts 投影）走 `commitState`，诚实回 `committed:true`；但 EXIT 文档说的"回执失败重试"在当前 bundle 不成立（前端把 `committed:false` 视作 `handled_noop`），所以 B3 维持原样没改。

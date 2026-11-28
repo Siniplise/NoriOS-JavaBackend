@@ -43,7 +43,7 @@ import tools.jackson.databind.json.JsonMapper;
  * 而且 SSE 的 `data:` 分帧会被错误地当成一整个字符串。
  */
 @RestController
-@ConditionalOnProperty(name = "nori.persona.self-chat", havingValue = "false", matchIfMissing = true)
+@ConditionalOnProperty(name = "nori.persona.self-chat", havingValue = "false")
 public class NoriChatController {
 
     private static final Logger log = LoggerFactory.getLogger(NoriChatController.class);

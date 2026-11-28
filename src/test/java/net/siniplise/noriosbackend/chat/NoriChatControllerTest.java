@@ -82,7 +82,11 @@ class NoriChatControllerTest {
                 .withPersona(personaBase)
                 .withScriptLinesFile(fixtureTable().toString());
         SpringApplication app = NoriBackendApplication.newApplication(loaded);
-        ConfigurableApplicationContext context = app.run("--server.port=0");
+        ConfigurableApplicationContext context = app.run(
+                "--server.port=0",
+                // 本类验证的是"转发控制器"的三条分流规则。默认已是 Java 自答
+                // （PersonaChatController），这里显式切回转发分支才能被测到。
+                "--nori.persona.self-chat=false");
         Runtime.getRuntime().addShutdownHook(new Thread(context::close));
         return "http://127.0.0.1:" + context.getEnvironment().getProperty("local.server.port");
     }

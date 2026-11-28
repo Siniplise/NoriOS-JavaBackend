@@ -20,12 +20,13 @@ Java 版把它们收进一个进程，**并且把每个进程边界都写成可�
 
 | 形态 | 怎么起 | 还需要什么 |
 |---|---|---|
-| **A 转发**（默认） | `./gradlew bootRun` | 4174 游戏 exe + 25503 人格服务（8880 可不用，TTS 默认直连 Inworld） |
-| **B 本地卡带** | 加 `NORI_ARCADE_LOCAL=on` | 只要 25503（卡带引擎、工件通道、芯片通道都在进程内） |
-| **C 全 Java** | 再加 `--nori.persona.self-chat=true` | 只要一个 DeepSeek key |
+| **A 转发**（旧，需显式开） | 加 `--nori.persona.self-chat=false` | 4174 游戏 exe + 25503 人格服务（8880 可不用，TTS 默认直连 Inworld） |
+| **B 本地卡带** | `NORI_ARCADE_LOCAL=on ./gradlew bootRun` | 只要一个 DeepSeek key（人格仍可切回 A） |
+| **C 全 Java**（默认） | `./gradlew bootRun` | 只要一个 DeepSeek key + `NORI_PERSONA_DIR` 指向人格目录 |
 
-C 形态是这个项目的目标形态：人格状态、记忆检索、提示词组装、LLM 调用、四种游戏的对局决策、
-战报点评全部在本进程内，不再有跨进程人格服务。
+C 形态是这个项目的目标形态，也是现在的默认：人格状态、记忆检索、提示词组装、LLM 调用、
+四种游戏的对局决策、战报点评全部在本进程内，不再有跨进程人格服务。Node 版 `n_llm.js`
+原样保留在 `NoriOSNew/` 里，但不再被调用；要退回转发形态加 `--nori.persona.self-chat=false` 即可。
 
 ### 判据
 

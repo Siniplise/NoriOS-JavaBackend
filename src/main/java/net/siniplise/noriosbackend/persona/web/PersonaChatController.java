@@ -6,6 +6,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import net.siniplise.noriosbackend.chat.ChatGate;
+import net.siniplise.noriosbackend.chat.ChatRequestView;
 import net.siniplise.noriosbackend.contract.NoriPaths;
 import net.siniplise.noriosbackend.persona.PersonaService;
 
@@ -53,7 +55,7 @@ import tools.jackson.databind.json.JsonMapper;
  * 属于 {@code ChatGate}，可以以后并进来），否则本类无法与它共存。
  */
 @RestController
-@ConditionalOnProperty(name = "nori.persona.self-chat", havingValue = "true")
+@ConditionalOnProperty(name = "nori.persona.self-chat", havingValue = "true", matchIfMissing = true)
 public class PersonaChatController {
 
     private static final Logger log = LoggerFactory.getLogger(PersonaChatController.class);
@@ -64,9 +66,24 @@ public class PersonaChatController {
 
     private final PersonaService persona;
 
+    /**
+     * 摸头/摸尾巴的固定台词闸门。
+     *
+     * <p>它本来长在转发控制器 {@code chat/NoriChatController} 里：命中就回固定台词、不花一次
+     * LLM 调用。自答模式接管 {@code /v1/*} 之后那个控制器会被下线，闸门不能跟着一起消失——
+     * 玩家说"摸摸头"，她应该还是那句固定的，而不是让模型即兴发挥（WaitingTest H18）。</p>
+     */
+    private final ChatGate gate;
+
     @Autowired
-    public PersonaChatController(PersonaService persona) {
+    public PersonaChatController(PersonaService persona, ChatGate gate) {
         this.persona = persona;
+        this.gate = gate;
+    }
+
+    /** 没有台词表时的退化构造（闸门永不命中，一轮对话照常走模型）。 */
+    public PersonaChatController(PersonaService persona) {
+        this(persona, null);
     }
 
     /** {@code GET /v1/models}：{@code {object:'list', data:[…]}}，顺序与 Node 一致。 */
@@ -104,6 +121,16 @@ public class PersonaChatController {
 
     private Map<String, Object> handleChat(byte[] rawBody) {
         JsonNode body = parse(rawBody);
+
+        // 摸头/摸尾巴：命中即回固定台词，不进模型（与转发控制器同一套规则）。
+        var hit = gate == null ? java.util.Optional.<ChatGate.Hit>empty()
+                : gate.match(ChatRequestView.parse(body));
+        if (hit.isPresent()) {
+            ChatGate.Hit h = hit.get();
+            log.info("chat: 固定回应 beat={} why={} lines={}", h.beatId(), h.why(), h.lines().size());
+            return fixedReply(h);
+        }
+
         String requestedModel = textOr(body, "model", persona.modelName());
         if (body.path("stream").asBoolean(false)) {
             log.debug("chat: stream=true 被忽略（Node 同款：一次性 JSON，无 SSE）");
@@ -140,6 +167,37 @@ public class PersonaChatController {
             log.error("chat: 未预期的失败", e);
             return errorBody(requestedModel);
         }
+    }
+
+    /**
+     * 固定台词回复：形状与 {@code chat/NoriChatController#writeFixedReply} 逐字段一致
+     * （{@code chatcmpl-nori-fixed}、{@code model:"nori-fixed"}、content 带 emotion 前缀）。
+     * 两个控制器共用同一套客户端契约，切换时前端不需要改。
+     */
+    static Map<String, Object> fixedReply(ChatGate.Hit hit) {
+        StringBuilder content = new StringBuilder();
+        if (hit.emotion() != null && !hit.emotion().isBlank()) {
+            content.append("[emotion:").append(hit.emotion()).append("]\n");
+        }
+        content.append(String.join("\n", hit.lines()));
+
+        Map<String, Object> message = new LinkedHashMap<>();
+        message.put("role", "assistant");
+        message.put("content", content.toString());
+
+        Map<String, Object> choice = new LinkedHashMap<>();
+        choice.put("index", 0);
+        choice.put("message", message);
+        choice.put("finish_reason", "stop");
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("id", "chatcmpl-nori-fixed");
+        out.put("object", "chat.completion");
+        out.put("created", System.currentTimeMillis() / 1000);
+        out.put("model", "nori-fixed");
+        out.put("choices", List.of(choice));
+        out.put("usage", Map.of());
+        return out;
     }
 
     /** Node 的兜底气泡（{@code n_llm.js:1721-1722} 原文，别改字）。 */
