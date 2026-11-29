@@ -45,7 +45,8 @@ public class PersonaConfig {
         String dir = loaded == null ? null : loaded.config().paths().personaDir();
         if (dir == null || dir.isBlank()) {
             log.warn("persona: 未配置 paths.personaDir（或 NORI_PERSONA_DIR）—— "
-                    + "不出共享 PersonaStore，各端点会降级并自建（写盘可能互相覆盖）");
+                    + "人格状态会新建空档（记忆/关系值/台词全部从零开始），且各端点自建 store 会互相覆盖。"
+                    + " 要接上真实存档，设 NORI_PERSONA_DIR 指向含 nori_llm_state.json 的目录");
             return null;
         }
         Path stateFile = Path.of(dir.trim()).resolve(STATE_FILE_NAME);

@@ -51,9 +51,18 @@ C 形态是这个项目的目标形态，也是现在的默认：人格状态、
 
 ```bash
 ./gradlew build          # 编译 + 全部测试（当前 872 个用例）
-./gradlew bootRun        # 启动，默认端口 4183，管理页 /admin
+
+# 启动（默认形态：卡带 + 人格都在进程内，只需要一个 DeepSeek key）
+export NORI_PERSONA_DIR=/path/to/NoriOSNew/Cleaned_Space_Current/01_runtime/persona
+./gradlew bootRun        # 默认端口 4183，管理页 /admin
+
 ./tools/gtest.sh test    # 只跑测试（带 flock，多个 agent 并发时不抢 build/）
 ```
+
+> **`NORI_PERSONA_DIR` 必填**：人格状态（`nori_llm_state.json`）、性格提示词、`chip.json`
+> 都在那个目录里。不设的话进程会新建一份空档——记忆、关系值、台词全部从零开始，
+> 看起来就像"她把以前的事都忘了"。启动日志里 `persona: 共享 PersonaStore -> …`
+> 指向哪，用的就是哪一份。
 
 端口在 `src/main/resources/config/nori-backend.json` 里改，或用**环境变量** `NORI_PORT` 覆盖
 （是环境变量，不是 `-D` 系统属性——这两个在本项目里是不同的通道）。
@@ -65,7 +74,7 @@ C 形态是这个项目的目标形态，也是现在的默认：人格状态、
 |---|---|
 | `NORI_ARCADE_LOCAL=on` | 卡带引擎走进程内，不再探测 4174 |
 | `NORI_ARCADE_AGENT=llm\|rules\|off` | 她怎么玩：LLM 决策（默认）/ 确定性规则 / 不玩 |
-| `--nori.persona.self-chat=true` | 聊天与人格走进程内，不再转发 25503 |
+| `--nori.persona.self-chat=false` | 退回转发形态：聊天与人格交给 25503（默认是进程内自答） |
 | `NORI_PERSONA_DIR=<dir>` | 人格目录（`nori_llm_state.json`、`chip.json`、`prompts/`） |
 | `NORI_WORLD_PACK=<json>` | 工件通道的世界包（mail / file / signal / browser_page） |
 | `NORI_GAME_PERSONA_BRIEF=1` | 游戏回合只发人格要点（默认关：省约 57% 提示词） |
