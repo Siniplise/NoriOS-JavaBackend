@@ -84,4 +84,6 @@ tools/golden/node_modules/
 /bin/
 /.xml
 /.descriptions.xml
+# 2026-12-25：散落的 .before-* 与旧前端包统一归档到这里，不再入库
+/backups/
 
