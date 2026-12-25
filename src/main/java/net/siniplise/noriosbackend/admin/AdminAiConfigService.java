@@ -44,19 +44,31 @@ public final class AdminAiConfigService {
             "llm.model",
             "llm.timeoutMs",
             "secrets.deepseekKeyEnv",
-            "tts.inworldBaseUrl",
-            "tts.model",
-            "tts.voice",
-            "tts.language",
-            "tts.deliveryMode",
-            "tts.speakingRate",
-            "tts.temperature",
+            "tts.provider",
             "tts.timeoutMs",
-            "secrets.inworldKeyEnv");
+            "tts.inworld.baseUrl",
+            "tts.inworld.model",
+            "tts.inworld.voice",
+            "tts.inworld.language",
+            "tts.inworld.deliveryMode",
+            "tts.inworld.speakingRate",
+            "tts.inworld.temperature",
+            "tts.inworld.keyEnv",
+            "tts.bailian.baseUrl",
+            "tts.bailian.workspace",
+            "tts.bailian.model",
+            "tts.bailian.voice",
+            "tts.bailian.language",
+            "tts.bailian.rate",
+            "tts.bailian.pitch",
+            "tts.bailian.volume",
+            "tts.bailian.instruction",
+            "tts.bailian.enableSsml",
+            "tts.bailian.markdownFilter",
+            "tts.bailian.keyEnv");
 
     /** 只写配置，重启进程后才生效的字段。 */
     public static final List<String> RESTART_FIELDS = List.of(
-            "tts.provider",
             "tts.parallel",
             "tts.gapMs",
             "tts.prefetch",
@@ -106,17 +118,36 @@ public final class AdminAiConfigService {
 
         Map<String, Object> tts = new LinkedHashMap<>();
         tts.put("provider", c.tts().provider());
-        tts.put("voice", c.tts().voice());
-        tts.put("model", c.tts().model());
-        tts.put("language", c.tts().language());
-        tts.put("deliveryMode", c.tts().deliveryMode());
-        tts.put("speakingRate", c.tts().speakingRate());
-        tts.put("temperature", c.tts().temperature());
-        tts.put("timeoutMs", c.tts().timeoutMs());
         tts.put("parallel", c.tts().parallel());
         tts.put("gapMs", c.tts().gapMs());
         tts.put("prefetch", c.tts().prefetch());
-        tts.put("inworldBaseUrl", c.tts().inworldBaseUrl());
+        tts.put("timeoutMs", c.tts().timeoutMs());
+        NoriConfig.Inworld iw = c.tts().inworld();
+        Map<String, Object> inworld = new LinkedHashMap<>();
+        inworld.put("baseUrl", iw.baseUrl());
+        inworld.put("model", iw.model());
+        inworld.put("voice", iw.voice());
+        inworld.put("language", iw.language());
+        inworld.put("deliveryMode", iw.deliveryMode());
+        inworld.put("speakingRate", iw.speakingRate());
+        inworld.put("temperature", iw.temperature());
+        inworld.put("keyEnv", iw.keyEnv());
+        tts.put("inworld", inworld);
+        NoriConfig.Bailian bl = c.tts().bailian();
+        Map<String, Object> bailian = new LinkedHashMap<>();
+        bailian.put("baseUrl", bl.baseUrl());
+        bailian.put("workspace", bl.workspace());
+        bailian.put("model", bl.model());
+        bailian.put("voice", bl.voice());
+        bailian.put("language", bl.language());
+        bailian.put("rate", bl.rate());
+        bailian.put("pitch", bl.pitch());
+        bailian.put("volume", bl.volume());
+        bailian.put("instruction", bl.instruction());
+        bailian.put("enableSsml", bl.enableSsml());
+        bailian.put("markdownFilter", bl.markdownFilter());
+        bailian.put("keyEnv", bl.keyEnv());
+        tts.put("bailian", bailian);
         out.put("tts", tts);
 
         Map<String, Object> keys = new LinkedHashMap<>();
@@ -124,10 +155,14 @@ public final class AdminAiConfigService {
         deepseek.put("env", c.secrets().deepseekKeyEnv());
         deepseek.put("present", SecretRef.isPresent(env, c.secrets().deepseekKeyEnv()));
         keys.put("deepseek", deepseek);
-        Map<String, Object> inworld = new LinkedHashMap<>();
-        inworld.put("env", c.secrets().inworldKeyEnv());
-        inworld.put("present", SecretRef.isPresent(env, c.secrets().inworldKeyEnv()));
-        keys.put("inworld", inworld);
+        Map<String, Object> inworldKey = new LinkedHashMap<>();
+        inworldKey.put("env", iw.keyEnv());
+        inworldKey.put("present", SecretRef.isPresent(env, iw.keyEnv()));
+        keys.put("inworld", inworldKey);
+        Map<String, Object> bailianKey = new LinkedHashMap<>();
+        bailianKey.put("env", bl.keyEnv());
+        bailianKey.put("present", SecretRef.isPresent(env, bl.keyEnv()));
+        keys.put("bailian", bailianKey);
         out.put("keys", keys);
 
         out.put("liveFields", LIVE_FIELDS);
@@ -159,18 +194,7 @@ public final class AdminAiConfigService {
                 errors.add(section + " 必须是对象");
                 continue;
             }
-            for (Map.Entry<String, JsonNode> e : secNode.properties()) {
-                String key = e.getKey();
-                String path = section + "." + key;
-                if (!LIVE_FIELDS.contains(path) && !RESTART_FIELDS.contains(path)) {
-                    ignored.add(path);
-                    continue;
-                }
-                JsonNode normalized = validateAndNormalize(path, e.getValue(), errors);
-                if (normalized == null) continue;
-                putDeep(merged, path.split("\\."), normalized);
-                written.put(path, normalized.asString(""));
-            }
+            collectFields(section, "", secNode, merged, written, ignored, errors);
         }
         if (!errors.isEmpty()) throw new InvalidAiConfigException(errors);
 
@@ -198,6 +222,33 @@ public final class AdminAiConfigService {
         return new SaveOutcome(fresh, saved, liveApplied, restartRequired, overridden, ignored, backupName);
     }
 
+    /**
+     * 把一层 JSON 对象的字段收进 merged：已知路径（LIVE/RESTART）校验后写回；
+     * {@code tts.inworld} / {@code tts.bailian} 这类前缀下还有已知字段的对象继续往里递归；
+     * 其它键只进 ignored，不报错。
+     */
+    private void collectFields(String section, String prefix, JsonNode node, ObjectNode merged,
+                               Map<String, String> written, List<String> ignored, List<String> errors) {
+        for (Map.Entry<String, JsonNode> e : node.properties()) {
+            String key = e.getKey();
+            String path = prefix.isEmpty() ? section + "." + key : section + "." + prefix + "." + key;
+            if (LIVE_FIELDS.contains(path) || RESTART_FIELDS.contains(path)) {
+                JsonNode normalized = validateAndNormalize(path, e.getValue(), errors);
+                if (normalized == null) continue;
+                putDeep(merged, path.split("\\."), normalized);
+                written.put(path, normalized.asString(""));
+                continue;
+            }
+            if (e.getValue() != null && e.getValue().isObject()
+                    && LIVE_FIELDS.stream().anyMatch(f -> f.startsWith(path + "."))) {
+                collectFields(section, prefix.isEmpty() ? key : prefix + "." + key,
+                        e.getValue(), merged, written, ignored, errors);
+                continue;
+            }
+            ignored.add(path);
+        }
+    }
+
     // ---------------------------------------------------------------- 校验
 
     private JsonNode validateAndNormalize(String path, JsonNode v, List<String> errors) {
@@ -206,14 +257,14 @@ public final class AdminAiConfigService {
             return null;
         }
         switch (path) {
-            case "llm.model", "tts.model", "tts.voice", "tts.language" -> {
-                if (!v.isString() || v.asString("").isBlank()) {
-                    errors.add(path + " 不能为空");
-                    return null;
-                }
-                return StringNode.valueOf(v.asString().trim());
+            case "llm.model", "tts.inworld.model", "tts.inworld.voice", "tts.inworld.language" -> {
+                return stringIn(path, v, 500, false, errors);
             }
-            case "llm.baseUrl", "tts.inworldBaseUrl" -> {
+            case "tts.bailian.workspace", "tts.bailian.model", "tts.bailian.voice",
+                 "tts.bailian.language", "tts.bailian.instruction" -> {
+                return stringIn(path, v, 500, true, errors);
+            }
+            case "llm.baseUrl", "tts.inworld.baseUrl", "tts.bailian.baseUrl" -> {
                 if (!v.isString()) {
                     errors.add(path + " 必须是字符串");
                     return null;
@@ -225,7 +276,7 @@ public final class AdminAiConfigService {
                 }
                 return StringNode.valueOf(s);
             }
-            case "secrets.deepseekKeyEnv", "secrets.inworldKeyEnv" -> {
+            case "secrets.deepseekKeyEnv", "tts.inworld.keyEnv", "tts.bailian.keyEnv" -> {
                 if (!v.isString() || !ENV_NAME.matcher(v.asString().trim()).matches()) {
                     errors.add(path + " 必须是环境变量名（字母/数字/下划线，不能以数字开头）");
                     return null;
@@ -248,15 +299,24 @@ public final class AdminAiConfigService {
                 Integer n = intIn(path, v, 0, 5_000, errors);
                 return n == null ? null : IntNode.valueOf(n);
             }
-            case "tts.speakingRate" -> {
+            case "tts.bailian.volume" -> {
+                Integer n = intIn(path, v, 0, 100, errors);
+                return n == null ? null : IntNode.valueOf(n);
+            }
+            case "tts.inworld.speakingRate" -> {
                 Double d = doubleIn(path, v, 0.5, 1.5, errors);
                 return d == null ? null : DoubleNode.valueOf(d);
             }
-            case "tts.temperature" -> {
+            case "tts.inworld.temperature" -> {
                 Double d = doubleIn(path, v, 0.0, 2.0, errors);
                 return d == null ? null : DoubleNode.valueOf(d);
             }
-            case "tts.prefetch", "llm.routeEnabled" -> {
+            case "tts.bailian.rate", "tts.bailian.pitch" -> {
+                Double d = doubleIn(path, v, 0.5, 2.0, errors);
+                return d == null ? null : DoubleNode.valueOf(d);
+            }
+            case "tts.prefetch", "llm.routeEnabled", "tts.bailian.enableSsml",
+                 "tts.bailian.markdownFilter" -> {
                 Boolean b = boolOf(v);
                 if (b == null) {
                     errors.add(path + " 必须是 true/false");
@@ -265,15 +325,14 @@ public final class AdminAiConfigService {
                 return BooleanNode.valueOf(b);
             }
             case "tts.provider" -> {
-                // 外部桥（http / 8880）已退役：TTS 一律 Java 直连 Inworld，只接受 inworld。
                 String s = v.isString() ? v.asString().trim().toLowerCase(Locale.ROOT) : "";
-                if (!s.equals("inworld")) {
-                    errors.add(path + " 只能是 inworld（Java 直连；http 外部桥已退役）");
+                if (!s.equals("inworld") && !s.equals("bailian")) {
+                    errors.add(path + " 只能是 inworld 或 bailian");
                     return null;
                 }
                 return StringNode.valueOf(s);
             }
-            case "tts.deliveryMode" -> {
+            case "tts.inworld.deliveryMode" -> {
                 String s = v.isString() ? v.asString().trim().toUpperCase(Locale.ROOT) : "";
                 if (!s.equals("STABLE") && !s.equals("BALANCED") && !s.equals("CREATIVE")) {
                     errors.add(path + " 只能是 STABLE / BALANCED / CREATIVE");
@@ -286,6 +345,24 @@ public final class AdminAiConfigService {
                 return null;
             }
         }
+    }
+
+    private static StringNode stringIn(String path, JsonNode v, int maxLen, boolean allowBlank,
+                                       List<String> errors) {
+        if (!v.isString()) {
+            errors.add(path + " 必须是字符串");
+            return null;
+        }
+        String s = v.asString().trim();
+        if (s.isEmpty() && !allowBlank) {
+            errors.add(path + " 不能为空");
+            return null;
+        }
+        if (s.length() > maxLen) {
+            errors.add(path + " 不能超过 " + maxLen + " 个字符");
+            return null;
+        }
+        return StringNode.valueOf(s);
     }
 
     private static Integer intIn(String path, JsonNode v, int min, int max, List<String> errors) {
@@ -353,25 +430,39 @@ public final class AdminAiConfigService {
     /** 从重新加载后的配置里读某个字段的实际生效值（去掉环境变量覆盖的歧义用）。 */
     private static String effectiveValue(ConfigLoader.Loaded loaded, String path) {
         NoriConfig c = loaded.config();
+        NoriConfig.Inworld iw = c.tts().inworld();
+        NoriConfig.Bailian bl = c.tts().bailian();
         return switch (path) {
             case "llm.baseUrl" -> c.llm().baseUrl();
             case "llm.model" -> c.llm().model();
             case "llm.timeoutMs" -> String.valueOf(c.llm().timeoutMs());
             case "llm.routeEnabled" -> String.valueOf(c.llm().routeEnabled());
             case "secrets.deepseekKeyEnv" -> c.secrets().deepseekKeyEnv();
-            case "secrets.inworldKeyEnv" -> c.secrets().inworldKeyEnv();
             case "tts.provider" -> c.tts().provider();
-            case "tts.voice" -> c.tts().voice();
-            case "tts.model" -> c.tts().model();
-            case "tts.language" -> c.tts().language();
-            case "tts.deliveryMode" -> c.tts().deliveryMode();
-            case "tts.speakingRate" -> String.valueOf(c.tts().speakingRate());
-            case "tts.temperature" -> String.valueOf(c.tts().temperature());
             case "tts.timeoutMs" -> String.valueOf(c.tts().timeoutMs());
             case "tts.parallel" -> String.valueOf(c.tts().parallel());
             case "tts.gapMs" -> String.valueOf(c.tts().gapMs());
             case "tts.prefetch" -> String.valueOf(c.tts().prefetch());
-            case "tts.inworldBaseUrl" -> c.tts().inworldBaseUrl();
+            case "tts.inworld.baseUrl" -> iw.baseUrl();
+            case "tts.inworld.model" -> iw.model();
+            case "tts.inworld.voice" -> iw.voice();
+            case "tts.inworld.language" -> iw.language();
+            case "tts.inworld.deliveryMode" -> iw.deliveryMode();
+            case "tts.inworld.speakingRate" -> String.valueOf(iw.speakingRate());
+            case "tts.inworld.temperature" -> String.valueOf(iw.temperature());
+            case "tts.inworld.keyEnv" -> iw.keyEnv();
+            case "tts.bailian.baseUrl" -> bl.baseUrl();
+            case "tts.bailian.workspace" -> bl.workspace();
+            case "tts.bailian.model" -> bl.model();
+            case "tts.bailian.voice" -> bl.voice();
+            case "tts.bailian.language" -> bl.language();
+            case "tts.bailian.rate" -> String.valueOf(bl.rate());
+            case "tts.bailian.pitch" -> String.valueOf(bl.pitch());
+            case "tts.bailian.volume" -> String.valueOf(bl.volume());
+            case "tts.bailian.instruction" -> bl.instruction();
+            case "tts.bailian.enableSsml" -> String.valueOf(bl.enableSsml());
+            case "tts.bailian.markdownFilter" -> String.valueOf(bl.markdownFilter());
+            case "tts.bailian.keyEnv" -> bl.keyEnv();
             default -> null;
         };
     }
@@ -379,17 +470,11 @@ public final class AdminAiConfigService {
     private static boolean sameValue(String path, String a, String b) {
         String x = a == null ? "" : a.trim();
         String y = b == null ? "" : b.trim();
-        if (path.endsWith("BaseUrl")) {
+        if (path.endsWith("BaseUrl") || path.endsWith("baseUrl")) {
             x = x.replaceAll("/+$", "");
             y = y.replaceAll("/+$", "");
-            return x.equals(y);
         }
-        try {
-            return Double.compare(Double.parseDouble(x), Double.parseDouble(y)) == 0;
-        } catch (NumberFormatException ignored) {
-            // 字符串/布尔按原文比较
-        }
-        return x.equalsIgnoreCase(y);
+        return x.equals(y);
     }
 
     // ---------------------------------------------------------------- 文件读写

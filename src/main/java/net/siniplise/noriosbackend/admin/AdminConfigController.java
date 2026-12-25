@@ -8,7 +8,7 @@ import java.util.TreeMap;
 import net.siniplise.noriosbackend.config.ConfigLoader;
 import net.siniplise.noriosbackend.config.NoriConfig;
 import net.siniplise.noriosbackend.persona.llm.LlmClient;
-import net.siniplise.noriosbackend.tts.InworldTtsClient;
+import net.siniplise.noriosbackend.tts.TtsRouter;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -37,7 +37,7 @@ public class AdminConfigController {
 
     private final ConfigLoader.Loaded loaded;
     private final LlmClient llm;
-    private final InworldTtsClient inworld;
+    private final TtsRouter ttsRouter;
     /** 管理页「AI 与语音」那份热生效配置；有它就以它为准，别拿启动快照误报。 */
     private final AdminAiConfigController aiConfig;
 
@@ -48,12 +48,12 @@ public class AdminConfigController {
 
     public AdminConfigController(ObjectProvider<ConfigLoader.Loaded> configProvider,
                                  ObjectProvider<LlmClient> llmProvider,
-                                 ObjectProvider<InworldTtsClient> inworldProvider,
+                                 ObjectProvider<TtsRouter> ttsProvider,
                                  ObjectProvider<AdminAiConfigController> aiConfigProvider) {
         // 正常情况下由 main() 注册；万一没注册（比如单测直接起容器），自己读一份兜底
         this.loaded = configProvider.getIfAvailable(ConfigLoader::load);
         this.llm = llmProvider.getIfAvailable();
-        this.inworld = inworldProvider.getIfAvailable();
+        this.ttsRouter = ttsProvider.getIfAvailable();
         this.aiConfig = aiConfigProvider.getIfAvailable();
     }
 
@@ -87,7 +87,7 @@ public class AdminConfigController {
      *
      * <ul>
      *   <li><b>LLM API</b>：真发一条极短对话，量端到端延迟；</li>
-     *   <li><b>TTS API</b>：真合成一句短语音（Inworld 直连，量延迟）；</li>
+     *   <li><b>TTS API</b>：真合成一句短语音（当前 TTS 服务商，量延迟）；</li>
      *   <li><b>人格（进程内）</b>：本进程承接，恒正常；</li>
      *   <li><b>Java 运行时</b>：当前版本 + 是否满足编译目标 Java 21。</li>
      * </ul>
@@ -211,35 +211,45 @@ public class AdminConfigController {
                         System.currentTimeMillis() - t0, "上游无回复"));
     }
 
-    /** TTS：inworld 直连真合成一句。读热生效配置，不读启动快照。 */
+    /** TTS：经 {@link TtsRouter} 真合成一句（当前服务商）。读热生效配置，不读启动快照。 */
     private Mono<HealthItem> probeTts() {
         ConfigLoader.Loaded live = liveConfig();
         NoriConfig.Tts tts = live.config().tts();
-        InworldTtsClient c = this.inworld;
+        TtsRouter c = this.ttsRouter;
         if (c == null) {
-            return Mono.just(new HealthItem("TTS API", "-", false, null, "InworldTtsClient 未装配"));
+            return Mono.just(new HealthItem("TTS API", "-", false, null, "TtsRouter 未装配"));
         }
+        String providerId;
+        String providerName;
+        try {
+            providerId = c.providerId();
+            providerName = c.providerDisplayName();
+        } catch (RuntimeException e) {
+            return Mono.just(new HealthItem("TTS API", "-", false, null, rootMessage(e)));
+        }
+        String label = "TTS API（" + providerName + "）";
         Map<String, Object> diag = c.diagnostics();
         String baseUrl = String.valueOf(diag.getOrDefault("baseUrl", "-"));
-        String voice = String.valueOf(diag.getOrDefault("voice", tts.voice()));
+        String voice = String.valueOf(diag.getOrDefault("voice",
+                "bailian".equals(providerId) ? tts.bailian().voice() : tts.inworld().voice()));
         String model = String.valueOf(diag.getOrDefault("model", "-"));
-        String keyEnv = live.config().secrets().inworldKeyEnv();
-        if (!Boolean.TRUE.equals(diag.get("keyConfigured"))) {
-            return Mono.just(new HealthItem("TTS API", baseUrl, false, null, "密钥未配置（环境变量 " + keyEnv + "）"));
+        String keyEnv = "bailian".equals(providerId) ? tts.bailian().keyEnv() : tts.inworld().keyEnv();
+        if (diag.containsKey("keyConfigured") && !Boolean.TRUE.equals(diag.get("keyConfigured"))) {
+            return Mono.just(new HealthItem(label, baseUrl, false, null, "密钥未配置（环境变量 " + keyEnv + "）"));
         }
         long t0 = System.currentTimeMillis();
         // 健康探测只回答「此刻能不能用」，不能跟着真实合成最长 20 秒 + 重试一起等：
-        // 封顶 15 秒（LLM 探测 9 秒与之并行）。冷 JVM 首次到 Inworld 的 TLS 握手可能十几秒，
+        // 封顶 15 秒（LLM 探测 9 秒与之并行）。冷 JVM 首次到上游的 TLS 握手可能十几秒，
         // 10 秒会把刚启动的实例误报成 down，而手动刷新语义下这个 down 会一直留着。
         long probeTimeout = Math.min(15_000L, Math.max(3_000L, tts.timeoutMs() + 2_000L));
         return c.wav48kBytes("你好", voice)
                 .timeout(Duration.ofMillis(probeTimeout))
-                .map(bytes -> new HealthItem("TTS API", baseUrl, true,
+                .map(bytes -> new HealthItem(label, baseUrl, true,
                         System.currentTimeMillis() - t0,
                         model + " · voice " + voice + " · " + bytes.length + " B WAV"))
-                .onErrorResume(e -> Mono.just(new HealthItem("TTS API", baseUrl, false,
+                .onErrorResume(e -> Mono.just(new HealthItem(label, baseUrl, false,
                         System.currentTimeMillis() - t0, rootMessage(e))))
-                .defaultIfEmpty(new HealthItem("TTS API", baseUrl, false,
+                .defaultIfEmpty(new HealthItem(label, baseUrl, false,
                         System.currentTimeMillis() - t0, "上游无回复"));
     }
 

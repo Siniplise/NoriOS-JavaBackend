@@ -10,8 +10,7 @@
     "staticRoot": ""
   },
   "secrets": {
-    "deepseekKeyEnv": "DEEPSEEK_API_KEY",
-    "inworldKeyEnv": "INWORLD_API_KEY"
+    "deepseekKeyEnv": "DEEPSEEK_API_KEY"
   },
   "llm": {
     "baseUrl": "https://api.deepseek.com",
@@ -23,15 +22,32 @@
     "parallel": 2,
     "gapMs": 300,
     "prefetch": true,
-    "voice": "Xinyi",
     "provider": "inworld",
-    "inworldBaseUrl": "https://api.inworld.ai",
-    "model": "inworld-tts-2",
-    "language": "zh-CN",
-    "deliveryMode": "STABLE",
-    "speakingRate": 0.95,
-    "temperature": 0.9,
-    "timeoutMs": 20000
+    "timeoutMs": 20000,
+    "inworld": {
+      "baseUrl": "https://api.inworld.ai",
+      "model": "inworld-tts-2",
+      "voice": "Xinyi",
+      "language": "zh-CN",
+      "deliveryMode": "STABLE",
+      "speakingRate": 0.95,
+      "temperature": 0.9,
+      "keyEnv": "INWORLD_API_KEY"
+    },
+    "bailian": {
+      "baseUrl": "",
+      "workspace": "",
+      "model": "qwen-audio-3.1-tts-plus",
+      "voice": "",
+      "language": "zh",
+      "rate": 1.0,
+      "pitch": 1.0,
+      "volume": 50,
+      "instruction": "",
+      "enableSsml": false,
+      "markdownFilter": false,
+      "keyEnv": "DASHSCOPE_API_KEY"
+    }
   },
   "script": {
     "linesFile": "nori_script_lines.json",

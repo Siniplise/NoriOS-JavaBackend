@@ -12,7 +12,7 @@ import java.util.function.Supplier;
 import net.siniplise.noriosbackend.config.ConfigLoader;
 import net.siniplise.noriosbackend.persona.PersonaService;
 import net.siniplise.noriosbackend.persona.llm.LlmClient;
-import net.siniplise.noriosbackend.tts.InworldTtsClient;
+import net.siniplise.noriosbackend.tts.TtsRouter;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
@@ -36,7 +36,7 @@ import tools.jackson.databind.JsonNode;
 public class AdminAiConfigController {
 
     private final Supplier<LlmClient> llm;
-    private final Supplier<InworldTtsClient> inworld;
+    private final Supplier<TtsRouter> ttsRouter;
     private final Supplier<PersonaService> personaService;
     private final Function<String, String> env;
     private final AdminAiConfigService service;
@@ -47,11 +47,11 @@ public class AdminAiConfigController {
     @Autowired
     public AdminAiConfigController(ObjectProvider<ConfigLoader.Loaded> loadedProvider,
                                    ObjectProvider<LlmClient> llmProvider,
-                                   ObjectProvider<InworldTtsClient> inworldProvider,
+                                   ObjectProvider<TtsRouter> ttsRouterProvider,
                                    ObjectProvider<PersonaService> personaProvider) {
         this(loadedProvider.getIfAvailable(ConfigLoader::load),
                 llmProvider::getIfAvailable,
-                inworldProvider::getIfAvailable,
+                ttsRouterProvider::getIfAvailable,
                 personaProvider::getIfAvailable,
                 Path.of(ConfigLoader.WORKING_FILE),
                 System::getenv);
@@ -60,13 +60,13 @@ public class AdminAiConfigController {
     /** 可注入版本（测试用：直接给 Loaded、假 env、临时配置文件路径）。 */
     AdminAiConfigController(ConfigLoader.Loaded initial,
                             Supplier<LlmClient> llm,
-                            Supplier<InworldTtsClient> inworld,
+                            Supplier<TtsRouter> ttsRouter,
                             Supplier<PersonaService> personaService,
                             Path workingFile,
                             Function<String, String> env) {
         this.loaded = initial;
         this.llm = llm;
-        this.inworld = inworld;
+        this.ttsRouter = ttsRouter;
         this.personaService = personaService;
         this.env = env;
         this.service = new AdminAiConfigService(workingFile, env, p -> ConfigLoader.load(p, env));
@@ -85,6 +85,14 @@ public class AdminAiConfigController {
     @PostMapping
     public Mono<ResponseEntity<Map<String, Object>>> save(@RequestBody(required = false) JsonNode body) {
         return Mono.fromCallable(() -> doSave(body)).subscribeOn(Schedulers.boundedElastic());
+    }
+
+    /**
+     * 同步保存并热生效（供管理页的旁路接口复用，例如百炼音色克隆后写回 voice）。
+     * 返回体与异常语义与 {@code POST /api/admin/ai/config} 完全一致。
+     */
+    public ResponseEntity<Map<String, Object>> saveAndApply(JsonNode body) {
+        return doSave(body);
     }
 
     private ResponseEntity<Map<String, Object>> doSave(JsonNode body) {
@@ -130,12 +138,12 @@ public class AdminAiConfigController {
                 errors.add("LLM 客户端热重载失败：" + rootMessage(e));
             }
         }
-        InworldTtsClient iw = safe(inworld);
-        if (iw != null) {
+        TtsRouter router = safe(ttsRouter);
+        if (router != null) {
             try {
-                iw.reload(fresh.config().tts(), fresh.config().secrets().inworldKeyEnv());
+                router.applyConfig(fresh.config());
             } catch (RuntimeException e) {
-                errors.add("Inworld TTS 客户端热重载失败：" + rootMessage(e));
+                errors.add("TTS 服务商热重载失败：" + rootMessage(e));
             }
         }
         PersonaService ps = safe(personaService);
@@ -187,21 +195,24 @@ public class AdminAiConfigController {
                 });
     }
 
-    /** 试听 TTS：inworld 直连。返回 audio/wav 的 base64。 */
+    /** 试听 TTS：走当前生效的 TTS 服务商（经 TtsRouter）。返回 audio/wav 的 base64。 */
     @PostMapping("/test-tts")
     public Mono<Map<String, Object>> testTts(@RequestBody(required = false) JsonNode body) {
         Map<String, Object> out = new LinkedHashMap<>();
         ConfigLoader.Loaded current = loaded;
-        InworldTtsClient c = safe(inworld);
+        TtsRouter c = safe(ttsRouter);
         if (c == null) {
             out.put("ok", false);
-            out.put("error", "InworldTtsClient 未装配");
+            out.put("error", "TtsRouter 未装配");
             return Mono.just(out);
         }
         String text = body != null && body.path("text").isString() && !body.path("text").asString().isBlank()
                 ? body.path("text").asString() : "你好，我是 Nori。";
+        String defaultVoice = "bailian".equalsIgnoreCase(current.config().tts().provider())
+                ? current.config().tts().bailian().voice()
+                : current.config().tts().inworld().voice();
         String voice = body != null && body.path("voice").isString() && !body.path("voice").asString().isBlank()
-                ? body.path("voice").asString() : current.config().tts().voice();
+                ? body.path("voice").asString() : defaultVoice;
         long t0 = System.currentTimeMillis();
         return c.wav48kBytes(text, voice)
                 .map(bytes -> {
@@ -233,9 +244,18 @@ public class AdminAiConfigController {
             Map<String, Object> deepseek = mapOf(keys.get("deepseek"));
             deepseek.put("source", diag.get("keySource"));
         }
-        InworldTtsClient iw = safe(inworld);
-        if (iw != null) {
-            out.put("ttsDiagnostics", iw.diagnostics());
+        TtsRouter router = safe(ttsRouter);
+        if (router != null) {
+            try {
+                out.put("ttsDiagnostics", router.diagnostics());
+            } catch (RuntimeException e) {
+                out.put("ttsDiagnostics", Map.of("error", rootMessage(e)));
+            }
+            try {
+                out.put("ttsProviders", router.catalog());
+            } catch (RuntimeException e) {
+                out.put("ttsProviders", List.of());
+            }
         }
         return out;
     }

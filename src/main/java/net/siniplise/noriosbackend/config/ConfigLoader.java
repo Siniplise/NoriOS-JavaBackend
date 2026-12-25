@@ -67,16 +67,22 @@ public final class ConfigLoader {
             new Binding("NORI_LLM_ROUTE", "llm.routeEnabled"),
             new Binding("NORI_TTS_PARALLEL", "tts.parallel"),
             new Binding("NORI_TTS_GAP_MS", "tts.gapMs"),
-            new Binding("NORI_TTS_VOICE", "tts.voice"),
-            // TTS 供应商：只有 inworld（Java 直连）；http 回退已退役，保留绑定仅为兼容读取旧环境变量。
+            // TTS 公共段 + 各服务商独立段（tts.<id>.*）；provider 只用来选当前服务商。
             new Binding("NORI_TTS_PROVIDER", "tts.provider"),
-            new Binding("NORI_INWORLD_BASE_URL", "tts.inworldBaseUrl"),
-            new Binding("NORI_INWORLD_MODEL", "tts.model"),
-            new Binding("NORI_INWORLD_LANGUAGE", "tts.language"),
-            new Binding("NORI_INWORLD_DELIVERY_MODE", "tts.deliveryMode"),
-            new Binding("NORI_INWORLD_SPEAKING_RATE", "tts.speakingRate"),
-            new Binding("NORI_INWORLD_TEMPERATURE", "tts.temperature"),
             new Binding("NORI_TTS_TIMEOUT_MS", "tts.timeoutMs"),
+            new Binding("NORI_TTS_VOICE", "tts.inworld.voice"),
+            new Binding("NORI_INWORLD_BASE_URL", "tts.inworld.baseUrl"),
+            new Binding("NORI_INWORLD_MODEL", "tts.inworld.model"),
+            new Binding("NORI_INWORLD_LANGUAGE", "tts.inworld.language"),
+            new Binding("NORI_INWORLD_DELIVERY_MODE", "tts.inworld.deliveryMode"),
+            new Binding("NORI_INWORLD_SPEAKING_RATE", "tts.inworld.speakingRate"),
+            new Binding("NORI_INWORLD_TEMPERATURE", "tts.inworld.temperature"),
+            new Binding("NORI_INWORLD_KEY_ENV", "tts.inworld.keyEnv"),
+            new Binding("NORI_BAILIAN_BASE_URL", "tts.bailian.baseUrl"),
+            new Binding("NORI_BAILIAN_WORKSPACE", "tts.bailian.workspace"),
+            new Binding("NORI_BAILIAN_MODEL", "tts.bailian.model"),
+            new Binding("NORI_BAILIAN_VOICE", "tts.bailian.voice"),
+            new Binding("NORI_BAILIAN_KEY_ENV", "tts.bailian.keyEnv"),
             new Binding("NORI_LINE_DEDUPE_MS", "speech.dedupeMs"),
             new Binding("NORI_SPEECH_FALLBACK_MS", "speech.fallbackMs"),
             new Binding("NORI_PET_GATE", "touch.gateEnabled"),
@@ -326,7 +332,7 @@ public final class ConfigLoader {
         }
 
         // 密钥铁律的最后一道闸：JSON 里只允许出现环境变量名，出现疑似真 key 立刻拒绝启动
-        for (String field : List.of("/secrets/deepseekKeyEnv", "/secrets/inworldKeyEnv")) {
+        for (String field : List.of("/secrets/deepseekKeyEnv", "/tts/inworld/keyEnv", "/tts/bailian/keyEnv")) {
             String value = root.at(field).asString("");
             if (value.startsWith("sk-") || value.length() > 60) {
                 throw new IllegalStateException(

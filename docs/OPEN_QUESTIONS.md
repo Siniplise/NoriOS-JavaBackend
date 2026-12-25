@@ -666,6 +666,7 @@ admin 页附带坑：
 
 ## Q43 · 2026-12-25 管理页 AI/TTS 配置区（A7）的边界与待验证项
 
+- ⚠ 2026-12-26 已更新：TTS 配置改为嵌套 `tts.inworld{}` / `tts.bailian{}`、`test-tts` 支持多 provider、`POST /api/admin/ai/bailian/voices` 快速克隆，详见 Q52；下列字段名与「test-tts 仅支持 inworld」的描述已过时。
 - 已实现：`AdminAiConfigService` / `AdminAiConfigController` 提供 `GET/POST /api/admin/ai`、`POST /api/admin/ai/test-llm`、`POST /api/admin/ai/test-tts`；管理页 `#/ai` 视图；保存深合并写回 `config/nori-backend.json` 并自动备份 `<file>.before-admin-ai-<ts>`；密钥仅显示环境变量名与 `present/source`。
 - 生效范围：`llm.baseUrl / llm.model / llm.timeoutMs / secrets.deepseekKeyEnv / tts.inworldBaseUrl / tts.model / tts.voice / tts.language / tts.deliveryMode / tts.speakingRate / tts.temperature / tts.timeoutMs / secrets.inworldKeyEnv` 热生效（13 项）；`tts.provider / tts.parallel / tts.gapMs / tts.prefetch / upstreams.tts / llm.routeEnabled` 重启生效（6 项，接口在 `restartRequired` 返回）。
 - 边界：
@@ -770,3 +771,17 @@ admin 页附带坑：
 - 待定：`GameBrain` 改指本地 4183 或进程内调用；或把 driver 开关收掉、退役 `HttpGameBrain`。
 - 备份：无（未改）。
 - ✅ 2026-12-25 23:20 已解决：retire-code 已删除 `game/HttpGameBrain.java` 与 `game/driver/*`（进程内 `PersonaGameController` 承接），相对 URI 隐患随之消失。
+
+## Q52 · 2026-12-26：TTS provider 独立化 + 百炼 TTS + 管理页快速克隆（A14–A18）
+
+- 已实现：
+  - `tts/TtsProvider`（`extends TtsClient`）+ `tts/TtsRouter`（`@Primary implements TtsClient`，按 `tts.provider` 路由，`catalog()` 给管理页）；`InworldTtsClient` / `BailianTtsClient` 各自 `@Component implements TtsProvider`；`TtsConfig` 删除。
+  - `NoriConfig.Tts` 嵌套 `tts.inworld{…}` / `tts.bailian{…}`，各自 keyEnv；`secrets.inworldKeyEnv` 移入 `tts.inworld.keyEnv`，新增 `tts.bailian.keyEnv=DASHSCOPE_API_KEY`。**旧配置 `tts.inworldBaseUrl / tts.model / tts.voice / tts.language / tts.deliveryMode / tts.speakingRate / tts.temperature / secrets.inworldKeyEnv` 已不再读取**（旧 `config/nori-backend.json` 需按新结构写；本机已改）。
+  - `BailianTtsClient`：非流式 + 流式（自写 SSE 行切分）；`BailianVoiceCloneService` + `POST /api/admin/ai/bailian/voices` 快速克隆（本地文件经 SDK 上传 oss:// → create_voice；`useAsVoice=true` 写回 `tts.bailian.voice` 并热生效）。
+  - `admin.html` `#/ai`：provider 下拉 + 两分区 + 快速克隆卡片。
+- 关键坑（已修）：预签名音频 URL 含 `%XX`，Spring WebClient `.uri(String)` 二次编码成 `%25` → OSS 403 `SignatureDoesNotMatch`；改 `.uri(URI.create(audioUrl))`（`BailianTtsClient.java:298` 附近），回归用例 `presignedAudioUrlEncodedQueryIsNotDoubleEncoded`。
+- 真机实测（4183，01:39–01:49）：test-tts ok（WAV 522284 B）；`/nori-tts` wav 200 437804 B；`/nori-tts?stream=1` 200 PCM 357148 B；`POST /api/admin/ai` 改 volume 热生效；克隆 `noriqa1` 5.2s 返回 voiceId 并试听通过；`useAsVoice=true` 写回热生效通过（测试后已还原 norinew1 并 delete_voice）。全量测试 841/0/0（44 skipped），`BailianTtsClientTest` 21 用例全过。
+- 待验证（用户真机）：浏览器 `#/ai` 页面实际点击（provider 切换、保存、试听、克隆表单）；Inworld 真实合成（当前 INWORLD_API_KEY 未配置，仅路径/装配保留）；百炼 `delete_voice` 只在本轮用 REST 验证过。
+- 未实现（C2 留位）：OpenAI 兼容 TTS、GPT-SoVITS —— 新增 provider 只需加一个 `TtsProvider` 实现类 + `NoriConfig.Tts` 一个配置段 + `snapshot/validate` 白名单项，不改路由/控制器/代理端点公共代码。
+- 备份：见 HANDOFF 2026-12-26 条目。
+

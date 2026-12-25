@@ -7,8 +7,8 @@ import java.util.Map;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import net.siniplise.noriosbackend.config.ConfigLoader;
-import net.siniplise.noriosbackend.tts.InworldTtsClient;
 import net.siniplise.noriosbackend.tts.TtsException;
+import net.siniplise.noriosbackend.tts.TtsRouter;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.io.buffer.DataBuffer;
@@ -46,7 +46,7 @@ import tools.jackson.databind.json.JsonMapper;
  * <p><b>并发闸门</b>：前端 shim 与台词队列共用同一份候选额度（{@code tts.parallel}），
  * 拿不到就等（不拒绝）——拒了就是"这句没声音"，等只是慢一点。
  *
- * <p>只有 inworld（Java 直连）一条路；外部桥（8880）已退役。
+ * <p>实际走哪个服务商由 {@link TtsRouter} 按 {@code tts.provider} 决定；外部桥（8880）已退役。
  */
 @RestController
 @RequestMapping("/nori-tts")
@@ -59,18 +59,18 @@ public class NoriTtsProxyController {
     /** 与旧 Python 桥一致：单次合成上限（有效字符另算，这里先用原始长度兜底）。 */
     private static final int MAX_TEXT_CHARS = 2000;
 
-    private final InworldTtsClient inworld;
+    private final TtsRouter router;
     private final int timeoutMs;
     private final int totalParallel;
     private final Semaphore lock;
 
-    public NoriTtsProxyController(ConfigLoader.Loaded loaded, InworldTtsClient inworld) {
-        this.inworld = inworld;
+    public NoriTtsProxyController(ConfigLoader.Loaded loaded, TtsRouter router) {
+        this.router = router;
         this.timeoutMs = loaded.config().tts().timeoutMs() <= 0
                 ? 20_000 : loaded.config().tts().timeoutMs();
         this.totalParallel = Math.max(1, loaded.config().tts().parallel());
         this.lock = new Semaphore(totalParallel);
-        log.info("tts: /nori-tts Java 直连 Inworld（stream=PCM@32k / wav=WAV@48k；并发上限 {}）", totalParallel);
+        log.info("tts: /nori-tts 经 TtsRouter（stream=PCM@32k / wav=WAV@48k；并发上限 {}）", totalParallel);
     }
 
     @PostMapping
@@ -83,12 +83,13 @@ public class NoriTtsProxyController {
     public Mono<Map<String, Object>> health() {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("service", "nori-tts");
-        out.putAll(inworld.diagnostics());
+        out.putAll(router.diagnostics());
+        out.put("provider", router.providerId());
         out.put("parallel", totalParallel);
         return Mono.just(out);
     }
 
-    // ── Java 直连 Inworld ─────────────────────────────────────
+    // ── 经 TtsRouter 直连服务商 ────────────────────────────────
 
     private Mono<Void> synthesizeLocally(ServerWebExchange exchange) {
         boolean stream = hasStreamParam(exchange.getRequest());
@@ -128,7 +129,7 @@ public class NoriTtsProxyController {
 
     private Mono<Void> wavOut(ServerWebExchange exchange, String text, String voice) {
         ServerHttpResponse out = exchange.getResponse();
-        return inworld.wav48kBytes(text, voice)
+        return router.wav48kBytes(text, voice)
                 .timeout(Duration.ofMillis(timeoutMs))
                 .flatMap(bytes -> {
                     out.setStatusCode(HttpStatus.OK);
@@ -149,7 +150,7 @@ public class NoriTtsProxyController {
         // ★ 关键顺序（PARALLEL_LANES §1.4）：**先拿到第一块，再写响应头**。
         //   否则上游 401/429 会先变成 200，然后客户端看到"半截音频"——比 502 更难查。
         //   switchOnFirst 在收到第一个信号时才决定：有值 ⇒ 设头并继续；出错 ⇒ 不设头，走 502。
-        Flux<DataBuffer> body = inworld.streamPcm32k(text, voice)
+        Flux<DataBuffer> body = router.streamPcm32k(text, voice)
                 .timeout(Duration.ofMillis(timeoutMs))
                 .switchOnFirst((signal, flux) -> {
                     if (signal.hasError()) {
@@ -157,7 +158,7 @@ public class NoriTtsProxyController {
                     }
                     if (!signal.hasValue()) {
                         // 上游一块都没有：不写头，交给外面回 502（"空音频"是失败）
-                        return Flux.error(new TtsException("Inworld TTS 没有返回任何音频"));
+                        return Flux.error(new TtsException("TTS 没有返回任何音频"));
                     }
                     out.setStatusCode(HttpStatus.OK);
                     out.getHeaders().setContentType(MediaType.parseMediaType("audio/l16"));

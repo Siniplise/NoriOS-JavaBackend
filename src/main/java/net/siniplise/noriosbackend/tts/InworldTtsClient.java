@@ -14,6 +14,9 @@ import java.util.function.Function;
 import net.siniplise.noriosbackend.config.ConfigLoader;
 import net.siniplise.noriosbackend.config.NoriConfig;
 import net.siniplise.noriosbackend.config.SecretRef;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.stereotype.Component;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.io.buffer.DataBuffer;
@@ -62,7 +65,8 @@ import tools.jackson.databind.node.ObjectNode;
  * 只从 {@code secrets.inworldKeyEnv} 指向的环境变量读（{@link SecretRef}），
  * 日志里只打"已配置/未配置"，绝不回显值。
  */
-public class InworldTtsClient implements TtsClient {
+@Component
+public class InworldTtsClient implements TtsProvider {
 
     private static final Logger log = LoggerFactory.getLogger(InworldTtsClient.class);
 
@@ -94,10 +98,18 @@ public class InworldTtsClient implements TtsClient {
     private final Semaphore gate;
     private final int gatePermits;
 
-    /** 生产装配：从一层配置 + 进程环境变量构造。 */
-    public InworldTtsClient(ConfigLoader.Loaded loaded) {
-        this(loaded.config().tts(), loaded.config().secrets().inworldKeyEnv(),
-                System::getenv, productionClients());
+    /**
+     * 生产装配：从一层配置 + 进程环境变量构造（@Autowired 因为还有可直接 new 的测试构造器）。
+     */
+    @Autowired
+    public InworldTtsClient(ObjectProvider<ConfigLoader.Loaded> configProvider) {
+        this(loadTts(configProvider), System::getenv, productionClients());
+    }
+
+    /** 构造期取配置；只读，不碰 this。 */
+    private static NoriConfig.Tts loadTts(ObjectProvider<ConfigLoader.Loaded> configProvider) {
+        ConfigLoader.Loaded loaded = configProvider.getIfAvailable(ConfigLoader::load);
+        return loaded.config().tts();
     }
 
     /** 生产客户端对：走代理的那只（没代理时就是直连那只）+ 直连备用。 */
@@ -262,24 +274,22 @@ public class InworldTtsClient implements TtsClient {
         }
     }
 
-    /** 可注入版本（测试用：假 baseUrl / 假 key / 假 env）。 */
-    public InworldTtsClient(NoriConfig.Tts tts, String keyEnvName,
-                            Function<String, String> env, WebClient http) {
-        this(tts, keyEnvName, env, http, null);
+    /** 可注入版本（测试用：假 baseUrl / 假 key / 假 env；keyEnv 从 tts.inworld().keyEnv() 读）。 */
+    public InworldTtsClient(NoriConfig.Tts tts, Function<String, String> env, WebClient http) {
+        this(tts, env, http, null);
     }
 
     /** 生产装配用：http 首选 + direct 直连备用（见 {@link #productionClients()}）。 */
-    private InworldTtsClient(NoriConfig.Tts tts, String keyEnvName,
-                             Function<String, String> env, Clients clients) {
-        this(tts, keyEnvName, env, clients.http(), clients.direct());
+    private InworldTtsClient(NoriConfig.Tts tts, Function<String, String> env, Clients clients) {
+        this(tts, env, clients.http(), clients.direct());
     }
 
     /**
      * 可注入版本：{@code http} 是首选客户端（生产是带代理的那只），{@code direct} 是直连备用
      * （代理失败时自动改走它；没代理时传 null）。
      */
-    public InworldTtsClient(NoriConfig.Tts tts, String keyEnvName,
-                            Function<String, String> env, WebClient http, WebClient direct) {
+    public InworldTtsClient(NoriConfig.Tts tts, Function<String, String> env,
+                            WebClient http, WebClient direct) {
         this.http = http;
         this.directHttp = direct;
         this.env = env;
@@ -289,7 +299,17 @@ public class InworldTtsClient implements TtsClient {
         //   闸门容量只在启动时定（改 tts.parallel 需重启）；其余参数支持热重载。
         this.gatePermits = Math.max(1, tts.parallel());
         this.gate = new Semaphore(gatePermits, true);
-        applyConfig(tts, keyEnvName);
+        applyConfig(tts);
+    }
+
+    @Override
+    public String id() {
+        return "inworld";
+    }
+
+    @Override
+    public String displayName() {
+        return "Inworld";
     }
 
     /**
@@ -298,23 +318,25 @@ public class InworldTtsClient implements TtsClient {
      * <p>并发闸门容量 {@code tts.parallel} 不在这里改（信号量不可扩容），需重启。
      * 密钥每次请求按 {@code keyEnvName} 现读（{@link #apiKey()}），所以换环境变量名即时生效。
      */
-    public synchronized void reload(NoriConfig.Tts tts, String keyEnvName) {
-        applyConfig(tts, keyEnvName);
+    @Override
+    public synchronized void reload(NoriConfig config) {
+        applyConfig(config.tts());
     }
 
     /**
      * 落配置（构造器与 {@link #reload} 共用）：private 不可覆盖，构造期调用不会让 {@code this} 逃逸。
      */
-    private void applyConfig(NoriConfig.Tts tts, String keyEnvName) {
-        this.baseUrl = (tts.inworldBaseUrl() == null || tts.inworldBaseUrl().isBlank())
-                ? DEFAULT_BASE_URL : tts.inworldBaseUrl().replaceAll("/+$", "");
-        this.keyEnvName = keyEnvName;
-        this.model = blankTo(tts.model(), "inworld-tts-2");
-        this.defaultVoice = blankTo(tts.voice(), "Xinyi");
-        this.language = blankTo(tts.language(), "zh-CN");
-        this.deliveryMode = blankTo(tts.deliveryMode(), "STABLE");
-        this.speakingRate = tts.speakingRate() <= 0 ? 0.95 : tts.speakingRate();
-        this.temperature = tts.temperature() < 0 ? 0.9 : tts.temperature();
+    private void applyConfig(NoriConfig.Tts tts) {
+        NoriConfig.Inworld inworld = tts.inworld();
+        this.baseUrl = (inworld == null || inworld.baseUrl() == null || inworld.baseUrl().isBlank())
+                ? DEFAULT_BASE_URL : inworld.baseUrl().replaceAll("/+$", "");
+        this.keyEnvName = inworld == null ? null : inworld.keyEnv();
+        this.model = blankTo(inworld == null ? null : inworld.model(), "inworld-tts-2");
+        this.defaultVoice = blankTo(inworld == null ? null : inworld.voice(), "Xinyi");
+        this.language = blankTo(inworld == null ? null : inworld.language(), "zh-CN");
+        this.deliveryMode = blankTo(inworld == null ? null : inworld.deliveryMode(), "STABLE");
+        this.speakingRate = inworld == null || inworld.speakingRate() <= 0 ? 0.95 : inworld.speakingRate();
+        this.temperature = inworld == null || inworld.temperature() < 0 ? 0.9 : inworld.temperature();
         this.timeoutMs = tts.timeoutMs() <= 0 ? 20_000 : tts.timeoutMs();
         log.info("tts: Inworld 直连 {} model={} voice={} lang={} key={}（{}）并发={}",
                 baseUrl, model, defaultVoice, language,

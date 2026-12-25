@@ -905,3 +905,30 @@ node tools/cdp-net-fail.js 4183 15
 - 顺带清掉测试编译警告：CakeduelEngineTest 冗余 `(ObjectNode)` 强转、AdminAiConfigServiceTest 冗余强转、AdminPromptControllerTest 的 unchecked 强转加局部 `@SuppressWarnings("unchecked")`。
 - 验证：IDEA `build_project(rebuild=true)` → `{"isSuccess":true,"problems":[]}`；全量测试 813 tests / 0 failures / 0 errors / 44 skipped（build/test-results/test，12-26 00:50）。
 - 备份：`backups/<原相对路径>.before-warnings-quality-20261226`。
+
+## 2026-12-26 · TTS provider 独立化 + 百炼 TTS 接入 + 管理页快速克隆
+
+起因：用户要求「直接用这个，在管理页面添加百炼 TTS，参数齐全，添加快速克隆功能」；并强调 TTS 服务商彼此独立、Inworld 不是根（C1），后续还要兼容 OpenAI 兼容 / GPT-SoVITS（C2，本次不实现）。
+
+- 抽象（不再以 Inworld 为根）：
+  - 新增 `src/main/java/net/siniplise/noriosbackend/tts/TtsProvider.java`（`extends TtsClient`：`id()` / `displayName()` / `pcm32kBytes` / `wav48kBytes` / `streamPcm32k` / `diagnostics()` / `reload(NoriConfig)`）。
+  - 新增 `tts/TtsRouter.java`（`@Component` + `@Primary implements TtsClient`；注入 `List<TtsProvider>` 按 `tts.provider` 路由，`catalog()` 供管理页；未知 provider 抛 `TtsException`）。不加 `@Primary` 会 `NoUniqueBeanDefinitionException`（`TtsProvider extends TtsClient`，三个 bean 都匹配）。
+  - `InworldTtsClient`、`BailianTtsClient` 各自为 `@Component implements TtsProvider`；`config/TtsConfig.java` 与 `TtsConfigTest` 删除（归档 `backups/removed-tts-providers-20261226/`）。
+  - `NoriTtsProxyController` 改依赖 `TtsRouter`；`AdminConfigController.probeTts` 走 `TtsRouter`（label 「TTS API（displayName）」）；`AdminAiConfigController` 调 `router.applyConfig`。
+- 配置（`NoriConfig.Tts` 重构）：`tts{parallel, gapMs, prefetch, provider, timeoutMs, inworld{baseUrl, model, voice, language, deliveryMode, speakingRate, temperature, keyEnv}, bailian{baseUrl, workspace, model, voice, language, rate, pitch, volume, instruction, enableSsml, markdownFilter, keyEnv}}`。`secrets.inworldKeyEnv` 移入 `tts.inworld.keyEnv`，新增 `tts.bailian.keyEnv=DASHSCOPE_API_KEY`。`ConfigLoader` env 绑定同步（`NORI_TTS_VOICE` 改名 `tts.inworld.voice`，新增 `NORI_INWORLD_KEY_ENV` 与 `NORI_BAILIAN_{BASE_URL,WORKSPACE,MODEL,VOICE,KEY_ENV}`）。本机 `config/nori-backend.json` 现为 `provider=bailian`、`workspace=ws-lwhrrvkk6pmqtbws`、`voice=qwen-audio-3.1-tts-plus-norinew1-…`。
+- 百炼客户端 `tts/BailianTtsClient.java`：
+  - 非流式：`POST {base}/api/v1/services/audio/tts/SpeechSynthesizer`（Bearer key）→ 取 `output.audio.url` 预签名 URL 二次下载（`.uri(URI.create(audioUrl))`，见下）→ `PcmNormalizer` 归一化 → 32k PCM；`wav48kBytes` 走 48k wav。
+  - 流式：`X-DashScope-SSE: enable`，自写字节级 SSE 行切分（Spring SSE 解码器会把多个事件 data 粘一起）；`sentence-synthesis` 的 `output.audio.data` 为 base64 PCM 分片；未收到 `finish_reason=stop` 抛 `TtsException`。
+  - 参数：rate/pitch/volume/instruction/enableSsml/markdownFilter/language；密钥只存 env 名；日志不打 key 与签名 URL。
+  - 真机坑：预签名 URL 含 `%XX`，Spring WebClient `.uri(String)` 会再编码成 `%25` → OSS `SignatureDoesNotMatch`（403）。实测原 URL 200、`%`→`%25` 403；改 `.uri(URI.create(...))` 后通过。回归用例 `presignedAudioUrlEncodedQueryIsNotDoubleEncoded`。
+- 快速克隆：新增 `admin/BailianVoiceCloneService.java` + `admin/AdminBailianVoiceController.java`：`POST /api/admin/ai/bailian/voices` body `{audioFile, prefix, targetModel?, languageHint?, maxPromptAudioLength?, enablePreprocess?, useAsVoice?}` → 本地文件经 SDK `OssUploader`/`OssMediaUpload` 上传 oss:// 后 `create_voice` → `{ok:true, voiceId, requestId, saved?}`；`useAsVoice=true` 复用 `AdminAiConfigController.saveAndApply` 写回 `tts.bailian.voice` 并热生效。
+- 管理页 `src/main/resources/static/admin.html`：`#/ai` 的 TTS 卡改为 provider 下拉 + 两分区（`#ai-tts-sec-inworld` / `#ai-tts-sec-bailian`，当前 provider 高亮，另一个标「未启用」）+ 新「快速克隆」卡（样本路径 / prefix / 目标模型 / 语言 / 最大长度 / 预处理 / 一键设为当前音色 / 结果 voiceId 复制）。
+- 真机验证（4183，IDEA run config「app 启动 (gradle :app:run)」，2026-12-26 01:39–01:49）：
+  - 启动日志：`tts: provider=bailian（可选：bailian, inworld）`、`tts: 百炼直连 … voice=…norinew1… key=已配置（DASHSCOPE_API_KEY）并发=2`。
+  - `POST /api/admin/ai/test-tts` 200 ok=true（WAV 48k/16bit/mono 522284 B）；`POST /nori-tts` 200 audio/wav 437804 B；`POST /nori-tts?stream=1` 200 audio/l16 357148 B（试听文件 `output/voice-clone/bailian-live-*.wav`，未入库）。
+  - `POST /api/admin/ai` 改 `tts.bailian.volume` 45→50：`liveApplied=["tts.bailian.volume"]`、无 restartRequired、备份 `config/nori-backend.json.before-admin-ai-20261226_014004`。
+  - 快速克隆：prefix `noriqa1` 5.2s 返回 voiceId，`test-tts` 用新 voice 覆盖合成 ok；`useAsVoice=true`（prefix `noriqa2`）→ `saved.ok=true`、`saved=["tts.bailian.voice"]`、视图已切到新 voiceId。测试后已改回 norinew1 并用 `delete_voice` 删除两个测试音色。
+  - 测试：`BailianTtsClientTest` 21 用例全过；全量 841 tests / 0 failures / 0 errors / 44 skipped（build/test-results/test，12-26 01:42）。
+- 未验证/未做：浏览器 `#/ai` 页面人工点击（本轮只做 curl + 静态/VM 语法检查）；Inworld 真实合成未复测（key 未配置）；OpenAI 兼容 / GPT-SoVITS 未实现（C2 留扩展位：加实现类 + 配置段）。
+- 备份：`backups/<相对路径>.before-tts-providers-20261226`、`backups/<相对路径>.before-presigned-url-20261226`、`backups/docs/{HANDOFF,OPEN_QUESTIONS}.md.before-tts-providers-20261226`；删除文件在 `backups/removed-tts-providers-20261226/`。
+

@@ -6,11 +6,14 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
 import net.siniplise.noriosbackend.config.ConfigLoader;
 import net.siniplise.noriosbackend.tts.InworldTtsClient;
+import net.siniplise.noriosbackend.tts.TtsRouter;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.web.reactive.function.client.WebClient;
 
 /**
@@ -34,8 +37,19 @@ class NoriTtsHealthTest {
      */
     private static NoriTtsProxyController controller(ConfigLoader.Loaded loaded, Map<String, String> env) {
         InworldTtsClient inworld = new InworldTtsClient(loaded.config().tts(),
-                loaded.config().secrets().inworldKeyEnv(), env::get, WebClient.builder().build());
-        return new NoriTtsProxyController(loaded, inworld);
+                env::get, WebClient.builder().build());
+        TtsRouter router = new TtsRouter(new ObjectProvider<>() {
+            @Override
+            public ConfigLoader.Loaded getObject() {
+                return loaded;
+            }
+
+            @Override
+            public ConfigLoader.Loaded getIfAvailable() {
+                return loaded;
+            }
+        }, List.of(inworld));
+        return new NoriTtsProxyController(loaded, router);
     }
 
     @Test

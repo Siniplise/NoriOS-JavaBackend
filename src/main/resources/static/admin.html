@@ -229,6 +229,11 @@
   .result-box.bad { border-left-color: var(--bad); }
   .result-box ul { margin: 6px 0 0; padding-left: 18px; }
   .result-box .r-title { font-weight: 600; margin-bottom: 2px; }
+  .ai-sec { border: 1px solid var(--line); border-radius: 9px; padding: 8px 12px 10px; margin-top: 10px; background: rgba(255,255,255,.012); }
+  .ai-sec.active { border-color: rgba(124,156,255,.55); background: rgba(124,156,255,.05); }
+  .ai-sec-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .ai-sec-head h4 { margin: 0; font-size: 13px; }
+  .ai-sec .ai-sub { margin: 2px 0 4px; color: var(--muted); font-size: 12px; }
   /* ── 提示词 ───────────────────────────────────────────────────── */
   .prompt-layout { display: grid; grid-template-columns: 250px minmax(0, 1fr); gap: 12px; align-items: start; }
   .prompt-list { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
@@ -512,7 +517,7 @@
       <!-- AI 与语音 -->
       <section class="view" id="view-ai" hidden>
         <div class="view-head">
-          <div><h2>AI 与语音</h2><p>对话模型（LLM）与语音合成（TTS）配置；保存写入 config/nori-backend.json 并自动备份，标「重启生效」的字段改完需重启 4183。</p></div>
+          <div><h2>AI 与语音</h2><p>对话模型（LLM）与语音合成（TTS）配置；保存写入 config/nori-backend.json 并自动备份，标「重启生效」的字段改完需重启 4183（TTS provider 与各服务商配置段热生效）。</p></div>
           <button class="btn small" id="ai-reload" type="button">重新读取</button>
         </div>
         <div class="banner hidden" id="err-ai"></div>
@@ -2472,11 +2477,12 @@
   function aiKeyRow(label, k) {
     var present = !!(k && k.present);
     var env = (k && k.env) ? k.env : '—';
-    var src = (k && k.source) ? k.source : 'none';
+    var src = (k && k.source) ? k.source : '';
     return '<div class="ai-key"><span class="muted">' + esc(label) + ' 密钥</span>'
       + (present ? tag('已设置', 'ok') : tag('未设置', 'bad'))
       + '<span class="mono">' + esc(env) + '</span>'
-      + '<span class="small muted">来源：' + esc(src) + '（只显示环境变量名，不显示明文）</span></div>';
+      + (src ? '<span class="small muted">来源：' + esc(src) + '</span>' : '')
+      + '<span class="small muted">（只显示环境变量名，不显示明文）</span></div>';
   }
 
   function renderAi() {
@@ -2487,14 +2493,32 @@
     var tts = d.tts || {};
     var keys = d.keys || {};
     var dk = keys.deepseek || {};
-    var ik = keys.inworld || {};
+    var inw = tts.inworld || {};
+    var bl = tts.bailian || {};
+    var providers = Array.isArray(d.ttsProviders) ? d.ttsProviders : [];
+    if (!providers.length) {
+      providers = [{ id: 'inworld', displayName: 'Inworld' }, { id: 'bailian', displayName: '百炼（Bailian）' }];
+    }
+    var provOpts = providers.map(function (p) { return [p.id, p.displayName || p.id]; });
+    var curProvider = tts.provider || (providers[0] && providers[0].id) || 'inworld';
+    var isInw = curProvider === 'inworld';
+    var isBl = curProvider === 'bailian';
     var overridden = Array.isArray(state.aiOverridden) ? state.aiOverridden : [];
+
+    var envNames = [];
+    Object.keys(keys).forEach(function (k) {
+      var e = keys[k] && keys[k].env;
+      if (e && envNames.indexOf(e) < 0) envNames.push(e);
+    });
+    var envSpans = envNames.length
+      ? '<span class="mono">NORI_*</span>、' + envNames.map(function (n) { return '<span class="mono">' + esc(n) + '</span>'; }).join('、')
+      : '<span class="mono">NORI_*</span>、<span class="mono">DEEPSEEK_API_KEY</span>、<span class="mono">INWORLD_API_KEY</span>、<span class="mono">DASHSCOPE_API_KEY</span>';
 
     var html = '';
     html += '<div class="banner info" style="margin-bottom:12px">'
       + '<span class="b-title">配置文件</span><span class="mono">' + esc(d.configFile || '—') + '</span><br>'
       + '保存会写入该文件，写入前自动备份为同目录 <span class="mono">.before-admin-ai-&lt;时间戳&gt;</span>。'
-      + '环境变量（<span class="mono">NORI_*</span>、<span class="mono">DEEPSEEK_API_KEY</span>、<span class="mono">INWORLD_API_KEY</span>）优先级高于文件，'
+      + '环境变量（' + envSpans + '）优先级高于文件，'
       + '保存后若被覆盖会在下方黄色提示条列出。标 <span class="tag warn">重启生效</span> 的字段改完需重启 4183。'
       + (state.aiBackup ? '<br>上次保存的备份：<span class="mono">' + esc(state.aiBackup) + '</span>' : '')
       + '</div>';
@@ -2524,33 +2548,84 @@
       + '</div>';
 
     html += '<div class="ai-card">'
-      + '<h3>语音合成（TTS）<span class="tag warn">部分字段重启生效</span></h3>'
-      + '<p class="ai-sub">parallel / gapMs / prefetch 标「重启生效」，其余字段热生效；TTS 固定走 Java 直连 Inworld。</p>'
+      + '<h3>语音合成（TTS）<span class="tag accent">provider 热生效</span><span class="tag warn">部分字段重启生效</span></h3>'
+      + '<p class="ai-sub">服务商彼此独立：tts.provider 选当前用哪一个（热生效）；公共项 parallel / gapMs / prefetch 标「重启生效」，timeoutMs 与各服务商配置段热生效。</p>'
       + '<div class="ai-grid">'
-      + aiField('ai-tts-voice', 'voice', tts.voice, 'text', 'spellcheck="false" placeholder="Xinyi"')
-      + aiField('ai-tts-model', 'model', tts.model, 'text', 'spellcheck="false" placeholder="inworld-tts-2"')
-      + aiField('ai-tts-lang', 'language', tts.language, 'text', 'spellcheck="false" placeholder="zh-CN"')
-      + aiSelect('ai-tts-delivery', 'deliveryMode', tts.deliveryMode, [['STABLE', 'STABLE'], ['BALANCED', 'BALANCED'], ['CREATIVE', 'CREATIVE']])
-      + aiField('ai-tts-rate', 'speakingRate（0.5–1.5）', tts.speakingRate, 'number', 'min="0.5" max="1.5" step="0.01"')
-      + aiField('ai-tts-temp', 'temperature（0–2）', tts.temperature, 'number', 'min="0" max="2" step="0.01"')
-      + aiField('ai-tts-timeout', 'timeoutMs（1000–120000）', tts.timeoutMs, 'number', 'min="1000" max="120000" step="1000"')
-      + aiField('ai-tts-baseurl', 'inworldBaseUrl', tts.inworldBaseUrl, 'text', 'spellcheck="false" placeholder="https://api.inworld.ai"')
+      + aiSelect('ai-tts-provider', '当前 TTS provider（tts.provider，热生效）', curProvider, provOpts)
+      + aiField('ai-tts-timeout', 'timeoutMs（1000–120000，热生效）', tts.timeoutMs, 'number', 'min="1000" max="120000" step="1000"')
       + aiField('ai-tts-parallel', 'parallel（1–8，重启生效）', tts.parallel, 'number', 'min="1" max="8" step="1"')
       + aiField('ai-tts-gap', 'gapMs（0–5000，重启生效）', tts.gapMs, 'number', 'min="0" max="5000" step="10"')
       + '</div>'
       + '<div class="ai-key"><label class="chk"><input id="ai-tts-prefetch" type="checkbox"' + (tts.prefetch ? ' checked' : '') + '> prefetch（预取，重启生效）</label></div>'
-      + aiKeyRow('Inworld', ik)
+      + '<div class="ai-sec' + (isInw ? ' active' : '') + '" id="ai-tts-sec-inworld">'
+      + '<div class="ai-sec-head"><h4>Inworld 服务商（tts.inworld）</h4>' + (isInw ? tag('当前 provider', 'accent') : tag('未启用', 'muted')) + '</div>'
+      + '<p class="ai-sub">直连 Inworld REST；密钥环境变量名也在本段（tts.inworld.keyEnv）。</p>'
       + '<div class="ai-grid">'
-      + aiField('ai-tts-keyenv', 'Inworld 密钥环境变量名（secrets.inworldKeyEnv，只填变量名）', ik.env || 'INWORLD_API_KEY', 'text', 'spellcheck="false"')
+      + aiField('ai-tts-inworld-baseurl', 'baseUrl', inw.baseUrl, 'text', 'spellcheck="false" placeholder="https://api.inworld.ai"')
+      + aiField('ai-tts-inworld-model', 'model', inw.model, 'text', 'spellcheck="false" placeholder="inworld-tts-2"')
+      + aiField('ai-tts-inworld-voice', 'voice', inw.voice, 'text', 'spellcheck="false" placeholder="Xinyi"')
+      + aiField('ai-tts-inworld-lang', 'language', inw.language, 'text', 'spellcheck="false" placeholder="zh-CN"')
+      + aiSelect('ai-tts-inworld-delivery', 'deliveryMode', inw.deliveryMode, [['STABLE', 'STABLE'], ['BALANCED', 'BALANCED'], ['CREATIVE', 'CREATIVE']])
+      + aiField('ai-tts-inworld-rate', 'speakingRate（0.5–1.5）', inw.speakingRate, 'number', 'min="0.5" max="1.5" step="0.01"')
+      + aiField('ai-tts-inworld-temp', 'temperature（0–2）', inw.temperature, 'number', 'min="0" max="2" step="0.01"')
+      + '</div>'
+      + aiKeyRow('Inworld', keys.inworld || {})
+      + '<div class="ai-grid">'
+      + aiField('ai-tts-inworld-keyenv', 'Inworld 密钥环境变量名（tts.inworld.keyEnv，只填变量名）', inw.keyEnv || (keys.inworld && keys.inworld.env) || '', 'text', 'spellcheck="false" placeholder="INWORLD_API_KEY"')
+      + '</div>'
+      + '</div>'
+      + '<div class="ai-sec' + (isBl ? ' active' : '') + '" id="ai-tts-sec-bailian">'
+      + '<div class="ai-sec-head"><h4>百炼（Bailian）服务商（tts.bailian）</h4>' + (isBl ? tag('当前 provider', 'accent') : tag('未启用', 'muted')) + '</div>'
+      + '<p class="ai-sub">阿里云百炼 Qwen TTS；baseUrl 留空时用 https://&lt;workspace&gt;.cn-beijing.maas.aliyuncs.com。密钥环境变量名在本段（tts.bailian.keyEnv）。</p>'
+      + '<div class="ai-grid">'
+      + aiField('ai-tts-bailian-baseurl', 'baseUrl（可留空）', bl.baseUrl, 'text', 'spellcheck="false" placeholder="https://ws.cn-beijing.maas.aliyuncs.com"')
+      + aiField('ai-tts-bailian-workspace', 'workspace', bl.workspace, 'text', 'spellcheck="false" placeholder="业务空间 id"')
+      + aiField('ai-tts-bailian-model', 'model', bl.model, 'text', 'spellcheck="false" placeholder="qwen-audio-3.1-tts-plus"')
+      + aiField('ai-tts-bailian-voice', 'voice', bl.voice, 'text', 'spellcheck="false" placeholder="音色 id"')
+      + aiField('ai-tts-bailian-lang', 'language（可留空）', bl.language, 'text', 'spellcheck="false" placeholder="zh"')
+      + aiField('ai-tts-bailian-rate', 'rate（0.5–2）', bl.rate, 'number', 'min="0.5" max="2" step="0.01"')
+      + aiField('ai-tts-bailian-pitch', 'pitch（0.5–2）', bl.pitch, 'number', 'min="0.5" max="2" step="0.01"')
+      + aiField('ai-tts-bailian-volume', 'volume（0–100）', bl.volume, 'number', 'min="0" max="100" step="1"')
+      + aiField('ai-tts-bailian-instruction', 'instruction（语气/角色指令，可留空）', bl.instruction, 'text', 'spellcheck="false"')
+      + '</div>'
+      + '<div class="ai-key">'
+      + '<label class="chk"><input id="ai-tts-bailian-enablessml" type="checkbox"' + (bl.enableSsml ? ' checked' : '') + '> enableSsml（解析 SSML 标记）</label>'
+      + '<label class="chk"><input id="ai-tts-bailian-markdownfilter" type="checkbox"' + (bl.markdownFilter ? ' checked' : '') + '> markdownFilter（合成前过滤 Markdown）</label>'
+      + '</div>'
+      + aiKeyRow('百炼（Bailian）', keys.bailian || {})
+      + '<div class="ai-grid">'
+      + aiField('ai-tts-bailian-keyenv', '百炼密钥环境变量名（tts.bailian.keyEnv，只填变量名）', bl.keyEnv || (keys.bailian && keys.bailian.env) || '', 'text', 'spellcheck="false" placeholder="DASHSCOPE_API_KEY"')
+      + '</div>'
       + '</div>'
       + '<div class="ai-grid">'
       + '<div class="field"><label for="ai-tts-text">试听文本</label><input id="ai-tts-text" type="text" value="你好，我是 Nori。" spellcheck="false"></div>'
       + '</div>'
       + '<div class="ai-actions">'
       + '<button class="btn small" type="button" data-ai-act="test-tts">试听</button>'
-      + '<span class="small muted">POST /api/admin/ai/test-tts（用当前已保存的配置合成并播放）</span>'
+      + '<span class="small muted">POST /api/admin/ai/test-tts（用当前已保存的配置、按当前 provider 合成并播放）</span>'
       + '</div>'
       + '<div class="ai-out" id="ai-tts-out"></div>'
+      + '</div>';
+
+    html += '<div class="ai-card" id="ai-clone-card">'
+      + '<h3>快速克隆（百炼）<span class="tag">语音复刻</span></h3>'
+      + '<p class="ai-sub">提交参考音频在百炼创建自定义音色；成功后 voiceId 会填进上面的「百炼 voice」，可勾选「创建后设为当前音色」自动保存并热生效。</p>'
+      + '<div class="ai-grid">'
+      + aiField('ai-clone-audiofile', '参考音频（本地路径或 URL）', '', 'text', 'spellcheck="false" placeholder="/path/to/sample.wav"')
+      + aiField('ai-clone-prefix', '音色前缀 prefix（只允许字母数字，最多 10 位，不能有连字符）', '', 'text', 'spellcheck="false" maxlength="10" placeholder="norinew2"')
+      + aiField('ai-clone-targetmodel', 'targetModel', bl.model, 'text', 'spellcheck="false" placeholder="qwen-audio-3.1-tts-plus"')
+      + aiField('ai-clone-langhint', 'languageHint', 'zh', 'text', 'spellcheck="false" placeholder="zh"')
+      + aiField('ai-clone-maxlen', 'maxPromptAudioLength（3–30 秒）', 30, 'number', 'min="3" max="30" step="1"')
+      + '</div>'
+      + '<div class="ai-key">'
+      + '<label class="chk"><input id="ai-clone-preprocess" type="checkbox"> enablePreprocess（启用预处理，默认不勾）</label>'
+      + '<label class="chk"><input id="ai-clone-useasvoice" type="checkbox" checked> useAsVoice（创建后设为当前音色）</label>'
+      + '</div>'
+      + '<div class="ai-actions">'
+      + '<button class="btn small" type="button" data-ai-act="clone-voice">创建音色</button>'
+      + '<span class="small muted">POST /api/admin/ai/bailian/voices（上传音频并复刻，可能较慢，超时 300s）</span>'
+      + '</div>'
+      + '<div class="ai-out" id="ai-clone-out"></div>'
       + '</div>';
 
     html += '<div class="ai-save">'
@@ -2575,16 +2650,23 @@
     var cur = state.ai || {};
     var curLlm = cur.llm || {};
     var curTts = cur.tts || {};
+    var curIn = curTts.inworld || {};
+    var curBl = curTts.bailian || {};
     var curKeys = cur.keys || {};
     var curDk = curKeys.deepseek || {};
-    var curIk = curKeys.inworld || {};
     function val(id) {
       var el = $(id);
       return el ? String(el.value === undefined || el.value === null ? '' : el.value) : '';
     }
     function chk(id) { var el = $(id); return !!(el && el.checked); }
+    // 读取值与快照值的比较：undefined/null/'' 视为同一"空值"，数字按数值比较（避免 NaN 永远不等）
+    function same(curV, nextV) {
+      if (nextV === '' || nextV === null || nextV === undefined) return curV === '' || curV === null || curV === undefined;
+      if (typeof nextV === 'number') return isFinite(nextV) && curV !== '' && curV !== null && curV !== undefined && Number(curV) === nextV;
+      return curV === nextV;
+    }
     var errs = [];
-    var body = { llm: {}, tts: {}, secrets: {} };
+    var body = { llm: {}, tts: { inworld: {}, bailian: {} }, secrets: {} };
     var changed = 0;
 
     var llm = {
@@ -2596,51 +2678,204 @@
     if (!isFinite(llm.timeoutMs)) errs.push('llm.timeoutMs 必须是数字');
     else if (llm.timeoutMs < 1000 || llm.timeoutMs > 600000) errs.push('llm.timeoutMs 需在 1000–600000 之间');
 
-    var tts = {
-      voice: val('ai-tts-voice').trim(),
-      model: val('ai-tts-model').trim(),
-      language: val('ai-tts-lang').trim(),
-      deliveryMode: val('ai-tts-delivery'),
-      speakingRate: Number(val('ai-tts-rate')),
-      temperature: Number(val('ai-tts-temp')),
+    var provider = val('ai-tts-provider');
+    if (!provider) errs.push('tts.provider 不能为空');
+    var common = {
       timeoutMs: Number(val('ai-tts-timeout')),
-      inworldBaseUrl: val('ai-tts-baseurl').trim(),
       parallel: Number(val('ai-tts-parallel')),
       gapMs: Number(val('ai-tts-gap')),
       prefetch: chk('ai-tts-prefetch')
     };
-    if (!tts.voice) errs.push('tts.voice 不能为空');
-    if (!tts.model) errs.push('tts.model 不能为空');
-    if (!tts.language) errs.push('tts.language 不能为空');
-    if (!isFinite(tts.speakingRate) || tts.speakingRate < 0.5 || tts.speakingRate > 1.5) errs.push('tts.speakingRate 需在 0.5–1.5 之间');
-    if (!isFinite(tts.temperature) || tts.temperature < 0 || tts.temperature > 2) errs.push('tts.temperature 需在 0–2 之间');
-    if (!isFinite(tts.timeoutMs) || tts.timeoutMs < 1000 || tts.timeoutMs > 120000) errs.push('tts.timeoutMs 需在 1000–120000 之间');
-    if (!isFinite(tts.parallel) || tts.parallel < 1 || tts.parallel > 8) errs.push('tts.parallel 需在 1–8 之间');
-    if (!isFinite(tts.gapMs) || tts.gapMs < 0 || tts.gapMs > 5000) errs.push('tts.gapMs 需在 0–5000 之间');
+    if (!isFinite(common.timeoutMs) || common.timeoutMs < 1000 || common.timeoutMs > 120000) errs.push('tts.timeoutMs 需在 1000–120000 之间');
+    if (!isFinite(common.parallel) || common.parallel < 1 || common.parallel > 8) errs.push('tts.parallel 需在 1–8 之间');
+    if (!isFinite(common.gapMs) || common.gapMs < 0 || common.gapMs > 5000) errs.push('tts.gapMs 需在 0–5000 之间');
 
-    var secrets = {
-      deepseekKeyEnv: val('ai-llm-keyenv').trim(),
-      inworldKeyEnv: val('ai-tts-keyenv').trim()
+    var inworld = {
+      baseUrl: val('ai-tts-inworld-baseurl').trim(),
+      model: val('ai-tts-inworld-model').trim(),
+      voice: val('ai-tts-inworld-voice').trim(),
+      language: val('ai-tts-inworld-lang').trim(),
+      deliveryMode: val('ai-tts-inworld-delivery'),
+      speakingRate: Number(val('ai-tts-inworld-rate')),
+      temperature: Number(val('ai-tts-inworld-temp')),
+      keyEnv: val('ai-tts-inworld-keyenv').trim()
     };
+    var bailian = {
+      baseUrl: val('ai-tts-bailian-baseurl').trim(),
+      workspace: val('ai-tts-bailian-workspace').trim(),
+      model: val('ai-tts-bailian-model').trim(),
+      voice: val('ai-tts-bailian-voice').trim(),
+      language: val('ai-tts-bailian-lang').trim(),
+      rate: Number(val('ai-tts-bailian-rate')),
+      pitch: Number(val('ai-tts-bailian-pitch')),
+      volume: Number(val('ai-tts-bailian-volume')),
+      instruction: val('ai-tts-bailian-instruction').trim(),
+      enableSsml: chk('ai-tts-bailian-enablessml'),
+      markdownFilter: chk('ai-tts-bailian-markdownfilter'),
+      keyEnv: val('ai-tts-bailian-keyenv').trim()
+    };
+
+    // 数值范围只校验改动过的字段，避免未配置的另一服务商挡住保存
+    if (!same(curIn.speakingRate, inworld.speakingRate) && (!isFinite(inworld.speakingRate) || inworld.speakingRate < 0.5 || inworld.speakingRate > 1.5)) errs.push('tts.inworld.speakingRate 需在 0.5–1.5 之间');
+    if (!same(curIn.temperature, inworld.temperature) && (!isFinite(inworld.temperature) || inworld.temperature < 0 || inworld.temperature > 2)) errs.push('tts.inworld.temperature 需在 0–2 之间');
+    if (!same(curBl.rate, bailian.rate) && (!isFinite(bailian.rate) || bailian.rate < 0.5 || bailian.rate > 2)) errs.push('tts.bailian.rate 需在 0.5–2 之间');
+    if (!same(curBl.pitch, bailian.pitch) && (!isFinite(bailian.pitch) || bailian.pitch < 0.5 || bailian.pitch > 2)) errs.push('tts.bailian.pitch 需在 0.5–2 之间');
+    if (!same(curBl.volume, bailian.volume) && (!isFinite(bailian.volume) || bailian.volume < 0 || bailian.volume > 100)) errs.push('tts.bailian.volume 需在 0–100 之间');
+
+    // 当前 provider 的关键字段必须完整
+    if (provider === 'inworld') {
+      if (!inworld.model) errs.push('tts.inworld.model 不能为空');
+      if (!inworld.voice) errs.push('tts.inworld.voice 不能为空');
+      if (!inworld.language) errs.push('tts.inworld.language 不能为空');
+      if (!inworld.keyEnv) errs.push('tts.inworld.keyEnv（Inworld 密钥环境变量名）不能为空');
+    } else if (provider === 'bailian') {
+      if (!bailian.model) errs.push('tts.bailian.model 不能为空');
+      if (!bailian.voice) errs.push('tts.bailian.voice 不能为空');
+      if (!bailian.keyEnv) errs.push('tts.bailian.keyEnv（百炼密钥环境变量名）不能为空');
+    }
+
+    var secrets = { deepseekKeyEnv: val('ai-llm-keyenv').trim() };
     if (!secrets.deepseekKeyEnv) errs.push('secrets.deepseekKeyEnv（DeepSeek 密钥环境变量名）不能为空');
-    if (!secrets.inworldKeyEnv) errs.push('secrets.inworldKeyEnv（Inworld 密钥环境变量名）不能为空');
 
     if (errs.length) return { errs: errs, body: null };
 
     Object.keys(llm).forEach(function (k) {
-      if (curLlm[k] !== llm[k]) { body.llm[k] = llm[k]; changed++; }
+      if (!same(curLlm[k], llm[k])) { body.llm[k] = llm[k]; changed++; }
     });
-    Object.keys(tts).forEach(function (k) {
-      if (curTts[k] !== tts[k]) { body.tts[k] = tts[k]; changed++; }
+    if (curTts.provider !== provider) { body.tts.provider = provider; changed++; }
+    ['timeoutMs', 'parallel', 'gapMs', 'prefetch'].forEach(function (k) {
+      if (!same(curTts[k], common[k])) { body.tts[k] = common[k]; changed++; }
+    });
+    Object.keys(inworld).forEach(function (k) {
+      if (!same(curIn[k], inworld[k])) { body.tts.inworld[k] = inworld[k]; changed++; }
+    });
+    Object.keys(bailian).forEach(function (k) {
+      if (!same(curBl[k], bailian[k])) { body.tts.bailian[k] = bailian[k]; changed++; }
     });
     Object.keys(secrets).forEach(function (k) {
-      var curV = k === 'deepseekKeyEnv' ? curDk.env : curIk.env;
-      if (curV !== secrets[k]) { body.secrets[k] = secrets[k]; changed++; }
+      if (curDk.env !== secrets[k]) { body.secrets[k] = secrets[k]; changed++; }
     });
     if (!Object.keys(body.llm).length) delete body.llm;
+    if (!Object.keys(body.tts.inworld).length) delete body.tts.inworld;
+    if (!Object.keys(body.tts.bailian).length) delete body.tts.bailian;
     if (!Object.keys(body.tts).length) delete body.tts;
     if (!Object.keys(body.secrets).length) delete body.secrets;
     return { errs: [], body: changed ? body : null };
+  }
+
+  async function cloneAiVoice(btn) {
+    var out = $('ai-clone-out');
+    if (!out) return;
+    function val(id) {
+      var el = $(id);
+      return el ? String(el.value === undefined || el.value === null ? '' : el.value) : '';
+    }
+    function chk(id) { var el = $(id); return !!(el && el.checked); }
+    var audioFile = val('ai-clone-audiofile').trim();
+    var prefix = val('ai-clone-prefix').trim();
+    var targetModel = val('ai-clone-targetmodel').trim();
+    var languageHint = val('ai-clone-langhint').trim();
+    var maxLen = Number(val('ai-clone-maxlen'));
+    var enablePreprocess = chk('ai-clone-preprocess');
+    var useAsVoice = chk('ai-clone-useasvoice');
+    var errs = [];
+    if (!audioFile) errs.push('参考音频（本地路径或 URL）不能为空');
+    if (!/^[A-Za-z0-9]{1,10}$/.test(prefix)) errs.push('prefix 只能包含字母和数字，长度 1–10（不能有连字符）');
+    if (!targetModel) errs.push('targetModel 不能为空');
+    if (!isFinite(maxLen) || maxLen < 3 || maxLen > 30) errs.push('maxPromptAudioLength 需在 3–30 之间');
+    if (errs.length) {
+      out.innerHTML = '<div class="result-box bad"><div class="r-title">参数有误</div>' + errs.map(function (s) { return '· ' + esc(s); }).join('<br>') + '</div>';
+      toast('参数有误，请检查输入', 'bad');
+      return;
+    }
+    out.innerHTML = '<div class="result-box">正在创建音色（上传参考音频并复刻，可能需要数十秒）…</div>';
+    await withBusy(btn, async function () {
+      try {
+        var r = await api('/api/admin/ai/bailian/voices', {
+          method: 'POST',
+          body: {
+            audioFile: audioFile,
+            prefix: prefix,
+            targetModel: targetModel,
+            languageHint: languageHint,
+            maxPromptAudioLength: maxLen,
+            enablePreprocess: enablePreprocess,
+            useAsVoice: useAsVoice
+          },
+          timeout: 300000
+        });
+        if (!r || r.ok === false || !r.voiceId) {
+          var msg = (r && (r.error || r.message)) || '创建音色失败';
+          out.innerHTML = '<div class="result-box bad"><div class="r-title">创建音色失败</div>' + esc(msg) + '</div>';
+          toast('创建音色失败', 'bad');
+          return;
+        }
+        var voiceId = String(r.voiceId);
+        var saved = (r.saved && typeof r.saved === 'object') ? r.saved : null;
+        var savedNote = '';
+        var refreshed = false;
+        if (saved && saved.effective && typeof saved.effective === 'object') {
+          state.ai = saved.effective;
+          state.loaded.ai = true;
+          if (Array.isArray(saved.overriddenByEnv)) state.aiOverridden = saved.overriddenByEnv;
+          else if (Array.isArray(r.overriddenByEnv)) state.aiOverridden = r.overriddenByEnv;
+          if (saved.backup) state.aiBackup = saved.backup;
+          else if (r.backup) state.aiBackup = r.backup;
+          markUpdated();
+          renderAi();
+          refreshed = true;
+        } else {
+          var vEl = $('ai-tts-bailian-voice');
+          if (vEl) vEl.value = voiceId;
+          if (saved && saved.ok === false) {
+            savedNote = '已创建音色，但设为当前音色失败：' + ((Array.isArray(saved.errors) && saved.errors.join('；')) || '未知错误');
+          }
+        }
+        out = $('ai-clone-out');
+        if (out) {
+          out.innerHTML = '<div class="result-box"><div class="r-title">音色创建成功</div>'
+            + 'voiceId：<span class="mono" id="ai-clone-voiceid">' + esc(voiceId) + '</span> '
+            + '<button class="btn small" type="button" data-ai-act="copy-voiceid">复制</button>'
+            + (r.requestId ? '<div class="small muted">requestId：<span class="mono">' + esc(r.requestId) + '</span></div>' : '')
+            + (savedNote ? '<div class="small muted">' + esc(savedNote) + '</div>' : '')
+            + '</div>';
+        }
+        toast('音色已创建：' + voiceId + (refreshed ? '（已设为当前音色）' : ''), savedNote ? 'warn' : undefined);
+      } catch (e) {
+        if (!(e && e.status === 401)) {
+          out = $('ai-clone-out');
+          if (out) out.innerHTML = '<div class="result-box bad"><div class="r-title">创建音色失败</div>' + esc((e && e.message) || '创建音色失败') + '</div>';
+          toast('创建音色失败', 'bad');
+        }
+      }
+    });
+  }
+
+  function copyCloneVoiceId() {
+    var el = $('ai-clone-voiceid');
+    if (!el) return;
+    var text = String(el.textContent || '').trim();
+    if (!text) return;
+    function fallback() {
+      try {
+        var ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        var ok = document.execCommand && document.execCommand('copy');
+        document.body.removeChild(ta);
+        toast(ok ? '已复制 voiceId' : '复制失败，请手动选中复制', ok ? undefined : 'warn');
+      } catch (_) {
+        toast('复制失败，请手动选中复制', 'warn');
+      }
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () { toast('已复制 voiceId'); }, fallback);
+    } else {
+      fallback();
+    }
   }
 
   async function saveAi(btn) {
@@ -3131,6 +3366,8 @@
         if (aiAct === 'save') saveAi(aiBtn);
         else if (aiAct === 'test-llm') testAiLlm(aiBtn);
         else if (aiAct === 'test-tts') testAiTts(aiBtn);
+        else if (aiAct === 'clone-voice') cloneAiVoice(aiBtn);
+        else if (aiAct === 'copy-voiceid') copyCloneVoiceId();
         else if (aiAct === 'reload') { state.aiOverridden = []; state.aiBackup = ''; withBusy(aiBtn, function () { return loadAi(true); }); }
         return;
       }

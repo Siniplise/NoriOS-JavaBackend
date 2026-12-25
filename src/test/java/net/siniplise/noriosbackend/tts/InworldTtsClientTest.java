@@ -92,12 +92,17 @@ class InworldTtsClientTest {
         return client(env, 2);
     }
 
+    /** 与旧扁平签名等价的 Tts 配置：inworld 指向本地假上游，keyEnv 为 INWORLD_API_KEY。 */
+    private static NoriConfig.Tts tts(int parallel, int timeoutMs) {
+        return new NoriConfig.Tts(parallel, 300, true, "inworld", timeoutMs,
+                new NoriConfig.Inworld(base, "inworld-tts-2", "Xinyi", "zh-CN", "STABLE",
+                        0.95, 0.9, "INWORLD_API_KEY"),
+                new NoriConfig.Bailian("", "", "qwen-audio-3.1-tts-plus", "", "zh",
+                        1.0, 1.0, 50, "", false, false, "DASHSCOPE_API_KEY"));
+    }
+
     private static InworldTtsClient client(Map<String, String> env, int parallel) {
-        NoriConfig.Tts tts = new NoriConfig.Tts(parallel, 300, true, "Xinyi",
-                "inworld", base, "inworld-tts-2", "zh-CN", "STABLE",
-                0.95, 0.9, 5_000);
-        return new InworldTtsClient(tts, "INWORLD_API_KEY", env::get,
-                WebClient.builder().build());
+        return new InworldTtsClient(tts(parallel, 5_000), env::get, WebClient.builder().build());
     }
 
     private static InworldTtsClient client() {
@@ -376,9 +381,8 @@ class InworldTtsClientTest {
         nextStatus = 200;
         nextContentType = "application/json";
         nextBody = jsonResponse(pcm16le(160));
-        NoriConfig.Tts tts = new NoriConfig.Tts(2, 300, true, "Xinyi",
-                "inworld", base, "inworld-tts-2", "zh-CN", "STABLE", 0.95, 0.9, 2_000);
-        InworldTtsClient client = new InworldTtsClient(tts, "INWORLD_API_KEY",
+        NoriConfig.Tts tts = tts(2, 2_000);
+        InworldTtsClient client = new InworldTtsClient(tts,
                 Map.of("INWORLD_API_KEY", "test-key")::get, deadProxy(), WebClient.builder().build());
 
         short[] first = client.synthesize32k("代理挂了", null).block(Duration.ofSeconds(10));
@@ -396,9 +400,8 @@ class InworldTtsClientTest {
         String part = Base64.getEncoder().encodeToString(pcm16le(120));
         nextBody = ("{\"result\":{\"audioContent\":\"" + part + "\"}}\n")
                 .getBytes(StandardCharsets.UTF_8);
-        NoriConfig.Tts tts = new NoriConfig.Tts(2, 300, true, "Xinyi",
-                "inworld", base, "inworld-tts-2", "zh-CN", "STABLE", 0.95, 0.9, 2_000);
-        InworldTtsClient client = new InworldTtsClient(tts, "INWORLD_API_KEY",
+        NoriConfig.Tts tts = tts(2, 2_000);
+        InworldTtsClient client = new InworldTtsClient(tts,
                 Map.of("INWORLD_API_KEY", "test-key")::get, deadProxy(), WebClient.builder().build());
 
         List<byte[]> chunks = client.streamPcm32k("流式回退", null)
@@ -437,9 +440,8 @@ class InworldTtsClientTest {
             WebClient hangingProxy = WebClient.builder()
                     .clientConnector(new org.springframework.http.client.reactive.ReactorClientHttpConnector(netty))
                     .build();
-            NoriConfig.Tts tts = new NoriConfig.Tts(2, 300, true, "Xinyi",
-                    "inworld", base, "inworld-tts-2", "zh-CN", "STABLE", 0.95, 0.9, 2_000);
-            InworldTtsClient client = new InworldTtsClient(tts, "INWORLD_API_KEY",
+            NoriConfig.Tts tts = tts(2, 2_000);
+            InworldTtsClient client = new InworldTtsClient(tts,
                     Map.of("INWORLD_API_KEY", "test-key")::get, hangingProxy, WebClient.builder().build());
 
             long t0 = System.currentTimeMillis();
