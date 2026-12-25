@@ -31,7 +31,7 @@ import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * 运维动作的**后端实现**（管理页按钮走这里；`tools/nori-admin.bat` 是同一批动作的脚本版）。
+ * 运维动作的**后端实现**（管理页按钮与 `/api/admin/ops/<action>` 都走这里）。
  *
  * <h2>为什么每个动作都要 {@code confirm=YES}</h2>
  * 这四个都会改她的记忆或剧情进度，误点一次就回不去。前端会弹确认框，
@@ -87,7 +87,7 @@ public class AdminOpsController {
     /**
      * 执行一个运维动作。
      *
-     * <p>动作名与 `tools/nori-admin.bat` 一致，便于两边对照：
+     * <p>动作名：
      * {@code archive} / {@code reset-memory} / {@code reset-facts} /
      * {@code reset-coldopen} / {@code reset-scriptstate}。
      */

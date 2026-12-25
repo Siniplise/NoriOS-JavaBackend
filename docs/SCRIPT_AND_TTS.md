@@ -189,16 +189,16 @@ enqueueLine(line)           ← 台词入队那一刻就开始合成
 **`paths.personaDir` 默认是空的**：代码里不写死任何人的绝对路径。留空时面板只显示线上状态，
 并给一句"未配置"的说明——不假装读过文件。
 
-### `tools/nori-admin.bat` —— 重置与归档
+### 运维动作 —— 重置与归档
 
-细节见 `tools/README.md`。后端也有一份等价实现（`/api/admin/ops/<action>`，管理页按钮用它），
-两者动作名一致，便于对照。
+后端实现是 `/api/admin/ops/<action>`（`AdminOpsController.java`，管理页按钮用它），动作名：
+`archive` / `reset-memory` / `reset-facts` / `reset-coldopen` / `reset-scriptstate`。
+node 时代的 `tools/nori-admin.bat` 已归档到 `backups/node-era-cleanup-20261225/`（2026-12-25），不再维护。
 
 **为什么每个动作都要 `confirm=YES`**：前端会弹确认框，但**后端也要挡一道** ——
 直接 curl 打到这个端点的人同样该被拦。这不是安全机制，是"你真的知道自己在干什么"的刹车。
 
-**为什么后端版不删台词 sqlite**：`resetStory()` 走内存 + store 落地，
-既不用停后端也不删文件；脚本版之所以要删，是因为它够不到进程内存。
+**为什么后端版不删台词 sqlite**：`resetStory()` 走内存 + store 落地，既不用停后端也不删文件。
 
 **写文件的纪律**（用户铁律，四个动作全都遵守）：
 先备份到 `_bak/<时间戳>/` → 读旧内容进内存 → 算新内容 → 写 `.tmp` → 校验 → 原子替换。

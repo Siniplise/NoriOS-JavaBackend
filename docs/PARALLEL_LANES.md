@@ -141,7 +141,7 @@ transient:false → 写 working 末 6 条、建卡
 | 文件 | 谁会改 | 冲突表现 |
 |---|---|---|
 | `config/nori-backend.json` | TTS（加 `tts` 段）/ 我（测试用端口） | 互相覆盖成对方的旧版本 |
-| `tools/start-all.sh` | TTS（去掉 TTS 启动） | 启动顺序错，服务起不来 |
+| `tools/start-all.sh` | 已归档（2026-12-25 node 清理，见 `backups/node-era-cleanup-20261225/`）；启动改走 IDEA | — |
 | `docs/ARCHITECTURE.md` | TTS（改链路图）/ 我（改弧线） | 不冲突但容易改重复 |
 | `src/main/java/.../gateway/HttpReverseProxy.java` | 我（`/api/arcade/*` 放行） | TTS 若在这里加路由会冲突 |
 

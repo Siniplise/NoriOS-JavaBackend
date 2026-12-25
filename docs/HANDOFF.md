@@ -844,3 +844,11 @@ node tools/cdp-net-fail.js 4183 15
 - 应用户要求（m347），把工作区散落的 `*.before-*` 备份（265 个文件）与旧前端包 `frontend.before-new-web-20261225/`（189M）统一移到 `backups/`，保留原相对路径：`backups/<原相对路径>`；还原方法见 `backups/README.md`，清单 `backups/MANIFEST.txt`。移动后散落残留 0；`.gitignore` 增加 `/backups/`（提交 449cce1）。docs 里历史写"备份同目录"的文件现在都在 `backups/` 对应路径下。
 - TTS 是否脱离 8880 的核查：默认配置 `src/main/resources/config/nori-backend.json:33 "provider": "inworld"`，本机 `config/nori-backend.json` 的 tts 段无 provider 覆盖 → Java 直连 Inworld（`TtsConfig.java:47` 仅 `tts.provider=http` 才走 8880 外部桥）。当前 8880 无监听、4183 在听。遗留：`tools/start-all.sh` 192–211 行仍默认拉起 8880 Python TTS（`--no-tts` 可跳过），该服务现已无人调用；是否删除待用户决定。
 - 25503 核查：E9 后人格走进程内 `LocalPersonaClient`（默认配置 `upstreams.persona=""`，`HttpPersonaClient` 仅 `nori.persona.client=http` 回退）；`tools/start-all.sh` 不再拉 25503。残留：`HttpGameBrain` 仍是 `@Component`，用 `upstreams.persona`（空串）拼 `/game-turn`，但游戏驱动默认关闭（`nori.game.driver=off`），不会发请求。
+
+## 2026-12-25 · node 时代工具清理（tools 全清）+ Java 注释同步
+
+- 应用户要求（m246 / m273，范围「全清」）：node 时代 27 个文件从 `tools/` 移入 `backups/node-era-cleanup-20261225/tools/`（21 个 `.js` 探针 + `start-all.sh`、`start-stub.sh`、`start-cdp-edge.sh`、`start-nori-exe.bat`、`nori-admin.bat`、`nori-admin.ps1`）；`tools/golden/`（25 文件）→ `backups/node-era-cleanup-20261225/golden/`；仓库根 `.Trash-0/`（202 文件）→ `backups/node-era-cleanup-20261225/Trash-0/`。归档说明与清单见 `backups/node-era-cleanup-20261225/README.md`、`MANIFEST.txt`（254 行）。
+- `tools/` 保留 `gtest.sh`、`README.md`（重写，备份 `backups/tools/README.md.before-node-cleanup-20261225`）与 10 个 `.py` 探针。
+- 文档/注释同步：`docs/SCRIPT_AND_TTS.md`（nori-admin.bat 段改为 `/api/admin/ops/<action>`）、`docs/PARALLEL_LANES.md:144`、`docs/TTS_JAVA_DIRECT.md:132`、`AdminOpsController.java:34/90`。历史记录类文档保留原文。备份见 `backups/<原路径>.before-node-cleanup-20261225`。
+- 构建/测试不依赖被移走的文件；启动链路 = IDEA `NoriBackendApplication`（4183）。
+- 验证：IDEA build_project 通过（isSuccess=true, problems=0）。

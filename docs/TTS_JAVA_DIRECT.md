@@ -129,7 +129,7 @@ WAV bytes=189114       tookMs=1852（热连接）  riffSize/dataSize 回填正�
 
 1. **真机验证**：IDEA 重启（新代码 + 继承 `INWORLD_API_KEY`）→ 开游戏听台词；
    `curl localhost:4183/nori-tts/health` 应返回 `provider=inworld`、`keyConfigured=true`。
-2. 真机确认后：`tools/start-all.sh` 去掉 8880 启动、`docs/ARCHITECTURE.md` 的 TTS 箭头改直连；
+2. 真机确认后：`tools/start-all.sh` 去掉 8880 启动（2026-12-25 已随 node 时代清理归档）、`docs/ARCHITECTURE.md` 的 TTS 箭头改直连；
    在本机停掉 8880（**先保留 `provider=http` 回退一个版本**）。
 3. 前端 `nori-game-voice.js` 目前 `streamMode` 默认 `off`（全整段）；直连后首字节/总耗时数据
    再决定是否恢复流式。
