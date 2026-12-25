@@ -309,7 +309,7 @@ public class CodenamesEngine implements CartridgeEngine {
         if (count.isContainer() || count.isNull()) {
             throw new CommandRejected("Clue count must be a non-negative integer or \"infinity\"");
         }
-        if (count.isTextual()) {
+        if (count.isString()) {
             stored.put("count", count.asString());
         } else {
             stored.put("count", count.asInt());
@@ -322,7 +322,7 @@ public class CodenamesEngine implements CartridgeEngine {
         event.put("type", "clue");
         event.put("by", by(actor));
         event.put("word", word);
-        if (count.isTextual()) {
+        if (count.isString()) {
             event.put("count", count.asString());
         } else {
             event.put("count", count.asInt());
@@ -663,9 +663,9 @@ public class CodenamesEngine implements CartridgeEngine {
             marks.addNull();
         }
         if (isNull(marks.get(0))) {
-            marks.set(0, MAPPER.getNodeFactory().textNode(side));
+            marks.set(0, MAPPER.getNodeFactory().stringNode(side));
         } else {
-            marks.set(1, MAPPER.getNodeFactory().textNode(side));
+            marks.set(1, MAPPER.getNodeFactory().stringNode(side));
         }
     }
 
@@ -1105,7 +1105,7 @@ public class CodenamesEngine implements CartridgeEngine {
         if (count == null || count.isNull()) {
             return false;
         }
-        if (count.isTextual()) {
+        if (count.isString()) {
             return "infinity".equals(count.asString());
         }
         return count.isIntegralNumber() && count.asLong() >= 0;

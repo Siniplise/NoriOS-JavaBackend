@@ -289,7 +289,7 @@ public class InworldTtsClient implements TtsClient {
         //   闸门容量只在启动时定（改 tts.parallel 需重启）；其余参数支持热重载。
         this.gatePermits = Math.max(1, tts.parallel());
         this.gate = new Semaphore(gatePermits, true);
-        reload(tts, keyEnvName);
+        applyConfig(tts, keyEnvName);
     }
 
     /**
@@ -299,6 +299,13 @@ public class InworldTtsClient implements TtsClient {
      * 密钥每次请求按 {@code keyEnvName} 现读（{@link #apiKey()}），所以换环境变量名即时生效。
      */
     public synchronized void reload(NoriConfig.Tts tts, String keyEnvName) {
+        applyConfig(tts, keyEnvName);
+    }
+
+    /**
+     * 落配置（构造器与 {@link #reload} 共用）：private 不可覆盖，构造期调用不会让 {@code this} 逃逸。
+     */
+    private void applyConfig(NoriConfig.Tts tts, String keyEnvName) {
         this.baseUrl = (tts.inworldBaseUrl() == null || tts.inworldBaseUrl().isBlank())
                 ? DEFAULT_BASE_URL : tts.inworldBaseUrl().replaceAll("/+$", "");
         this.keyEnvName = keyEnvName;
@@ -578,7 +585,7 @@ public class InworldTtsClient implements TtsClient {
             throw new TtsException("Inworld TTS 响应不是合法 JSON");
         }
         JsonNode audio = node.path("audioContent");
-        if (!audio.isTextual() || audio.asString().isEmpty()) {
+        if (!audio.isString() || audio.asString().isEmpty()) {
             throw new TtsException("Inworld TTS 响应缺少 audioContent");
         }
         byte[] bytes;
@@ -605,7 +612,7 @@ public class InworldTtsClient implements TtsClient {
             return Flux.empty();   // 坏行跳过：SDK 也是这个行为
         }
         JsonNode audio = node.path("result").path("audioContent");
-        if (!audio.isTextual() || audio.asString().isEmpty()) {
+        if (!audio.isString() || audio.asString().isEmpty()) {
             return Flux.empty();
         }
         try {

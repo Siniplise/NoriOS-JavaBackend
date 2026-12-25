@@ -109,7 +109,7 @@ public class NoriTtsProxyController {
                         return failJson(exchange, HttpStatus.BAD_REQUEST, "empty text");
                     }
                     if (text.length() > MAX_TEXT_CHARS) {
-                        return failJson(exchange, HttpStatus.PAYLOAD_TOO_LARGE,
+                        return failJson(exchange, HttpStatus.CONTENT_TOO_LARGE,
                                 "text too long (max " + MAX_TEXT_CHARS + ")");
                     }
                     return Mono.fromCallable(() -> lock.tryAcquire(timeoutMs, TimeUnit.MILLISECONDS))

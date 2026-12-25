@@ -128,7 +128,7 @@ public final class JsonDiffs {
         if (a.isNull() || b.isNull()) {
             return a.isNull() && b.isNull();
         }
-        if (a.isTextual() && b.isTextual()) {
+        if (a.isString() && b.isString()) {
             return a.asString().equals(b.asString());
         }
         if (a.isBoolean() && b.isBoolean()) {

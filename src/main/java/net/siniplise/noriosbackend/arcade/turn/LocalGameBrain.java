@@ -38,11 +38,11 @@ public class LocalGameBrain implements ArcadeAgentBrain {
     private static final JsonMapper MAPPER = JsonMapper.builder().build();
 
     /** 一次游戏回合的等待上限。超过就当她"想太久"，抛出来让人看见。 */
+    static final long TURN_TIMEOUT_MS = 30_000L;
+
     /** 重问时追加的提醒：把"逐字复制 id"再说一遍，比换一套提示词更省。 */
     static final String RETRY_HINT =
             "你上一次的 actions 不在「你的合法动作」里。请严格逐字复制列表中的 id，只输出 JSON。";
-
-    static final long TURN_TIMEOUT_MS = 30_000L;
 
     /** 棋类/猜词只需要一两句，给太多 token 只会让她啰嗦。 */
     static final int MAX_TOKENS = 400;

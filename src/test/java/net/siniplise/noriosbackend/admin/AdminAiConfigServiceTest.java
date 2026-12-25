@@ -174,7 +174,7 @@ class AdminAiConfigServiceTest {
         // GET 反映最近一次保存后的配置
         var view = controller.get().block();
         @SuppressWarnings("unchecked")
-        Map<String, Object> viewLlm = (Map<String, Object>) ((Map<String, Object>) view.get("llm"));
+        Map<String, Object> viewLlm = (Map<String, Object>) view.get("llm");
         assertThat(viewLlm.get("model")).isEqualTo("deepseek-chat");
     }
 }

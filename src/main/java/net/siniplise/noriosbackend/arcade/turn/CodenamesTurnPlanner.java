@@ -162,7 +162,7 @@ public class CodenamesTurnPlanner implements TurnPlanner {
 
         if (hasActions) {
             for (JsonNode action : actions) {
-                if (action != null && action.isTextual()
+                if (action != null && action.isString()
                         && "end".equalsIgnoreCase(action.asString().strip())) {
                     ObjectNode cmd = MAPPER.createObjectNode();
                     cmd.put("type", "endTurn");
@@ -272,7 +272,7 @@ public class CodenamesTurnPlanner implements TurnPlanner {
         if (count.isNumber()) {
             return Math.max(1, Math.min(9, count.asInt()));
         }
-        if (count.isTextual()) {
+        if (count.isString()) {
             String raw = count.asString().strip();
             if ("infinity".equalsIgnoreCase(raw)) {
                 return 1;
@@ -298,7 +298,7 @@ public class CodenamesTurnPlanner implements TurnPlanner {
 
     /** {@code "cell:N"} → N（0..24）；其余 id 返回 null。 */
     static Integer cellOf(JsonNode action) {
-        if (action == null || !action.isTextual()) {
+        if (action == null || !action.isString()) {
             return null;
         }
         String id = action.asString().strip();

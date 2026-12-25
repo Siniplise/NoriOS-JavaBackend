@@ -104,7 +104,7 @@ public class LlmClient {
     public LlmClient(NoriConfig.Llm llm, String keyEnvName, Function<String, String> env,
                      String personaDir, WebClient http) {
         this.http = http;
-        reload(llm, keyEnvName, env, personaDir);
+        applyConfig(llm, keyEnvName, env, personaDir);
     }
 
     /**
@@ -115,6 +115,14 @@ public class LlmClient {
      */
     public synchronized void reload(NoriConfig.Llm llm, String keyEnvName, Function<String, String> env,
                                     String personaDir) {
+        applyConfig(llm, keyEnvName, env, personaDir);
+    }
+
+    /**
+     * 落配置（构造器与 {@link #reload} 共用）：private 不可覆盖，构造期调用不会让 {@code this} 逃逸。
+     */
+    private void applyConfig(NoriConfig.Llm llm, String keyEnvName, Function<String, String> env,
+                             String personaDir) {
         this.model = blank(llm.model()) ? DEFAULT_MODEL : llm.model();
         this.defaultTimeoutMs = llm.timeoutMs() > 0 ? llm.timeoutMs() : 0;
         this.endpoint = completionsEndpoint(llm.baseUrl());

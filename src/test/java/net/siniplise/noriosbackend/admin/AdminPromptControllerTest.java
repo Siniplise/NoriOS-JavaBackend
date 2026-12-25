@@ -58,6 +58,7 @@ class AdminPromptControllerTest {
             assertThat(list.get("ok")).isEqualTo(true);
             assertThat(list.get("dirConfigured")).isEqualTo(true);
             assertThat(list.get("personaDir")).isEqualTo(personaDir.toString());
+            @SuppressWarnings("unchecked")
             List<AdminPromptService.PromptInfo> files =
                     (List<AdminPromptService.PromptInfo>) list.get("files");
             assertThat(files).extracting(AdminPromptService.PromptInfo::name)

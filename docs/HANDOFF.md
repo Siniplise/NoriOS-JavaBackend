@@ -888,3 +888,20 @@ node tools/cdp-net-fail.js 4183 15
 - 前端 `admin.html`：`HEALTH_TIMEOUT_MS=25000`；`loadOverview(quiet, forceFresh)` 用 `state.overviewPromise` 单飞，快数据先渲染、健康结果后到再渲染；手动刷新带 `fresh=1`；占位文案「上游探测中…（LLM / TTS 真调用，最长约 15 秒）」。
 - TTS 代理（用户选 fallback）：`InworldTtsClient` 保留系统代理优先，网络失败自动改直连并 5 分钟优先直连。实测 7897 对 CONNECT 回 200 后 TLS 握手挂起：代理隧道 CONNECT 超时 3s（`ProxyProvider.Builder.connectTimeoutMillis`），代理 TLS 握手超时压到 4s（`handshakeTimeoutFor(proxy)`；直连仍 20s）。`InworldTtsClientTest` 18 用例全过（含 `fallsBackToDirectWhenProxyHanggs`/`proxyHandshakeTimeoutIsShort`）。
 - 4183 实测（2026-12-26 00:04）：启动日志 `tts: Inworld 优先走代理 127.0.0.1:7897（失败自动回退直连）`；health 7011ms，TTS API up 6984ms（日志 `tts: 代理请求失败（handshake timed out after 4000ms），改用直连重试；接下来 5 分钟内优先直连`）；fresh=1 930ms 仍 up；再请求 2ms 读缓存。
+
+
+## 2026-12-26 · compileJava 27 个警告按质清理
+
+按用户「根据警告真的去提升代码质量」处理，不是压警告：
+
+- this-escape（3）：
+  - `src/main/java/net/siniplise/noriosbackend/persona/llm/LlmClient.java` 构造器改调 private `applyConfig(...)`，`reload(...)` 保留公开并委托它；`InworldTtsClient.java` 同样（`applyConfig`）。
+  - `src/main/java/net/siniplise/noriosbackend/arcade/cartridge/CartridgeRegistry.java` 构造器改走 private `put(...)`，`register(...)` 委托它；构造期不再调可被子类重写的公开方法。
+- deprecation：
+  - `JsonNode.isTextual()` → `isString()`（InworldTtsClient ×2、CartridgeRuntime ×2、JsonDiffs ×2、CakeduelEngine ×7、CodenamesEngine ×3、CodenamesTurnPlanner ×3；测试 CakeduelEngineTest / CakeduelFixtureReplayTest 同步）。
+  - `JsonNodeCreator.textNode(String)` → `stringNode(String)`（CodenamesEngine ×2）。
+  - `HttpStatus.PAYLOAD_TOO_LARGE` → `HttpStatus.CONTENT_TOO_LARGE`（PersonaGameController:245、NoriTtsProxyController:112）。
+- dangling-doc-comments：`LocalGameBrain.java` 里悬空的「一次游戏回合的等待上限」注释挂回 `TURN_TIMEOUT_MS`。
+- 顺带清掉测试编译警告：CakeduelEngineTest 冗余 `(ObjectNode)` 强转、AdminAiConfigServiceTest 冗余强转、AdminPromptControllerTest 的 unchecked 强转加局部 `@SuppressWarnings("unchecked")`。
+- 验证：IDEA `build_project(rebuild=true)` → `{"isSuccess":true,"problems":[]}`；全量测试 813 tests / 0 failures / 0 errors / 44 skipped（build/test-results/test，12-26 00:50）。
+- 备份：`backups/<原相对路径>.before-warnings-quality-20261226`。

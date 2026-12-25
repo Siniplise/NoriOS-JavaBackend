@@ -386,7 +386,7 @@ class CakeduelEngineTest {
     }
 
     private static ObjectNode withDifficulty(ObjectNode state, String difficulty) {
-        ObjectNode copy = (ObjectNode) state.deepCopy();
+        ObjectNode copy = state.deepCopy();
         ((ObjectNode) copy.get("settings")).put("difficulty", difficulty);
         return copy;
     }
@@ -483,7 +483,7 @@ class CakeduelEngineTest {
         JsonNode expected = null;
         for (String line : Files.readAllLines(golden)) {
             JsonNode frame = MAPPER.readTree(line);
-            if (!"ws-msg".equals(frame.path("kind").asString()) || !frame.path("text").isTextual()) {
+            if (!"ws-msg".equals(frame.path("kind").asString()) || !frame.path("text").isString()) {
                 continue;
             }
             JsonNode message = MAPPER.readTree(frame.path("text").asString());
@@ -575,8 +575,8 @@ class CakeduelEngineTest {
         } else if (expected.isBoolean()) {
             assertThat(actual.isBoolean()).as(path).isTrue();
             assertThat(actual.asBoolean()).as(path).isEqualTo(expected.asBoolean());
-        } else if (expected.isTextual()) {
-            assertThat(actual.isTextual()).as(path).isTrue();
+        } else if (expected.isString()) {
+            assertThat(actual.isString()).as(path).isTrue();
             assertThat(actual.asString()).as(path).isEqualTo(expected.asString());
         }
     }

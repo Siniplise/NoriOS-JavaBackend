@@ -688,7 +688,7 @@ public final class CakeduelEngine implements CartridgeEngine {
             throw new CommandRejected("Invalid card reference");
         }
         JsonNode name = list.get((int) cardId);
-        if (name == null || !name.isTextual()) {
+        if (name == null || !name.isString()) {
             throw new CommandRejected("Invalid card reference");
         }
         return name.asString();
@@ -729,7 +729,7 @@ public final class CakeduelEngine implements CartridgeEngine {
         JsonNode cardList = game.get("cardList");
         if (cardList != null && cardList.isArray()) {
             for (JsonNode item : cardList) {
-                if (item.isTextual() && !names.contains(item.asString())) {
+                if (item.isString() && !names.contains(item.asString())) {
                     names.add(item.asString());
                 }
             }
@@ -921,7 +921,7 @@ public final class CakeduelEngine implements CartridgeEngine {
         }
         int copies = 0;
         for (JsonNode card : cardList) {
-            if (card.isTextual() && name.equals(card.asString())) {
+            if (card.isString() && name.equals(card.asString())) {
                 copies++;
             }
         }
@@ -1009,7 +1009,7 @@ public final class CakeduelEngine implements CartridgeEngine {
                     JsonNode cardList = game.get("cardList");
                     if (cardList != null && cardList.isArray()) {
                         for (JsonNode card : cardList) {
-                            if (card.isTextual() && option.equals(card.asString())) {
+                            if (card.isString() && option.equals(card.asString())) {
                                 copies++;
                             }
                         }
@@ -1083,7 +1083,7 @@ public final class CakeduelEngine implements CartridgeEngine {
         if (value.isNumber()) {
             return value.asDouble() != 0.0;
         }
-        if (value.isTextual()) {
+        if (value.isString()) {
             return !value.asString().isEmpty();
         }
         return !value.isEmpty();
@@ -1268,7 +1268,7 @@ public final class CakeduelEngine implements CartridgeEngine {
     }
 
     private static String textOrNull(JsonNode value) {
-        return (value == null || !value.isTextual()) ? null : value.asString();
+        return (value == null || !value.isString()) ? null : value.asString();
     }
 
     private static long longOr(JsonNode value, long fallback) {
@@ -1314,7 +1314,7 @@ public final class CakeduelEngine implements CartridgeEngine {
         }
         List<String> out = new ArrayList<>();
         for (JsonNode item : value) {
-            if (item.isTextual()) {
+            if (item.isString()) {
                 out.add(item.asString());
             }
         }

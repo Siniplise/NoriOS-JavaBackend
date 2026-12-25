@@ -128,14 +128,14 @@ public final class CartridgeRuntime {
             return new Commit(false, headVersion, null, MAPPER.createObjectNode());
         }
         JsonNode type = cmd.get("type");
-        if (type == null || !type.isTextual()) {
+        if (type == null || !type.isString()) {
             throw new CommandRejected("cmd.type is required");
         }
         CartridgeEngine.ApplyResult reduced = engine.reduce(state, actor, cmd);
         ArrayNode events = reduced.events();
         for (JsonNode event : events) {
             JsonNode eventType = event.get("type");
-            if (eventType == null || !eventType.isTextual() || eventType.asString().isEmpty()) {
+            if (eventType == null || !eventType.isString() || eventType.asString().isEmpty()) {
                 throw new CommandRejected("transition event requires a type");
             }
         }

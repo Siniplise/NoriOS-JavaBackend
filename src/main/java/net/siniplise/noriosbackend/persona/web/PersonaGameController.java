@@ -242,7 +242,7 @@ public class PersonaGameController {
             err.put("ok", false);
             err.put("error", "body 过大：" + len + " 字节（上限 " + max + "）");
             log.warn("{} body 过大 {} 字节 > {}，已拒绝", path, len, max);
-            return ResponseEntity.status(HttpStatus.PAYLOAD_TOO_LARGE).body(err);
+            return ResponseEntity.status(HttpStatus.CONTENT_TOO_LARGE).body(err);
         }
         return null;
     }

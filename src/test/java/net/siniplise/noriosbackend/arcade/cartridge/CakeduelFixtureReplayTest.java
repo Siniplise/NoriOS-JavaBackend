@@ -109,7 +109,7 @@ class CakeduelFixtureReplayTest {
     // ── mask-aware 比较 ─────────────────────────────────────
 
     private static void assertMatches(JsonNode expected, JsonNode actual, String path) {
-        if (expected != null && expected.isTextual() && "<random>".equals(expected.asString())) {
+        if (expected != null && expected.isString() && "<random>".equals(expected.asString())) {
             assertThat(actual).as("%s：被 mask 的随机区应是数组", path).isNotNull();
             assertThat(actual.isArray()).as("%s：被 mask 的随机区应是数组", path).isTrue();
             return;
@@ -138,8 +138,8 @@ class CakeduelFixtureReplayTest {
         } else if (expected.isBoolean()) {
             assertThat(actual.isBoolean()).as(path).isTrue();
             assertThat(actual.asBoolean()).as(path).isEqualTo(expected.asBoolean());
-        } else if (expected.isTextual()) {
-            assertThat(actual.isTextual()).as(path).isTrue();
+        } else if (expected.isString()) {
+            assertThat(actual.isString()).as(path).isTrue();
             assertThat(actual.asString()).as(path).isEqualTo(expected.asString());
         }
     }
