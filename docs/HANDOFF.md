@@ -838,3 +838,9 @@ node tools/cdp-net-fail.js 4183 15
 - 备份：`frontend/index.html.before-crypto-shim-20261225`、`frontend/index.html.before-audio-worklet-fix-20261225`。
 - 备注：`frontend/` 由 `paths.staticRoot` 直接托管，改静态资源无需重启 4183；sw.js 不缓存 index.html 与 /nori-*.js。
 - 2026-12-25 22:19 全量测试（用户批准）：`./tools/gtest.sh --offline test` → BUILD SUCCESSFUL in 58s，925 tests / 0 failures / 0 errors / 51 skipped（日志 build/tmp/full-test-20261225.log）。
+
+## 2026-12-25 · 备份统一归档 + 8880/25503 脱离核查
+
+- 应用户要求（m347），把工作区散落的 `*.before-*` 备份（265 个文件）与旧前端包 `frontend.before-new-web-20261225/`（189M）统一移到 `backups/`，保留原相对路径：`backups/<原相对路径>`；还原方法见 `backups/README.md`，清单 `backups/MANIFEST.txt`。移动后散落残留 0；`.gitignore` 增加 `/backups/`（提交 449cce1）。docs 里历史写"备份同目录"的文件现在都在 `backups/` 对应路径下。
+- TTS 是否脱离 8880 的核查：默认配置 `src/main/resources/config/nori-backend.json:33 "provider": "inworld"`，本机 `config/nori-backend.json` 的 tts 段无 provider 覆盖 → Java 直连 Inworld（`TtsConfig.java:47` 仅 `tts.provider=http` 才走 8880 外部桥）。当前 8880 无监听、4183 在听。遗留：`tools/start-all.sh` 192–211 行仍默认拉起 8880 Python TTS（`--no-tts` 可跳过），该服务现已无人调用；是否删除待用户决定。
+- 25503 核查：E9 后人格走进程内 `LocalPersonaClient`（默认配置 `upstreams.persona=""`，`HttpPersonaClient` 仅 `nori.persona.client=http` 回退）；`tools/start-all.sh` 不再拉 25503。残留：`HttpGameBrain` 仍是 `@Component`，用 `upstreams.persona`（空串）拼 `/game-turn`，但游戏驱动默认关闭（`nori.game.driver=off`），不会发请求。
