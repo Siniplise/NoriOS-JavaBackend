@@ -150,7 +150,7 @@ public final class PromptBuilder {
         Retriever.Retrieval retrieval = retriever.retrieve(userText);
         state.setLastHits(toLastHits(retrieval.hits()));
         if (!retrieval.hits().isEmpty()) {
-            log.info("RECALL {}+{} :: {}", retrieval.hits().size(), retrieval.expand().size(),
+            log.debug("RECALL {}+{} :: {}", retrieval.hits().size(), retrieval.expand().size(),
                     retrieval.ids());
         }
         String system = assemble(

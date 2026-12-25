@@ -114,10 +114,9 @@ public class AdminConfigController {
     }
 
     /**
-     * 运行时信息：驱动开关、端口、以及所有 {@code nori.*} 系统属性。
+     * 运行时信息：端口、以及所有 {@code nori.*} 系统属性。
      *
-     * <p>为什么单独一个端点：这些值来自 <b>JVM 系统属性</b>（{@code -Dnori.game.driver=on}），
-     * 不在配置文件里，所以 {@code /config} 读不到。管理页要显示"她到底开没开"就必须有它。
+     * <p>这些值来自 <b>JVM 系统属性</b>（{@code -Dnori.*=…}），不在配置文件里，所以 {@code /config} 读不到。
      *
      * <p>只暴露 {@code nori.*} 前缀，不吐全部系统属性——那里面有路径和用户名，没必要给页面看。
      */
@@ -132,13 +131,11 @@ public class AdminConfigController {
         var ports = new java.util.LinkedHashMap<String, Integer>();
         ports.put("game", loaded.config().ports().game());
         ports.put("admin", loaded.config().ports().admin());
-        return Mono.just(new RuntimeInfo(
-                System.getProperty("nori.game.driver", "off"),
-                ports, props));
+        return Mono.just(new RuntimeInfo(ports, props));
     }
 
     /** 运行时信息。 */
-    public record RuntimeInfo(String driver, java.util.Map<String, Integer> ports,
+    public record RuntimeInfo(java.util.Map<String, Integer> ports,
                               java.util.Map<String, String> properties) {
     }
 
@@ -154,7 +151,7 @@ public class AdminConfigController {
 
     private static HealthItem inProcessItem() {
         return new HealthItem("人格（进程内）", "in-process", true, null,
-                "由本进程 PersonaStateController 承接，不访问 25503");
+                "由本进程 PersonaStateController 承接");
     }
 
     private static HealthItem javaItem() {
@@ -196,15 +193,10 @@ public class AdminConfigController {
                         System.currentTimeMillis() - t0, "上游无回复"));
     }
 
-    /** TTS：inworld 直连时真合成一句；http 外部桥时探端口。读热生效配置，不读启动快照。 */
+    /** TTS：inworld 直连真合成一句。读热生效配置，不读启动快照。 */
     private Mono<HealthItem> probeTts() {
         ConfigLoader.Loaded live = liveConfig();
         NoriConfig.Tts tts = live.config().tts();
-        if ("http".equalsIgnoreCase(tts.provider())) {
-            String url = live.config().upstreams().tts();
-            return Mono.fromCallable(() -> probe("TTS API（外部桥）", url))
-                    .subscribeOn(Schedulers.boundedElastic());
-        }
         InworldTtsClient c = this.inworld;
         if (c == null) {
             return Mono.just(new HealthItem("TTS API", "-", false, null, "InworldTtsClient 未装配"));

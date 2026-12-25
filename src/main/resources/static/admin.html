@@ -376,7 +376,6 @@
       <div class="tb-status">
         <span class="pill" id="pill-health"><span class="dot muted"></span>健康 —</span>
         <span class="pill" id="pill-ports">端口 —</span>
-        <span class="pill" id="pill-driver">驱动 —</span>
         <span class="pill" id="pill-active">活动账户 —</span>
       </div>
       <div class="tb-actions">
@@ -503,7 +502,7 @@
         <div class="section">
           <h2>配置树</h2>
           <div class="tree-tools">
-            <input id="cfg-search" type="search" placeholder="搜索配置键或值（如 persona、25503）" aria-label="搜索配置" style="width:min(320px, 100%);">
+            <input id="cfg-search" type="search" placeholder="搜索配置键或值（如 tts、voice）" aria-label="搜索配置" style="width:min(320px, 100%);">
             <span class="count small muted" id="cfg-search-info"></span>
           </div>
           <div class="tree" id="cfg-tree"><div class="loading">加载中…</div></div>
@@ -1091,9 +1090,6 @@
     var ports = (state.session && state.session.ports) || (state.runtime && state.runtime.ports);
     $('pill-ports').innerHTML = '端口 <b>' + esc(portsText(ports)) + '</b>';
 
-    var driver = (state.runtime && state.runtime.driver) || null;
-    $('pill-driver').innerHTML = '驱动 <b>' + esc(driver === null || driver === undefined || driver === '' ? '—' : String(driver)) + '</b>';
-
     var ap = $('pill-active');
     var active = state.session && state.session.active;
     if (active) {
@@ -1219,10 +1215,9 @@
       cards.push(metricCard('人格状态', '—', '等待加载', 'muted'));
     }
     if (r) {
-      cards.push(metricCard('运行驱动', r.driver === undefined || r.driver === null ? '—' : String(r.driver),
-        '端口 ' + portsText(r.ports || (s && s.ports)), r.driver === 'off' ? 'warn' : 'ok'));
+      cards.push(metricCard('运行端口', portsText(r.ports || (s && s.ports)), 'game / admin', 'ok'));
     } else {
-      cards.push(metricCard('运行驱动', '—', '等待加载', 'muted'));
+      cards.push(metricCard('运行端口', '—', '等待加载', 'muted'));
     }
     $('ov-stats').innerHTML = cards.join('');
 
@@ -2245,7 +2240,6 @@
     var props = (r.properties && typeof r.properties === 'object') ? r.properties : {};
     var keys = Object.keys(props);
     el.innerHTML = '<div class="grid">'
-      + '<div class="card"><div class="k">驱动 driver</div><div class="v">' + esc(r.driver === undefined || r.driver === null ? '—' : String(r.driver)) + '</div><div class="s">-Dnori.game.driver</div></div>'
       + '<div class="card"><div class="k">端口 ports</div><div class="v">' + esc(portsText(r.ports)) + '</div><div class="s">game / admin</div></div>'
       + '</div>'
       + '<details class="panel" style="margin-top:10px"><summary>properties（nori.* 系统属性，' + keys.length + ' 项）</summary>'
@@ -2510,9 +2504,8 @@
 
     html += '<div class="ai-card">'
       + '<h3>语音合成（TTS）<span class="tag warn">部分字段重启生效</span></h3>'
-      + '<p class="ai-sub">provider / parallel / gapMs / prefetch 标「重启生效」，其余字段热生效。</p>'
+      + '<p class="ai-sub">parallel / gapMs / prefetch 标「重启生效」，其余字段热生效；TTS 固定走 Java 直连 Inworld。</p>'
       + '<div class="ai-grid">'
-      + aiSelect('ai-tts-provider', 'provider（重启生效）', tts.provider, [['inworld', 'inworld'], ['http', 'http']])
       + aiField('ai-tts-voice', 'voice', tts.voice, 'text', 'spellcheck="false" placeholder="Xinyi"')
       + aiField('ai-tts-model', 'model', tts.model, 'text', 'spellcheck="false" placeholder="inworld-tts-2"')
       + aiField('ai-tts-lang', 'language', tts.language, 'text', 'spellcheck="false" placeholder="zh-CN"')
@@ -2583,7 +2576,6 @@
     else if (llm.timeoutMs < 1000 || llm.timeoutMs > 600000) errs.push('llm.timeoutMs 需在 1000–600000 之间');
 
     var tts = {
-      provider: val('ai-tts-provider'),
       voice: val('ai-tts-voice').trim(),
       model: val('ai-tts-model').trim(),
       language: val('ai-tts-lang').trim(),

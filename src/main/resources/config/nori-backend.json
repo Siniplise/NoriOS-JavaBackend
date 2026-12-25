@@ -4,12 +4,6 @@
     "game": 4183,
     "admin": 4184
   },
-  "upstreams": {
-    "gameExe": "http://127.0.0.1:4174",
-    "legacyProxy": "http://127.0.0.1:4173",
-    "tts": "http://127.0.0.1:8880",
-    "persona": ""
-  },
   "paths": {
     "personaDir": "",
     "worldPack": "",

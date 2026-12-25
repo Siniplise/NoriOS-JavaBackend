@@ -1,5 +1,7 @@
 # TTS · Java 直连 Inworld（去 8880 Python 桥）
 
+> **2026-12-25 现状**：`provider=http` 回退与 `tts/HttpTtsClient` 已退役（8880 外部桥、`upstreams.tts`、`tts.bridgeBaseUrl` 全删，管理页不再有 provider 选项）；TTS 只走 Java 直连 Inworld。下文关于 http 回退的内容是当时的记录。
+>
 > 状态：**2026-11-15 06:3x 已实现并冒烟通过**。基线 `ee45eb9` 起（那条提交被并行线顺手带上了
 > 本线的前半部分代码，本文记录**最终设计**与剩余事项）。
 >

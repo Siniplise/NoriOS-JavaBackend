@@ -100,7 +100,6 @@ public class SessionConfig {
                                          PersonaClient persona, ScriptStateStore scriptStore,
                                          net.siniplise.noriosbackend.persona.PersonaService personaService,
                                          net.siniplise.noriosbackend.gateway.UpstreamChannels upstream,
-                                         net.siniplise.noriosbackend.game.GameBrain gameBrain,
                                          ConfigLoader.Loaded loaded,
                                          net.siniplise.noriosbackend.save.AccountStore accounts,
                                          net.siniplise.noriosbackend.save.MemoryStore memories,
@@ -109,7 +108,7 @@ public class SessionConfig {
         // 不再读写全局 data/nori-memory.db —— 那个 sqlite 是所有账户共享的，会串档；
         // 启动未登录时也不该把上一个账户的闸门读出来。所以这里传 null（scriptStore 单元测试照旧直接注入）。
         SessionRuntime runtime = new SessionRuntime("main", tts, media, table, persona, null,
-                upstream, gameBrain);
+                upstream);
         var script = loaded.config().script();
         runtime.configureScript(script.resetOnNewRun(), script.runResetCooldownMs());
         // 自动存档靠它：登录接口写 activeAccount，这里给"往哪写"的能力

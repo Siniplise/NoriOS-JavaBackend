@@ -14,7 +14,6 @@ import net.siniplise.noriosbackend.persona.PersonaService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -48,14 +47,12 @@ import tools.jackson.databind.json.JsonMapper;
  * （没有 SSE、没有 {@code data:} 分帧）。这里照抄 —— 假流式（先回 JSON 再假装分块）
  * 只会让客户端更难处理，不如保持与 Node 字节级同样的形状。
  *
- * <h2>★ 与 {@code chat/NoriChatController} 的路径冲突</h2>
- * 那个控制器（转发到上游 persona）也映射着 {@code /v1/chat/completions} 与
- * {@code /v1/models}。两个 {@code @RestController} 同时映射同一路径，Spring 启动会
- * {@code Ambiguous mapping}。上线时必须先下线旧转发控制器（它的摸头/摸尾巴台词逻辑
- * 属于 {@code ChatGate}，可以以后并进来），否则本类无法与它共存。
+ * <h2>★ 旧转发控制器已退役</h2>
+ * 曾经与它抢同一路径的旧转发控制器（转发到旧 Node 人格服务）已随旧服务一起删除；
+ * 它的摸头/摸尾巴固定台词逻辑（{@code ChatGate}）已并入本类。现在 {@code /v1/*}
+ * 只由这里应答，旧的回退开关也已退役（自答恒开）。
  */
 @RestController
-@ConditionalOnProperty(name = "nori.persona.self-chat", havingValue = "true", matchIfMissing = true)
 public class PersonaChatController {
 
     private static final Logger log = LoggerFactory.getLogger(PersonaChatController.class);
@@ -69,8 +66,8 @@ public class PersonaChatController {
     /**
      * 摸头/摸尾巴的固定台词闸门。
      *
-     * <p>它本来长在转发控制器 {@code chat/NoriChatController} 里：命中就回固定台词、不花一次
-     * LLM 调用。自答模式接管 {@code /v1/*} 之后那个控制器会被下线，闸门不能跟着一起消失——
+     * <p>它原本长在已退役的旧转发控制器里：命中就回固定台词、
+     * 不花一次 LLM 调用。自答模式接管 {@code /v1/*} 后闸门并入了这里——
      * 玩家说"摸摸头"，她应该还是那句固定的，而不是让模型即兴发挥（WaitingTest H18）。</p>
      */
     private final ChatGate gate;
@@ -127,7 +124,7 @@ public class PersonaChatController {
                 : gate.match(ChatRequestView.parse(body));
         if (hit.isPresent()) {
             ChatGate.Hit h = hit.get();
-            log.info("chat: 固定回应 beat={} why={} lines={}", h.beatId(), h.why(), h.lines().size());
+            log.debug("chat: 固定回应 beat={} why={} lines={}", h.beatId(), h.why(), h.lines().size());
             return fixedReply(h);
         }
 
@@ -170,9 +167,9 @@ public class PersonaChatController {
     }
 
     /**
-     * 固定台词回复：形状与 {@code chat/NoriChatController#writeFixedReply} 逐字段一致
+     * 固定台词回复：形状沿用已退役的旧转发控制器实现
      * （{@code chatcmpl-nori-fixed}、{@code model:"nori-fixed"}、content 带 emotion 前缀）。
-     * 两个控制器共用同一套客户端契约，切换时前端不需要改。
+     * 客户端契约没有变，前端不需要改。
      */
     static Map<String, Object> fixedReply(ChatGate.Hit hit) {
         StringBuilder content = new StringBuilder();

@@ -60,7 +60,6 @@ public final class AdminAiConfigService {
             "tts.parallel",
             "tts.gapMs",
             "tts.prefetch",
-            "upstreams.tts",
             "llm.routeEnabled");
 
     private static final ObjectMapper MAPPER = JsonMapper.builder().build();
@@ -118,7 +117,6 @@ public final class AdminAiConfigService {
         tts.put("gapMs", c.tts().gapMs());
         tts.put("prefetch", c.tts().prefetch());
         tts.put("inworldBaseUrl", c.tts().inworldBaseUrl());
-        tts.put("bridgeBaseUrl", c.upstreams().tts());
         out.put("tts", tts);
 
         Map<String, Object> keys = new LinkedHashMap<>();
@@ -154,7 +152,7 @@ public final class AdminAiConfigService {
         List<String> ignored = new ArrayList<>();
         Map<String, String> written = new LinkedHashMap<>();
 
-        for (String section : List.of("llm", "tts", "secrets", "upstreams")) {
+        for (String section : List.of("llm", "tts", "secrets")) {
             JsonNode secNode = body.get(section);
             if (secNode == null || secNode.isNull()) continue;
             if (!secNode.isObject()) {
@@ -164,8 +162,6 @@ public final class AdminAiConfigService {
             for (Map.Entry<String, JsonNode> e : secNode.properties()) {
                 String key = e.getKey();
                 String path = section + "." + key;
-                // 页面把 tts.bridgeBaseUrl 当展示字段；真正落盘是 upstreams.tts
-                if ("tts.bridgeBaseUrl".equals(path)) path = "upstreams.tts";
                 if (!LIVE_FIELDS.contains(path) && !RESTART_FIELDS.contains(path)) {
                     ignored.add(path);
                     continue;
@@ -229,13 +225,6 @@ public final class AdminAiConfigService {
                 }
                 return StringNode.valueOf(s);
             }
-            case "upstreams.tts" -> {
-                if (!v.isString() || !URL.matcher(v.asString().trim()).matches()) {
-                    errors.add(path + " 必须是 http(s) 地址");
-                    return null;
-                }
-                return StringNode.valueOf(v.asString().trim());
-            }
             case "secrets.deepseekKeyEnv", "secrets.inworldKeyEnv" -> {
                 if (!v.isString() || !ENV_NAME.matcher(v.asString().trim()).matches()) {
                     errors.add(path + " 必须是环境变量名（字母/数字/下划线，不能以数字开头）");
@@ -276,9 +265,10 @@ public final class AdminAiConfigService {
                 return BooleanNode.valueOf(b);
             }
             case "tts.provider" -> {
+                // 外部桥（http / 8880）已退役：TTS 一律 Java 直连 Inworld，只接受 inworld。
                 String s = v.isString() ? v.asString().trim().toLowerCase(Locale.ROOT) : "";
-                if (!s.equals("inworld") && !s.equals("http")) {
-                    errors.add(path + " 只能是 inworld 或 http");
+                if (!s.equals("inworld")) {
+                    errors.add(path + " 只能是 inworld（Java 直连；http 外部桥已退役）");
                     return null;
                 }
                 return StringNode.valueOf(s);
@@ -382,7 +372,6 @@ public final class AdminAiConfigService {
             case "tts.gapMs" -> String.valueOf(c.tts().gapMs());
             case "tts.prefetch" -> String.valueOf(c.tts().prefetch());
             case "tts.inworldBaseUrl" -> c.tts().inworldBaseUrl();
-            case "upstreams.tts" -> c.upstreams().tts();
             default -> null;
         };
     }
@@ -390,7 +379,7 @@ public final class AdminAiConfigService {
     private static boolean sameValue(String path, String a, String b) {
         String x = a == null ? "" : a.trim();
         String y = b == null ? "" : b.trim();
-        if (path.endsWith("BaseUrl") || path.equals("upstreams.tts")) {
+        if (path.endsWith("BaseUrl")) {
             x = x.replaceAll("/+$", "");
             y = y.replaceAll("/+$", "");
             return x.equals(y);

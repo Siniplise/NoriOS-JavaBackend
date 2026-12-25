@@ -15,7 +15,6 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 @JsonIgnoreProperties(ignoreUnknown = true)
 public record NoriConfig(
         Ports ports,
-        Upstreams upstreams,
         Paths paths,
         Secrets secrets,
         Llm llm,
@@ -30,11 +29,6 @@ public record NoriConfig(
     /** 本机监听端口：game = 反代入口（4183，避开旧 Node 的 4173），admin = 管理器。 */
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record Ports(int game, int admin) {
-    }
-
-    /** 上游地址：游戏本体 / 旧 Node 反代（只读对照）/ TTS / 人格。 */
-    @JsonIgnoreProperties(ignoreUnknown = true)
-    public record Upstreams(String gameExe, String legacyProxy, String tts, String persona) {
     }
 
     /**
@@ -66,17 +60,12 @@ public record NoriConfig(
     }
 
     /**
-     * TTS：并发闸门、句间留白、预取开关、默认音色，以及**供应商**。
+     * TTS：并发闸门、句间留白、预取开关、默认音色。
      *
-     * <h2>provider 为什么要做成开关</h2>
-     * <ul>
-     *   <li>{@code inworld}（默认）：**Java 直连** Inworld REST（不再经 8880 Python 桥）；
-     *       密钥只从 {@code secrets.inworldKeyEnv} 指定的环境变量读。</li>
-     *   <li>{@code http}：退回旧的"外部桥"路径（{@code upstreams.tts} 指向 8880），
-     *       一个配置项秒级回滚 —— 与 {@code nori.arcade.local} 同一套保守做法。</li>
-     * </ul>
+     * <p>只有 inworld（Java 直连）一条路：密钥只从 {@code secrets.inworldKeyEnv} 指定的环境变量读。
+     * 旧的外部桥（8880）与 {@code provider=http} 回退已退役。
      *
-     * @param provider         {@code inworld} / {@code http}
+     * @param provider         固定 {@code inworld}（旧值 {@code http} 已退役，仅兼容读取）
      * @param inworldBaseUrl   Inworld REST 根地址（默认 {@code https://api.inworld.ai}）
      * @param model            模型 id（{@code inworld-tts-2}）
      * @param language         BCP-47 语言（{@code zh-CN}）

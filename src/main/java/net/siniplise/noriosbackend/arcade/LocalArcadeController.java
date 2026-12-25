@@ -13,7 +13,7 @@ import org.springframework.web.bind.annotation.RestController;
 import reactor.core.publisher.Mono;
 
 /**
- * 自己实现 arcade 的两个**开机握手端点**，不再转给上游 exe。
+ * 自己实现 arcade 的**开机握手端点**（老 Node 的 exe 时代已结束，这里是唯一实现）。
  *
  * <h2>为什么必须自己实现</h2>
  * 前端开机序列是（顺序固定，抓包得到）：
@@ -42,17 +42,9 @@ public class LocalArcadeController {
 
     private static final SecureRandom RANDOM = new SecureRandom();
 
-    public LocalArcadeController(ArcadeMode mode) {
-        // ★ 这行只在**真的接管**时才说"已接管"（2026-11-15 修）。
-        //   原先无论模式如何都打"本地 arcade 模式已启用"，于是日志里同时出现
-        //   「模式 = 转发上游」和「本地模式已启用」两句自相矛盾的话 ——
-        //   我照日志判断时被它误导过一次，以为参数生效了。
-        //   日志第一原则：**不能自相矛盾**，宁可少说一句。
-        if (mode != null && mode.isLocal()) {
-            log.info("arcade: 本地实现已接管（ticket / entry-status / WS 由我们自己应答）");
-        } else {
-            log.debug("arcade: 本地实现已就绪但**未启用**（仍转发上游）");
-        }
+    public LocalArcadeController() {
+        // 现在只有本地一条路，启动时说一句"已接管"即可（一次性装配日志）。
+        log.info("arcade: 本地实现已接管（ticket / entry-status / WS 由我们自己应答）");
     }
 
     /**
@@ -90,8 +82,8 @@ public class LocalArcadeController {
      * 落地页 Convex 客户端的入口状态查询。
      *
      * <p>登录页用 ConvexHttpClient 查 {@code entryStatus:getEntryStatus}，POST 到
-     * {@code /api/query}，读返回的 {@code mode}。不接管的话这个请求会被转发给
-     * 4174（本地模式下没起）会 502，页面每 30 秒重试一次并在控制台留错。
+     * {@code /api/query}，读返回的 {@code mode}。不接管的话这个请求会走到 404，
+     * 页面每 30 秒重试一次并在控制台留错。
      *
      * <p>本地实现没有维护中/排队，恒回 {@code open}；Convex 响应形状是
      * {@code {"status":"success","value":{...}}}（见 http_client 的 debug 分支）。

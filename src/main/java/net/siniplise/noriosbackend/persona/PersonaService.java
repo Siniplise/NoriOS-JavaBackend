@@ -526,10 +526,10 @@ public class PersonaService implements AutoCloseable {
             logRow.put("at", now);
             trimTail(array(state, "log"), MAX_LOG);
 
-            log.info("TURN {} user={} emo={} lines={} mem={} ms={}",
+            log.debug("TURN {} user={} emo={} lines={} mem={} ms={}",
                     turn, slice(userText, 40), pp.emotion(), pp.lines().size(),
                     state.memories().size(), clock.getAsLong() - now);
-            log.info("   out={}", content.replace("\n", " / "));
+            log.debug("   out={}", content.replace("\n", " / "));
 
             scheduleConsolidate(isReport, userText, pp, now);
 
@@ -594,7 +594,7 @@ public class PersonaService implements AutoCloseable {
             if (!cand.text().isEmpty() && fallback == null) {
                 fallback = new Attempt(cand, reply.finish(), reply.usage());
             }
-            log.info("CHAT 第 {} 次重试 finish={} textLen={}", i + 1, reply.finish(),
+            log.debug("CHAT 第 {} 次重试 finish={} textLen={}", i + 1, reply.finish(),
                     cand.text().length());
         }
         if (fallback != null) {
@@ -966,7 +966,7 @@ public class PersonaService implements AutoCloseable {
             trimTail(array(state, "working"), MAX_WORKING);
             lastHubN = (long) n;
             lastHubWorkAt = now;
-            log.info("HUB write working n={} delta={} :: {}", n, delta, slice(brief, 60));
+            log.debug("HUB write working n={} delta={} :: {}", n, delta, slice(brief, 60));
         }
         if (HUB_ON && !hubState.isEmpty() && !isReport) {
             ObjectNode row = array(state, "hubLog").addObject();
@@ -1024,7 +1024,7 @@ public class PersonaService implements AutoCloseable {
         }
         lastGameConsolidateAt = now;
         submitConsolidate(userText, pp, "report");
-        log.info("GAME-MEMORY consolidate (report) mem={}", store.state().memories().size());
+        log.debug("GAME-MEMORY consolidate (report) mem={}", store.state().memories().size());
     }
 
     private void submitConsolidate(String userText, Processed pp, String source) {

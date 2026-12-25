@@ -24,21 +24,16 @@ import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 
 /**
- * 自己托管前端静态资源，不再转发给上游 exe。
+ * 自己托管前端静态资源（老 Node 的 exe 时代已结束，这里现在是唯一出口）。
  *
  * <h2>为什么要有这个类</h2>
- * 原先 4183 是**纯反代**：连 `NormalApp-*.js` 这种静态文件都从 4174 取。
- * 那意味着"只要 exe 不在，页面就开不了"。而 exe 是 Windows 二进制（靠 wine 跑），
- * 这是跨平台唯一的硬障碍。
+ * 静态文件（`NormalApp-*.js`、字体、贴图、音频）原先都从游戏本体的 exe 反代取。
+ * 那意味着"只要 exe 不在，页面就开不了"；而 exe 是 Windows 二进制（靠 wine 跑），
+ * 这是跨平台唯一的硬障碍。把静态资源接过来之后，exe 才能在整条链路上彻底退场。
  *
- * <p>把静态资源接过来之后，exe 就只剩 API/WS 职责，能一块一块替换掉，
- * 最后彻底删掉。这是"自己写后端"的第一刀 —— 风险最低、当天可见效果。
- *
- * <h2>★ 最重要的设计：未命中一律让上游兜底</h2>
- * {@link #serve} 返回 **null** 表示"这个我没法给"，调用方照旧转发。
- * 于是"漏了一个文件"的后果从**页面打不开**降到**那一个请求走老路**。
- * 这条比任何缓存优化都重要：静态资源 183MB、上千个文件，靠人列出白名单迟早会漏，
- * 而漏了不能坏。
+ * <h2>未命中怎么办</h2>
+ * {@link #serve} 返回 `false` 表示"这个我没法给"；调用方（{@link HttpReverseProxy}）
+ * 对页面类 GET/HEAD 走 SPA 兜底（回 index.html），其余一律 404。
  *
  * <h2>为什么按扩展名判断"是不是静态"</h2>
  * 可枚举、不会误伤：`/api/arcade/web/v1`、`/nori-line`、`/api/admin/*` 都没有扩展名，
@@ -78,7 +73,7 @@ public class LocalStaticHandler {
     public LocalStaticHandler(ObjectProvider<
             net.siniplise.noriosbackend.config.ConfigLoader.Loaded> configProvider,
                               ObjectProvider<ModRegistry> modRegistry) {
-        // 和 HttpReverseProxy 一样走 ConfigLoader.Loaded：本项目**没有** NoriConfig bean，
+        // 走 ConfigLoader.Loaded：本项目**没有** NoriConfig bean，
         // 直接构造注入 NoriConfig 会在启动时炸（UnsatisfiedDependency）。
         var loaded = configProvider.getIfAvailable(
                 net.siniplise.noriosbackend.config.ConfigLoader::load);
@@ -100,7 +95,7 @@ public class LocalStaticHandler {
         this.root = resolved;
     }
 
-    /** 没配 staticRoot ⇒ 保持原样（全量反代）。 */
+    /** 没配 staticRoot ⇒ 不接管静态资源（页面请求会 SPA 兜底失败后 404）。 */
     public boolean enabled() {
         return root != null;
     }
@@ -108,7 +103,7 @@ public class LocalStaticHandler {
     /**
      * 这个请求该不该由我们处理。
      *
-     * <p>只认 GET/HEAD：静态资源没有别的动词，POST 之类一律交给上游。
+     * <p>只认 GET/HEAD：静态资源没有别的动词，POST 之类一律不接管。
      *
      * <p>实例方法里**自带** {@link #enabled()} 判断：这样调用方不必记得先查一次。
      * 靠调用方记住"先问 enabled 再问 handles"是个定时炸弹 ——
@@ -131,18 +126,6 @@ public class LocalStaticHandler {
         }
         if (path.startsWith(MODS_PREFIX)) {
             return true;   // mod 资源与主资源分开判定，见 resolveModFile
-        }
-        // ★★ 需要**改写内容**的脚本一律不本地直发（2026-11-15 实测踩到）。
-        //
-        //   `nori-prompt-inject.js` 就在 frontend/ 里，扩展名匹配 ⇒ 会被我们直接发出去，
-        //   于是跳过 HttpReverseProxy 里"把 4173 改写成同源"的那一步。
-        //   后果不是少改一个字符串，而是**前端回去连已废弃的 4173** ⇒ 整条链断。
-        //   表现极具误导性：页面能打开、看起来正常，只是功能全不工作。
-        //
-        //   为什么不是"顺手在本地也改写一下"：改写规则在上游响应那一侧（且带开关），
-        //   在这里复制一份就会有两处真相，早晚不一致。让位给转发路径最省事也最正确。
-        if (HttpReverseProxy.isLegacyBaseScript(method, path)) {
-            return false;
         }
         return isStaticPath(path);
     }
@@ -192,10 +175,11 @@ public class LocalStaticHandler {
     }
 
     /**
-     * 页面类请求的 SPA 兜底：上游不可用时退回前端入口 `index.html`。
+     * 页面类请求的 SPA 兜底：本地没有对应页面文件时退回前端入口 `index.html`。
      *
-     * <p>官方 exe 对未知路径（例如浏览器页面里的 `/door`）本来就回 index.html，
-     * 前端再按 URL 去拉 `browser_page` 工件。这里照同样的语义 —— 不 502，让 SPA 接管。
+     * <p>浏览器页面里的 `/door` 之类导航是前端路由，本来就没有同名文件；
+     * 退回 index.html 后前端再按 URL 去拉 `browser_page` 工件。让 SPA 接管。
+     * 注意：这里**不注入登录脚本**（只有入口页 `/`、`/index.html` 经 {@link #serve} 注入）。
      */
     public Mono<Boolean> serveSpaFallback(ServerWebExchange exchange) {
         if (!enabled()) {
@@ -222,7 +206,7 @@ public class LocalStaticHandler {
     /**
      * 尝试本地返回。
      *
-     * @return 已处理返回 {@code true}；**没法处理返回 {@code false}**（调用方回退反代）。
+     * @return 已处理返回 {@code true}；**没法处理返回 {@code false}**（调用方走 SPA 兜底或 404）。
      */
     public Mono<Boolean> serve(ServerWebExchange exchange) {
         ServerHttpRequest request = exchange.getRequest();
@@ -233,7 +217,7 @@ public class LocalStaticHandler {
                 ? resolveModFile(rawPath)
                 : resolve(rawPath);
         if (file == null) {
-            return Mono.just(false);   // 越界或不存在 ⇒ 让上游兜底
+            return Mono.just(false);   // 越界或不存在 ⇒ 交给调用方走 SPA 兜底/404
         }
 
         byte[] body;

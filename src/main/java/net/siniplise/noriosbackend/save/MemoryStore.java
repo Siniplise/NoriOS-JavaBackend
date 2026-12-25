@@ -1,15 +1,10 @@
 package net.siniplise.noriosbackend.save;
 
 import java.io.IOException;
-import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
-import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -43,10 +38,10 @@ import tools.jackson.databind.json.JsonMapper;
  * slug 会变（换邮箱、改名），记忆要能跟着人走；而且同一个账号将来挂多个周目时，
  * 一份记忆对应一个 id 才能分得开。
  *
- * <h2>它不负责"切换记忆"</h2>
- * 25503 现在只有 {@code GET /state}，**没有导入入口**。所以这里只做"存下来"，
- * 读档时不会把记忆写回人格服务——那需要先给 25503 加 `POST /state/import`
- * （见 {@code docs/OPEN_QUESTIONS.md} Q35）。写在这里是为了让下一个人一眼看到边界。
+ * <h2>它不负责"恢复记忆"</h2>
+ * 这里只做"存下来"：从进程内 {@code PersonaService#state()} 取整份状态写成快照。
+ * 读档时不会把记忆写回人格状态；切换/导入人格记忆不在本类职责内
+ * （历史背景见 {@code docs/OPEN_QUESTIONS.md} Q35）。
  */
 @Component
 public class MemoryStore {
@@ -62,26 +57,33 @@ public class MemoryStore {
 
     /** 账号根（{@code data/accounts}）。记忆目录是它下面每个账号里的 {@code memory/}。 */
     private final Path accountsRoot;
-    private final String personaUrl;
-    private final HttpClient http = HttpClient.newBuilder()
-            .connectTimeout(Duration.ofSeconds(2)).build();
+    /** 取人格状态 JSON 的来源；为 null = 测试/未装配，快照直接返回 false。 */
+    private final java.util.function.Supplier<String> personaState;
 
     /**
-     * 装配用。★ 两个构造器必须给这个标 {@code @Autowired}，否则 Spring 不知道用哪个
+     * 装配用。★ 多个构造器必须给这个标 {@code @Autowired}，否则 Spring 不知道用哪个
      * —— 这个项目已经因为同类问题炸过两次上下文。
      */
     @org.springframework.beans.factory.annotation.Autowired
-    public MemoryStore(org.springframework.beans.factory.ObjectProvider<ConfigLoader.Loaded> provider) {
+    public MemoryStore(org.springframework.beans.factory.ObjectProvider<ConfigLoader.Loaded> provider,
+                       org.springframework.beans.factory.ObjectProvider<net.siniplise.noriosbackend.persona.PersonaService> personaProvider) {
         this(AccountStore.dataRootOf(provider.getIfAvailable(ConfigLoader::load)),
-                provider.getIfAvailable(ConfigLoader::load).config().upstreams().persona());
+                () -> {
+                    var svc = personaProvider.getIfAvailable();
+                    return svc == null ? null : svc.state().toJson();
+                });
     }
 
-    /** 测试用：给 data 根与人格 URL（后者可为空 = 不做网络）。 */
-    public MemoryStore(Path dataRoot, String personaUrl) {
+    /** 测试用：给 data 根（没有状态来源 ⇒ snapshot 直接返回 false）。 */
+    public MemoryStore(Path dataRoot) {
+        this(dataRoot, null);
+    }
+
+    /** 测试用：给 data 根与状态来源（返回 null 视作取不到）。 */
+    public MemoryStore(Path dataRoot, java.util.function.Supplier<String> personaState) {
         this.accountsRoot = dataRoot.resolve("accounts");
-        this.personaUrl = personaUrl == null ? "" : personaUrl.replaceAll("/+$", "");
-        log.info("save: 记忆目录 {}（人格 {}）", accountsRoot.toAbsolutePath(),
-                this.personaUrl.isEmpty() ? "未配置" : this.personaUrl);
+        this.personaState = personaState;
+        log.info("save: 记忆目录 {}", accountsRoot.toAbsolutePath());
     }
 
     /** 记忆快照的元信息（管理端/排障用）。 */
@@ -131,31 +133,25 @@ public class MemoryStore {
     }
 
     /**
-     * 从人格服务拉一份 {@code /state} 存下来。
+     * 从进程内人格状态取一份快照存下来。
      *
-     * <p><b>必须在后台线程调用</b>（会阻塞在 HTTP 上）。调用方是 {@code saveWriter}。
+     * <p>调用方是 {@code saveWriter} 线程。
      *
-     * @return 是否真的写成功了；人格服务没起时返回 false 且**不覆盖**已有快照
+     * @return 是否真的写成功了；取不到人格状态时返回 false 且**不覆盖**已有快照
      */
     public boolean snapshot(String memoryId, String accountSlug) {
-        if (memoryId == null || memoryId.isBlank() || personaUrl.isEmpty()) {
+        if (memoryId == null || memoryId.isBlank() || personaState == null) {
             return false;
         }
         String json;
         try {
-            HttpRequest req = HttpRequest.newBuilder(URI.create(personaUrl + "/state"))
-                    .timeout(Duration.ofSeconds(10)).GET().build();
-            HttpResponse<String> resp = http.send(req, HttpResponse.BodyHandlers.ofString());
-            if (resp.statusCode() != 200 || resp.body() == null || resp.body().isBlank()) {
-                log.warn("save: 拉记忆失败 http={}（保留旧快照）", resp.statusCode());
-                return false;
-            }
-            json = resp.body();
-        } catch (IOException | InterruptedException | RuntimeException e) {
-            if (e instanceof InterruptedException) {
-                Thread.currentThread().interrupt();
-            }
-            log.warn("save: 拉记忆失败（人格服务没起？保留旧快照）: {}", e.toString());
+            json = personaState.get();
+        } catch (RuntimeException e) {
+            log.warn("save: 取人格状态失败（保留旧快照）: {}", e.toString());
+            return false;
+        }
+        if (json == null || json.isBlank()) {
+            log.warn("save: 取到的人格状态为空（保留旧快照）");
             return false;
         }
         return writeSnapshot(memoryId, accountSlug, json);
@@ -190,7 +186,7 @@ public class MemoryStore {
                     StandardCharsets.UTF_8);
             Files.move(metaTmp, dir.resolve(META), StandardCopyOption.REPLACE_EXISTING,
                     StandardCopyOption.ATOMIC_MOVE);
-            log.info("save: 记忆快照已存 {}（{} 字节，账号 {}）", memoryId, bytes.length, accountSlug);
+            log.debug("save: 记忆快照已存 {}（{} 字节，账号 {}）", memoryId, bytes.length, accountSlug);
             return true;
         } catch (IOException e) {
             log.error("save: 写记忆快照失败 {}: {}", memoryId, e.toString());
@@ -214,7 +210,7 @@ public class MemoryStore {
         return out;
     }
 
-    /** 读出来（只给排障用；切换记忆需要 25503 支持导入，见类注释）。 */
+    /** 读出来（只给排障用；本类不负责恢复，见类注释）。 */
     public Optional<String> readState(String memoryId) {
         if (!exists(memoryId)) {
             return Optional.empty();
@@ -227,9 +223,4 @@ public class MemoryStore {
         }
     }
 
-    /** 装配用：从配置推出目录与人 URL。 */
-    public static MemoryStore fromConfig(ConfigLoader.Loaded loaded) {
-        return new MemoryStore(AccountStore.dataRootOf(loaded),
-                loaded.config().upstreams().persona());
-    }
 }

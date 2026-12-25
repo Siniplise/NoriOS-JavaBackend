@@ -100,23 +100,18 @@ class LocalStaticHandlerTest {
     }
 
     @Test
-    @DisplayName("★★ 需要改写的脚本不能本地直发（否则前端回去连废弃的 4173）")
-    void letsRewritableScriptsThrough() {
-        // 真实事故（2026-11-15）：`nori-prompt-inject.js` 就在 frontend/ 里，
-        // 扩展名匹配 ⇒ 被静态托管直接发出去 ⇒ 跳过"4173 改写成同源"那一步
-        // ⇒ 前端连回已废弃的 4173，整条链断。
-        // 表现极具误导性：页面能打开、看起来正常，只是功能全不工作。
+    @DisplayName("静态脚本一律本地直发，不再为反代让路")
+    void staticScriptsAreServedLocally() {
         var get = org.springframework.http.HttpMethod.GET;
 
-        assertThat(LocalStaticHandler.isStaticPath("/nori-prompt-inject.js"))
-                .as("它确实长得像静态资源（.js）—— 所以必须由另一条规则显式让位")
+        assertThat(LocalStaticHandler.isStaticPath("/nori-anything.js"))
+                .as("nori- 前缀的脚本同样长得像静态资源（.js）").isTrue();
+
+        assertThat(LocalStaticHandler.handles(get, "/nori-anything.js"))
+                .as("★ 本地直发：handles() 必须返回 true（文件不存在时由网关兜底 404）")
                 .isTrue();
 
-        assertThat(LocalStaticHandler.handles(get, "/nori-prompt-inject.js"))
-                .as("★ 但它需要改写，handles() 必须返回 false（交给反代路径去改写）")
-                .isFalse();
-
-        // 对照组：普通脚本照常本地发（别因为这条规则把静态托管整个关掉）
+        // 对照组：普通脚本照常本地发
         assertThat(LocalStaticHandler.handles(get, "/assets/NormalApp-Cn6agT0F.js"))
                 .as("普通脚本仍要本地托管").isTrue();
     }

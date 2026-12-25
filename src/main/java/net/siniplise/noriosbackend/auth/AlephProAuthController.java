@@ -90,7 +90,7 @@ public class AlephProAuthController {
                     "message", "请输入有效的邮箱地址")));
         }
         store.ensure(email);
-        log.info("auth: 发码请求 {} ⇒ 直接放行（不发信）", email);
+        log.debug("auth: 发码请求 {} ⇒ 直接放行（不发信）", email);
         Map<String, Object> ok = new LinkedHashMap<>();
         ok.put("success", true);
         ok.put("devHint", "nori-backend: 不发信，任何 6 位验证码都可用");
@@ -148,7 +148,7 @@ public class AlephProAuthController {
                 });
             }
         }
-        log.info("auth: 接入 {}（token={}…）", email, token.substring(0, Math.min(12, token.length())));
+        log.info("auth: 接入 {}", email);
 
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("token", token);

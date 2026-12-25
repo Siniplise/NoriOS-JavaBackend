@@ -59,12 +59,6 @@ public final class ConfigLoader {
     private static final List<Binding> BINDINGS = List.of(
             new Binding("NORI_PORT", "ports.game"),
             new Binding("NORI_ADMIN_PORT", "ports.admin"),
-            new Binding("NORI_LLM_UPSTREAM", "upstreams.persona"),
-            // 上游卡带引擎地址。用途有两个：
-            //   ① 运维要切到另一个实例时不必改配置文件；
-            //   ② **验证"静态资源真的不依赖上游"** —— 指到一个死端口再请求首页，
-            //      能开就说明静态托管已经独立（这是脱离发行包的判据）。
-            new Binding("NORI_GAME_EXE", "upstreams.gameExe"),
             new Binding("NORI_PERSONA_DIR", "paths.personaDir"),
             new Binding("NORI_STATIC_ROOT", "paths.staticRoot"),
             new Binding("NORI_WORLD_PACK", "paths.worldPack"),
@@ -74,7 +68,7 @@ public final class ConfigLoader {
             new Binding("NORI_TTS_PARALLEL", "tts.parallel"),
             new Binding("NORI_TTS_GAP_MS", "tts.gapMs"),
             new Binding("NORI_TTS_VOICE", "tts.voice"),
-            // TTS 供应商：inworld（Java 直连）/ http（旧外部桥）。改这一条就能回退。
+            // TTS 供应商：只有 inworld（Java 直连）；http 回退已退役，保留绑定仅为兼容读取旧环境变量。
             new Binding("NORI_TTS_PROVIDER", "tts.provider"),
             new Binding("NORI_INWORLD_BASE_URL", "tts.inworldBaseUrl"),
             new Binding("NORI_INWORLD_MODEL", "tts.model"),
@@ -100,7 +94,7 @@ public final class ConfigLoader {
      *
      * <p>为什么要有这条：环境变量在同一个 JVM 里改不了，而集成测试是**在同一个 JVM**
      * 里起多个 Spring 上下文的 —— 只有系统属性能让每个测试进程指到自己的临时目录。
-     * 与项目里其它 {@code -Dnori.*} 开关（{@code nori.tts.auto}、{@code nori.rewrite.legacyBase}）同一套约定。
+     * 与项目里其它 {@code -Dnori.*} 开关（{@code nori.tts.auto}）同一套约定。
      */
     private static final String SYS_PROP_SAVE_DIR = "nori.save.dir";
 
@@ -122,20 +116,10 @@ public final class ConfigLoader {
             return !unknownKeys.isEmpty();
         }
 
-        /** 换人格服务地址（不动配置文件）。测试与影子对比都要用。 */
-        public Loaded withPersona(String personaUrl) {
-            var u = config.upstreams();
-            var next = new NoriConfig(config.ports(),
-                    new NoriConfig.Upstreams(u.gameExe(), u.legacyProxy(), u.tts(), personaUrl),
-                    config.paths(), config.secrets(), config.llm(), config.tts(), config.script(),
-                    config.speech(), config.touch(), config.memory(), config.save(), config.obs());
-            return new Loaded(next, effectiveJson, effectiveTree, unknownKeys, source);
-        }
-
         /** 换台词表路径（不动配置文件）。测试用，也方便现场临时指一份别的表。 */
         public Loaded withScriptLinesFile(String linesFile) {
             var sc = config.script();
-            var next = new NoriConfig(config.ports(), config.upstreams(), config.paths(), config.secrets(),
+            var next = new NoriConfig(config.ports(), config.paths(), config.secrets(),
                     config.llm(), config.tts(),
                     new NoriConfig.Script(linesFile, sc.stateFile(), sc.resetOnNewRun(),
                             sc.runResetCooldownMs()),
@@ -152,22 +136,13 @@ public final class ConfigLoader {
          */
         public Loaded withMemoryPath(String path) {
             var m = config.memory();
-            var next = new NoriConfig(config.ports(), config.upstreams(), config.paths(), config.secrets(),
+            var next = new NoriConfig(config.ports(), config.paths(), config.secrets(),
                     config.llm(), config.tts(), config.script(), config.speech(), config.touch(),
                     new NoriConfig.Memory(m.store(), path, m.recallTopK()),
                     config.save(), config.obs());
             return new Loaded(next, effectiveJson, effectiveTree, unknownKeys, source);
         }
 
-        /** 换一个游戏上游（不动配置文件）。影子对比与网关测试都靠它换个目标。 */
-        public Loaded withGameExe(String gameExe) {
-            var u = config.upstreams();
-            var next = new NoriConfig(config.ports(),
-                    new NoriConfig.Upstreams(gameExe, u.legacyProxy(), u.tts(), u.persona()),
-                    config.paths(), config.secrets(), config.llm(), config.tts(), config.script(),
-                    config.speech(), config.touch(), config.memory(), config.save(), config.obs());
-            return new Loaded(next, effectiveJson, effectiveTree, unknownKeys, source);
-        }
     }
 
     private record Binding(String env, String path) {
@@ -308,7 +283,7 @@ public final class ConfigLoader {
         } else if (current instanceof BooleanNode) {
             parent.put(leaf, parseBoolean(binding.env(), raw));
         } else if (current instanceof StringNode) {
-            parent.put(leaf, normalizeUrl(binding.path(), raw));
+            parent.put(leaf, raw);
         } else {
             throw new IllegalStateException("不支持的配置类型: " + binding.path());
         }
@@ -322,14 +297,6 @@ public final class ConfigLoader {
             default -> throw new IllegalStateException(
                     env + " 需要布尔值（on/off/true/false/1/0），实际是: " + raw);
         };
-    }
-
-    /** 上游地址允许只写 host:port（HANDOFF 的 NORI_LLM_UPSTREAM 就是这种写法），补上 scheme。 */
-    private static String normalizeUrl(String path, String raw) {
-        if (path.startsWith("upstreams.") && !raw.contains("://")) {
-            return "http://" + raw;
-        }
-        return raw;
     }
 
     // ── 校验 ────────────────────────────────────────────────────────────────

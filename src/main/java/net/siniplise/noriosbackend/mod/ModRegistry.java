@@ -86,7 +86,7 @@ public class ModRegistry {
             log.debug("mod: {} 里没有 jar", modsDir.toAbsolutePath());
             return;
         }
-        log.info("mod: 发现 {} 个 jar，开始加载", jars.size());
+        log.debug("mod: 发现 {} 个 jar，开始加载", jars.size());
 
         List<NoriMod> discovered = new ArrayList<>();
         for (Path jar : jars) {

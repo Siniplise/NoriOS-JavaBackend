@@ -65,17 +65,4 @@ class NoriTtsHealthTest {
         assertThat(health).containsEntry("provider", "inworld");
     }
 
-    @Test
-    @DisplayName("F1：provider=http 时健康端点报外部桥地址，不报 inworld 的密钥状态")
-    void healthReportsBridgeInHttpMode() throws IOException {
-        ConfigLoader.Loaded loaded = loaded(
-                "{\"tts\":{\"provider\":\"http\"},\"upstreams\":{\"tts\":\"http://127.0.0.1:8880\"}}");
-
-        Map<String, Object> health = controller(loaded, Map.of()).health().block();
-
-        assertThat(health).containsEntry("provider", "http");
-        assertThat(health).containsEntry("bridge", "http://127.0.0.1:8880");
-        assertThat(health).containsEntry("parallel", 2);
-        assertThat(health).doesNotContainKey("keyConfigured");
-    }
 }

@@ -44,19 +44,13 @@ class ToolchainSmokeTest {
     @Test
     @DisplayName("端口表：默认 4183，且不与任何已占用端口撞车")
     void portsDoNotCollide() {
-        // 换 4183 的唯一理由就是 4173 被旧 Node 占着——这条断言把这个理由钉住
         assertThat(NoriPorts.GAME_DEFAULT).isEqualTo(4183);
-        assertThat(NoriPorts.GAME_DEFAULT).isNotEqualTo(NoriPorts.LEGACY_PROXY);
 
         assertThat(List.of(
                         NoriPorts.GAME_DEFAULT,
                         NoriPorts.ADMIN_DEFAULT,
-                        NoriPorts.LEGACY_PROXY,
-                        NoriPorts.GAME_UPSTREAM,
                         NoriPorts.FREEZE_PROBE,
-                        NoriPorts.FRESH_START,
-                        NoriPorts.TTS_UPSTREAM,
-                        NoriPorts.PERSONA_UPSTREAM))
+                        NoriPorts.FRESH_START))
                 .doesNotHaveDuplicates();
     }
 }

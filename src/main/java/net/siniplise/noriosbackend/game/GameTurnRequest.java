@@ -10,7 +10,7 @@ import java.util.Set;
  * 一次「问大脑」的请求体，字段与 `nori_game.js#buildChess/buildCodenames/...` 逐字段对齐。
  *
  * <p><b>⚠️ 这个契约不是猜的，是拿真实响应校准过的。</b> 第一版我按"结构化的 observation + 对象化的
- * legal + 对象数组 actions"设计，实测 25503 回的是
+ * legal + 对象数组 actions"设计，实测人格服务回的是
  * {@code {"ok":true,"actions":[],"reason":"没有合法动作"}} —— 她根本没看懂我发的局面。
  * 真实形状是：
  * <ul>

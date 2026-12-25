@@ -5,7 +5,6 @@ import net.siniplise.noriosbackend.persona.web.PersonaStateController;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Component;
 import reactor.core.publisher.Mono;
@@ -17,11 +16,11 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * 进程内人格写客户端（E9：25503 退场后的默认实现）。
+ * 进程内人格写客户端：旧人格服务已退役，这是唯一实现。
  *
- * <p>不再把 {@code /nori-scriptline}、{@code /act}、{@code /game-note} 发到 25503，
- * 而是直接调本进程的 {@link PersonaStateController}（与 PersonaService 共用同一个 PersonaStore，
- * 也就是当前账户的 {@code accounts/<uuid>/persona/state.json}）。
+ * <p>{@code /nori-scriptline}、{@code /act}、{@code /game-note} 直接调本进程的
+ * {@link PersonaStateController}（与 PersonaService 共用同一个 PersonaStore，
+ * 也就是当前账户的 {@code accounts/<uuid>/persona/state.json}），不再经 HTTP 转发。
  *
  * <p>两条保证：
  * <ul>
@@ -30,11 +29,8 @@ import tools.jackson.databind.node.ObjectNode;
  *   <li><b>互斥</b>：执行时套上 PersonaService 的锁（存在时），避免和对话/记忆合并同时改
  *       同一份 PersonaState。</li>
  * </ul>
- *
- * <p>要退回 HTTP（排障 / 对照 25503）就加 {@code --nori.persona.client=http}。
  */
 @Component
-@ConditionalOnProperty(name = "nori.persona.client", havingValue = "local", matchIfMissing = true)
 public class LocalPersonaClient implements PersonaClient {
 
     private static final Logger log = LoggerFactory.getLogger(LocalPersonaClient.class);
@@ -50,7 +46,7 @@ public class LocalPersonaClient implements PersonaClient {
                               ObjectProvider<PersonaService> service) {
         this.controller = controller;
         this.service = service;
-        log.info("persona: 客户端指向进程内 PersonaStateController（不再调 25503）");
+        log.info("persona: 客户端指向进程内 PersonaStateController");
     }
 
     @Override
@@ -116,7 +112,7 @@ public class LocalPersonaClient implements PersonaClient {
         JsonNode body = resp == null ? null : resp.getBody();
         if (body != null && body.has("ok") && !body.path("ok").asBoolean(true)) {
             // 例如 /nori-scriptline 的空内容（no-content）：是正常情况，不是失败
-            log.info("persona: 进程内 {} 未生效: {}", what, body.toString());
+            log.debug("persona: 进程内 {} 未生效: {}", what, body.toString());
         }
     }
 

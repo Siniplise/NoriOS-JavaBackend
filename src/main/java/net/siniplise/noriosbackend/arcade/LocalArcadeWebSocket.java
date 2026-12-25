@@ -93,13 +93,13 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
      * 剧情的旁路观察者（{@code SessionRuntime}）。
      *
      * <h2>为什么必须在这里调</h2>
-     * 转发模式下，{@code ArcadeWebSocketProxy} 会把每条上行帧交给
-     * {@code session.observeUpstreamFrame(...)} —— 剧情钩子（{@code client.emitFact}）、
-     * 我画你猜的笔画、森林寻宝的提示词都靠它记账。
+     * 每条上行帧都要交给 {@code session.observeUpstreamFrame(...)} —— 剧情钩子
+     * （{@code client.emitFact}）、我画你猜的笔画、森林寻宝的提示词都靠它记账。
      *
-     * <p><b>本地模式下这条链断了</b>（我们自己应答，不经过代理）⇒ 前端上报
-     * {@code boot.completed} 却没人接 ⇒ 冷开场不播、{@code /nori-line} 永远是空的
-     * ⇒ 观感就是"Nori 一句话都不说"，而且**日志里没有任何错误**，极难归因。
+     * <p>这条链曾经只接在已退役的转发链路上，本地实现不传就**没人接** ⇒
+     * 前端上报 {@code boot.completed} 没人理 ⇒ 冷开场不播、
+     * {@code /nori-line} 永远是空的 ⇒ 观感就是"Nori 一句话都不说"，
+     * 而且**日志里没有任何错误**，极难归因。
      *
      * <p>可以为 {@code null}（单测/无会话场景），为空时只是不记账，不影响协议应答。
      */
@@ -278,7 +278,7 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
 
     @Override
     public Mono<Void> handle(WebSocketSession session) {
-        log.info("arcade: 本地 WS 接入 {}", session.getId());
+        log.debug("arcade: 本地 WS 接入 {}", session.getId());
         final String mediaGrant = randomGrant();
 
         // 出站用 Sinks 而不是多次调 send()：send() 只能调用一次（第二次抛 "already sent"），
@@ -306,12 +306,12 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
 
         return firstTermination(send, recv).doFinally(signal -> {
             outboxes.remove(outbox);
-            log.info("arcade: 本地 WS 断开 {}", session.getId());
+            log.debug("arcade: 本地 WS 断开 {}", session.getId());
         });
     }
 
-    /** 谁先结束就收整条连接，并取消另一边。语义与 `ArcadeWebSocketProxy#firstTermination` 一致。 */
-    private static Mono<Void> firstTermination(Mono<Void> a, Mono<Void> b) {
+    /** 谁先结束就收整条连接，并取消另一边（HANDOFF §5 的坑）。包级可见，供同包测试直接验证。 */
+    static Mono<Void> firstTermination(Mono<Void> a, Mono<Void> b) {
         return Mono.defer(() -> {
             Sinks.One<Void> first = Sinks.one();
             Disposable da = a.subscribe(v -> { }, first::tryEmitError, first::tryEmitEmpty);
@@ -2514,18 +2514,18 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
 
         @Override
         public Mono<Void> handle(WebSocketSession session) {
-            log.info("arcade: 本地媒体通道接入 {}", session.getId());
+            log.debug("arcade: 本地媒体通道接入 {}", session.getId());
             if (hub == null) {
                 return session.receive()
                         .then()
-                        .doFinally(s -> log.info("arcade: 本地媒体通道断开 {}", session.getId()));
+                        .doFinally(s -> log.debug("arcade: 本地媒体通道断开 {}", session.getId()));
             }
             MediaSink sink = hub.register(session);
             return session.receive()
                     .then()
                     .doFinally(s -> {
                         hub.close(sink);
-                        log.info("arcade: 本地媒体通道断开 {}", session.getId());
+                        log.debug("arcade: 本地媒体通道断开 {}", session.getId());
                     });
         }
     }

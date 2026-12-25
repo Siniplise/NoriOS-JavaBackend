@@ -56,8 +56,6 @@ public final class SessionRuntime implements AutoCloseable {
     private final PersonaClient persona;
     private final ScriptStateStore scriptStore;
     private final GestureRuntime gesture;
-    /** 帧流驱动：该她动的时候替她问大脑并发指令。默认关闭（见类注释）。 */
-    private final net.siniplise.noriosbackend.game.driver.GameDriverService driver;
     /** 你画我猜的画布：笔畫面只存在于**上行**命令里，服务端不回传，只能自己攒。 */
     private final net.siniplise.noriosbackend.game.pictionary.PictionaryBoard picBoard =
             new net.siniplise.noriosbackend.game.pictionary.PictionaryBoard();
@@ -123,13 +121,6 @@ public final class SessionRuntime implements AutoCloseable {
     public SessionRuntime(String name, TtsClient tts, MediaSinkProvider media,
                           ScriptTable table, PersonaClient persona, ScriptStateStore scriptStore,
                           UpstreamChannels upstream) {
-        this(name, tts, media, table, persona, scriptStore, upstream, null);
-    }
-
-    public SessionRuntime(String name, TtsClient tts, MediaSinkProvider media,
-                          ScriptTable table, PersonaClient persona, ScriptStateStore scriptStore,
-                          UpstreamChannels upstream,
-                          net.siniplise.noriosbackend.game.GameBrain brain) {
         this.tts = tts;
         this.media = media;
         this.persona = persona;
@@ -143,25 +134,6 @@ public final class SessionRuntime implements AutoCloseable {
         this.injector = holder;
         this.gesture = new GestureRuntime(holder::inject,
                 fact -> lifecycle.snapshot().facts().contains(fact));
-        this.driver = new net.siniplise.noriosbackend.game.driver.GameDriverService(
-                brain, holder,
-                // 把任务送回 loop：大脑的回复在 reactor 线程到达，改状态必须回会话线程
-                task -> loop.submit(() -> { task.run(); return null; }));
-        // 画布要在 driver 里也能读到（上行观察写入、驱动读取）
-        this.driver.setPictureBoard(this.picBoard);
-        // 她打牌时顺口说的话，走和台词引擎同一条队列（这样 /nori-line 能取到、也会被 TTS 念出来）
-        this.driver.setOnSpoken(reply -> {
-            var lines = reply.lines();
-            if (lines.isEmpty()) {
-                return;
-            }
-            // qid 要唯一：ack（/nori-spoken）按它回报，重复会让上一句被提前标记成已播
-            String qid = "game-" + UUID.randomUUID().toString().substring(0, 8);
-            for (int i = 0; i < lines.size(); i++) {
-                enqueueLine(new SpeechQueue.Line(qid, i, lines.size(), lines.get(i), reply.emotion()));
-            }
-            log.info("game: 她的台词入队 {} 句（emotion={}）", lines.size(), reply.emotion());
-        });
         // 把三个状态机的所有权交给 loop 线程；之后的任何访问都必须在 loop 内
         try {
             loop.submit(() -> {
@@ -867,7 +839,7 @@ public final class SessionRuntime implements AutoCloseable {
      * 中间至少隔 5 分钟。
      *
      * <h2>拉不到就不写</h2>
-     * 人格服务没起时 {@link net.siniplise.noriosbackend.save.MemoryStore#snapshot} 返回 false，
+     * 取不到人格状态时 {@link net.siniplise.noriosbackend.save.MemoryStore#snapshot} 返回 false，
      * **保留旧快照**——用一份空记忆覆盖掉真记忆是最坏的失败方式。
      */
     private void maybeSnapshotMemory(String memoryId, String slug, boolean force) {
@@ -933,8 +905,8 @@ public final class SessionRuntime implements AutoCloseable {
                             new net.siniplise.noriosbackend.save.SaveGame.PersonaRef(
                                     "", "", "自动存档（" + reason + "）：只含 world 与 fact",
                                     memoryIdOf(uuid)));
-            // 账户=世界 重设计（2026-12-25）：人格记忆已改为 accounts/<uuid>/persona/state.json，
-            // 旧的 25503 记忆快照链不再跟随自动存档跑（否则每次强制存档都会拉不到而刷 WARN）。
+            // 账户=世界 重设计（2026-12-25）：人格记忆在 accounts/<uuid>/persona/state.json，
+            // 这里的 PersonaRef 只留指路与 memoryId；快照由 MemoryStore 从进程内人格状态取。
             saveWriter.execute(() -> {
                 try {
                     store.putSave(uuid, game);
@@ -1231,17 +1203,6 @@ public final class SessionRuntime implements AutoCloseable {
             boolean wasEnded = lifecycle.snapshot().ended();
             boolean changed = lifecycle.observeFrame(rawText);
             dispatchGame(rawText);
-            if (driver != null) {
-                // 驱动自己管记账（heads/playerSide）与开关，异常一律吞掉：一条脏帧不能打断帧流
-                try {
-                    driver.observe(rawText);
-                } catch (RuntimeException e) {
-                    // ★ 这里用 CRTL 而不是 warn/debug：驱动里的异常都是**代码 bug**（不是网络问题），
-                    //   而且后果是"她完全不动"。之前吞成 debug 导致排查了两轮，绝不再犯。
-                    log.error(Critical.CRITICAL,
-                            "game: 驱动观察失败（她这一帧不会动）—— 这是代码 bug，不是网络问题", e);
-                }
-            }
             if (!changed || wasEnded || !lifecycle.snapshot().ended()) {
                 return false;
             }
@@ -1285,18 +1246,16 @@ public final class SessionRuntime implements AutoCloseable {
         }
         // 上行命令里有两类我们需要旁路记下：
         //   · submitStrokeBatch —— 你画我猜的笔画（服务端不回传"这张画长什么样"）
-        //   · submitClue        —— 森林寻宝的提示词（gameState 里**没有**，history 开局又为空）
         //   · client.emitFact   —— **剧情钩子的主入口**：客户端自己上报的事实
         //                          （boot.completed / system.repaired / virus.cleared / touch.* …）
         boolean isStroke = rawText.contains("submitStrokeBatch");
-        boolean isClue = rawText.contains("submitClue");
         boolean isFact = rawText.contains("client.emitFact");
         // 读信/下载/开件：本地 exe 对这些命令是**空操作**（回 ok=true 但不改世界状态），
         // 官方会跟着发 read_fact / download_fact。这里先做一次便宜的字符串预筛，
         // 命中才排进 loop 解析（上行帧很密，不能每帧都解析）。
         boolean isReadCmd = rawText.contains(".read\"") || rawText.contains(".download\"")
                 || rawText.contains(".open\"") || rawText.contains(".fetch\"");
-        if (!isStroke && !isClue && !isFact && !isReadCmd) {
+        if (!isStroke && !isFact && !isReadCmd) {
             return;
         }
         onLoop(() -> FatalGuard.call("observeUpstreamFrame（上行帧处理）", () -> {
@@ -1329,21 +1288,6 @@ public final class SessionRuntime implements AutoCloseable {
                 if (batch != null) {
                     picBoard.addBatch(batch);
                     log.debug("pic: 已攒 {} 笔", picBoard.strokeCount());
-                    // 笔画到达就直接考虑"她要不要猜"，不等上游广播（笔画是上行命令，未必触发 transition）
-                    if (driver != null) {
-                        driver.pictureChanged();
-                    }
-                }
-            }
-            if (isClue && driver != null) {
-                JsonNode clue = clueOf(msg);
-                if (clue != null) {
-                    JsonNode w = clue.get("word");
-                    JsonNode c = clue.get("count");
-                    if (w != null && !w.isNull() && !w.isArray() && !w.isObject()) {
-                        driver.noteClue(w.asString(),
-                                (c != null && c.isNumber()) ? c.asInt() : 1);
-                    }
                 }
             }
             return null;
@@ -1353,27 +1297,6 @@ public final class SessionRuntime implements AutoCloseable {
                     "pic: 上行观察调度失败（这张画的笔画会缺一段）", e);
             return null;
         });
-    }
-
-    /**
-     * 从上行消息里挖出 {@code clue} 对象（{@code {word, count}}）。
-     *
-     * <p>兼容 `{cmd:{type:"submitClue", clue:{…}}}` 和 `{type:"submitClue", clue:{…}}` 两种封装——
-     * 和 {@link #strokeBatchOf} 同样的理由：玩家命令的封装方式没有文档，两个位置都找。
-     */
-    private static JsonNode clueOf(JsonNode msg) {
-        if (msg == null || !msg.isObject()) {
-            return null;
-        }
-        JsonNode cmd = msg.get("cmd");
-        if (cmd != null && cmd.isObject()) {
-            JsonNode c = cmd.get("clue");
-            if (c != null && c.isObject()) {
-                return c;
-            }
-        }
-        JsonNode c = msg.get("clue");
-        return (c != null && c.isObject()) ? c : null;
     }
 
     /**
@@ -1398,7 +1321,7 @@ public final class SessionRuntime implements AutoCloseable {
         return (b != null && b.isArray()) ? b : null;
     }
 
-    /** 供驱动/测试：当前画布。 */
+    /** 当前画布（你画我猜的上行笔画积累）；暂无外部调用方。 */
     public net.siniplise.noriosbackend.game.pictionary.PictionaryBoard pictureBoard() {
         return picBoard;
     }
@@ -1462,7 +1385,7 @@ public final class SessionRuntime implements AutoCloseable {
                 }
                 GestureRuntime.Outcome out = gesture.onTransition(worldId, cart, tr);
                 for (GestureRuntime.Fired f : out.fired()) {
-                    log.info("game: 手势命中 {} — {}", f.fact(), f.why());
+                    log.debug("game: 手势命中 {} — {}", f.fact(), f.why());
                     // ★ 剧情钩子的入口之一：手势 fact 进了引擎，她才会为"她的车吃掉了你的后"
                     //   说那三句（台词表 gesture_chess）。原先这里只有一句注释、没有调用，
                     //   所以四枚手势注入了 fact、台词表里也写着词，却**从来没有出过声**。
@@ -1605,8 +1528,8 @@ public final class SessionRuntime implements AutoCloseable {
 
     /**
      * 把「当前世界」整个清掉（facts / 台词闸门 / StoryBeats / arcade 事实投影），
-     * 给 admin 的 `reset-facts` 用。全 Java 模式下没有 25503 的
-     * {@code nori_llm_state.json} 可改，只能清这里；不动人格记忆。
+     * 给 admin 的 `reset-facts` 用。人格记忆在账户的 persona/state.json 里（由人格服务管），
+     * 这里只清世界侧的状态；不动人格记忆。
      */
     public CompletableFuture<Void> resetWorld(String reason) {
         return onLoop(() -> {

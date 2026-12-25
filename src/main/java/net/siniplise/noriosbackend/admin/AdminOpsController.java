@@ -146,8 +146,7 @@ public class AdminOpsController {
     /**
      * 重置记忆：只重置**当前活动账号**的人格（记忆 / 情绪 / 印象卡），世界存档保留。
      *
-     * <p>账户时代人格在 {@code accounts/<uuid>/persona/state.json}，不再是 25503 的全局
-     * {@code nori_llm_state.json}；所以这里先归档当前账号的人格文件，再走
+     * <p>账户时代人格在 {@code accounts/<uuid>/persona/state.json}，所以这里先归档当前账号的人格文件，再走
      * {@link SessionRuntime#resetPersona(String)}。没有活动账号时不动手 —— 否则会把
      * 「上一个账号」或「共享全局文件」当成目标，这正是手改全局文件时代留下的坑。
      */

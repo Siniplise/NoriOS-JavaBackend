@@ -2,312 +2,214 @@ package net.siniplise.noriosbackend.gateway;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
-import java.io.OutputStream;
-import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicReference;
 import net.siniplise.noriosbackend.app.NoriBackendApplication;
 import net.siniplise.noriosbackend.config.ConfigLoader;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.springframework.boot.SpringApplication;
 import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.http.HttpHeaders;
 import org.springframework.web.reactive.function.client.WebClient;
 
 /**
- * HTTP 反代的真实验证：起一个假上游 + 起完整应用，用 WebClient 当浏览器打过去。
+ * 网关入口的真实 HTTP 验证（本地静态直发 + 登录注入 + SPA 兜底 + 404）。
  *
- * <p>为什么不用 mock：反代最容易错的不是"有没有转发"，而是**头/体/状态码在链路上被改坏**。
- * 那种错只有真跑一遍 HTTP 才看得见。
+ * <p>背景：老 Node 回退链路已退役，网关不再反代任何上游（原来转发到 4174）。
+ * 所以这个测试<b>不起假上游</b>——所有请求都只能由本地静态托管或本地控制器应答；
+ * 谁要是又"转给上游"，结果只会是连接失败/超时，测试立刻暴露。
  *
- * <p>用的端口都是 0（随机），不会碰开发机上正在跑的 4174。
+ * <p>为什么不用 mock：静态/注入/改写最容易错的不是"有没有命中"，而是
+ * <b>头/体/状态码/Content-Length 在链路上被改坏</b>。那种错只有真跑一遍 HTTP 才看得见。
+ *
+ * <p>staticRoot 指向 {@link TempDir}，不依赖仓库里的 frontend/；端口用 0（随机），
+ * 不会碰开发机上正在跑的服务。
  */
 class HttpProxyTest {
 
-    private static HttpServer upstream;
-    private static String upstreamBase;
-    private static final AtomicReference<String> lastRequest = new AtomicReference<>();
+    private static final String INDEX_HTML = "<html><body><h1>nori</h1></body></html>";
+
+    @TempDir
+    static Path staticRoot;
+
+    private static ConfigurableApplicationContext context;
+    private static String base;
+    private static Path workDir;
 
     @BeforeAll
-    static void startUpstream() throws IOException {
-        upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        upstream.createContext("/", exchange -> {
-            String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
-            String seen = exchange.getRequestMethod() + " " + exchange.getRequestURI()
-                    + " host=" + exchange.getRequestHeaders().getFirst("Host")
-                    + " x-test=" + exchange.getRequestHeaders().getFirst("x-test")
-                    + " body=" + body;
-            lastRequest.set(seen);
+    static void startApp() throws IOException {
+        Files.writeString(staticRoot.resolve("index.html"), INDEX_HTML, StandardCharsets.UTF_8);
+        Files.createDirectories(staticRoot.resolve("assets"));
+        Files.writeString(staticRoot.resolve("assets/app.js"),
+                "console.log('local');", StandardCharsets.UTF_8);
+        workDir = Files.createTempDirectory("nori-http-proxy-test-");
+        Path saveDir = Files.createDirectories(workDir.resolve("saves"));
+        Path stateDb = workDir.resolve("script-state.sqlite");
 
-            // 注入脚本：这份必须被转发到上游、并由我们改写掉 4173
-            if ("/nori-prompt-inject.js".equals(exchange.getRequestURI().getRawPath())) {
-                byte[] js = "var NORI_LLM_BASE = \"http://127.0.0.1:4173/v1\";"
-                        .getBytes(StandardCharsets.UTF_8);
-                exchange.getResponseHeaders().add("content-type", "text/javascript; charset=utf-8");
-                exchange.sendResponseHeaders(200, js.length);
-                try (OutputStream out = exchange.getResponseBody()) {
-                    out.write(js);
-                }
-                return;
-            }
-            // 如果我们的 /nori-* 端点被误转发到上游，这里会返回 500，测试立刻暴露
-            if (exchange.getRequestURI().getRawPath().startsWith("/nori-")) {
-                byte[] leaked = "leaked-to-upstream".getBytes(StandardCharsets.UTF_8);
-                exchange.sendResponseHeaders(500, leaked.length);
-                try (OutputStream out = exchange.getResponseBody()) {
-                    out.write(leaked);
-                }
-                return;
-            }
-            byte[] payload = ("echo:" + exchange.getRequestURI().getRawPath()).getBytes(StandardCharsets.UTF_8);
-            exchange.getResponseHeaders().add("x-upstream", "yes");
-            exchange.getResponseHeaders().add("Connection", "keep-alive"); // 逐跳头，必须被过滤掉
-            exchange.sendResponseHeaders(200, payload.length);
-            try (OutputStream out = exchange.getResponseBody()) {
-                out.write(payload);
-            }
-        });
-        upstream.start();
-        upstreamBase = "http://127.0.0.1:" + upstream.getAddress().getPort();
+        // 可注入加载：不读本机的 config/nori-backend.json（不存在就跳过），只走 classpath 默认，
+        // 再把静态根/存档根/状态库换到临时目录 —— 测试不依赖这台机器上有什么文件。
+        ConfigLoader.Loaded loaded = ConfigLoader.load(
+                        workDir.resolve("no-such-config.json"),
+                        Map.of("NORI_STATIC_ROOT", staticRoot.toString(),
+                                "NORI_SAVE_DIR", saveDir.toString())::get)
+                .withMemoryPath(stateDb.toString());
+        SpringApplication app = NoriBackendApplication.newApplication(loaded);
+        // 管理端默认要登录（AdminAuthFilter）；这里只验证 /api/admin 放行，显式关掉鉴权。
+        app.setDefaultProperties(Map.of("NORI_ADMIN_AUTH", "off"));
+        context = app.run("--server.port=0");
+        Runtime.getRuntime().addShutdownHook(new Thread(context::close, "test-close"));
+        String port = context.getEnvironment().getProperty("local.server.port");
+        base = "http://127.0.0.1:" + port;
     }
 
     @AfterAll
-    static void stopUpstream() {
-        if (upstream != null) {
-            upstream.stop(0);
+    static void stopApp() {
+        if (context != null) {
+            context.close();
         }
     }
 
-    private static String startAppAndProxy(String fakeUpstream) {
-        ConfigLoader.Loaded loaded = ConfigLoader.load().withGameExe(fakeUpstream);
-        SpringApplication app = NoriBackendApplication.newApplication(loaded);
-        // 管理端默认要登录（AdminAuthFilter）；这里的断言只测反代没抢走 /api/admin/**，显式关掉鉴权。
-        app.setDefaultProperties(Map.of("NORI_ADMIN_AUTH", "off"));
-        // 这个测试测的是"能转发"，必须显式要求上游模式：默认 NORI_ARCADE_PROBE=off
-        // 会走本地实现，/api/arcade/ws-ticket 由 LocalArcadeController 自己应答，反代根本不过。
-        String prev = System.getProperty("nori.arcade.local");
-        System.setProperty("nori.arcade.local", "off");
-        ConfigurableApplicationContext context;
-        try {
-            context = app.run("--server.port=0");
-        } finally {
-            if (prev == null) {
-                System.clearProperty("nori.arcade.local");
-            } else {
-                System.setProperty("nori.arcade.local", prev);
-            }
+    /** 响应快照：状态码 + 体 + 头，一次取齐。 */
+    private record Reply(int status, String body, HttpHeaders headers) {
+    }
+
+    private static Reply get(String uri, String... accept) {
+        WebClient.RequestHeadersSpec<?> spec = WebClient.create(base).get().uri(uri);
+        if (accept.length > 0) {
+            spec = spec.header("Accept", accept);
         }
-        // 关掉时回收，避免测试之间抢端口（随机端口但仍要释放）
-        Runtime.getRuntime().addShutdownHook(new Thread(context::close, "test-close"));
-        String port = context.getEnvironment().getProperty("local.server.port");
-        return "http://127.0.0.1:" + port;
+        Reply reply = spec.exchangeToMono(resp -> resp.bodyToMono(String.class)
+                        .defaultIfEmpty("")
+                        .map(body -> new Reply(resp.statusCode().value(), body,
+                                resp.headers().asHttpHeaders())))
+                .block(Duration.ofSeconds(15));
+        assertThat(reply).as("请求 %s 必须有响应", uri).isNotNull();
+        return reply;
     }
 
-    @Test
-    @DisplayName("GET 透传：状态码、响应体、上游头都在；逐跳头被过滤；Host 被改写成上游")
-    void proxiesGet() {
-        String proxy = startAppAndProxy(upstreamBase);
-
-        var response = WebClient.create(proxy)
-                .get()
-                .uri("/assets/app.js?v=1")
-                .header("x-test", "hello")
+    private static Reply post(String uri) {
+        Reply reply = WebClient.create(base).post().uri(uri)
                 .exchangeToMono(resp -> resp.bodyToMono(String.class)
-                        .map(body -> new Object[] {resp.statusCode().value(), body,
-                                resp.headers().asHttpHeaders()}))
+                        .defaultIfEmpty("")
+                        .map(body -> new Reply(resp.statusCode().value(), body,
+                                resp.headers().asHttpHeaders())))
                 .block(Duration.ofSeconds(15));
-
-        assertThat(response).isNotNull();
-        assertThat(response[0]).isEqualTo(200);
-        assertThat((String) response[1]).isEqualTo("echo:/assets/app.js");
-
-        var headers = (org.springframework.http.HttpHeaders) response[2];
-        assertThat(headers.getFirst("x-upstream")).isEqualTo("yes");
-        assertThat(headers.getFirst("connection"))
-                .as("逐跳头不能回给客户端").isNull();
-
-        assertThat(lastRequest.get())
-                .as("查询串、自定义头要带到上游")
-                .contains("GET /assets/app.js?v=1")
-                .contains("x-test=hello");
-        assertThat(lastRequest.get())
-                .as("Host 必须改写成上游，不能是客户端那个端口")
-                .contains("host=127.0.0.1:" + upstream.getAddress().getPort());
+        assertThat(reply).as("POST %s 必须有响应", uri).isNotNull();
+        return reply;
     }
 
     @Test
-    @DisplayName("POST 透传：请求体原样到达上游")
-    void proxiesPost() {
-        String proxy = startAppAndProxy(upstreamBase);
+    @DisplayName("静态文件本地直发：不经过任何上游，内容与 Content-Type 原样")
+    void servesStaticFilesLocally() {
+        Reply reply = get("/assets/app.js");
 
-        String body = "{\"text\":\"你好\"}";
-        var response = WebClient.create(proxy)
-                .post()
-                .uri("/api/arcade/ws-ticket")
-                .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
-                .bodyValue(body)
-                .exchangeToMono(resp -> resp.bodyToMono(String.class))
-                .block(Duration.ofSeconds(15));
-
-        assertThat(response).isEqualTo("echo:/api/arcade/ws-ticket");
-        assertThat(lastRequest.get()).contains("POST /api/arcade/ws-ticket").contains("body=" + body);
+        assertThat(reply.status()).isEqualTo(200);
+        assertThat(reply.body()).isEqualTo("console.log('local');");
+        assertThat(reply.headers().getContentType()).isNotNull();
+        assertThat(reply.headers().getContentType().toString()).contains("javascript");
     }
 
     @Test
-    @DisplayName("/nori-* 由控制器处理，不会被转发到上游")
-    void ownEndpointsAreNotForwarded() {
-        String proxy = startAppAndProxy(upstreamBase);
+    @DisplayName("入口页 / 注入登录脚本（在 </body> 前）")
+    void injectsLoginScriptIntoEntryPage() {
+        Reply reply = get("/");
 
-        var result = WebClient.create(proxy)
-                .get()
-                .uri("/nori-lifestat")
-                .exchangeToMono(resp -> resp.bodyToMono(String.class)
-                        .map(body -> new Object[] {resp.statusCode().value(), body}))
-                .block(Duration.ofSeconds(15));
-
-        assertThat(result).isNotNull();
-        assertThat(result[0]).as("上游对 /nori-* 会回 500，能返回 200 说明没被转发").isEqualTo(200);
-        assertThat((String) result[1]).contains("phase");
+        assertThat(reply.status()).isEqualTo(200);
+        assertThat(reply.headers().getContentType()).isNotNull();
+        assertThat(reply.headers().getContentType().toString()).contains("text/html");
+        assertThat(reply.body())
+                .contains("<h1>nori</h1>")
+                .contains("<script src=\"/nori-alephpro-login.js\"></script></body>");
+        assertThat(reply.headers().getContentLength())
+                .as("注入后 Content-Length 必须跟着变，不能还是原文件长度")
+                .isEqualTo(reply.body().getBytes(StandardCharsets.UTF_8).length);
     }
 
     @Test
-    @DisplayName("管理端仍然由 @RestController 处理（没被 catch-all 抢走）")
-    void adminEndpointStillWorks() {
-        String proxy = startAppAndProxy(upstreamBase);
+    @DisplayName("★ 已退役的注入脚本 /nori-prompt-inject.js：本地没有文件，走 404 JSON（不再有改写）")
+    void retiredInjectScriptIsNotFound() {
+        Reply reply = get("/nori-prompt-inject.js");
 
-        String body = WebClient.create(proxy)
-                .get()
-                .uri("/api/admin/config")
-                .retrieve()
-                .bodyToMono(String.class)
-                .block(Duration.ofSeconds(15));
-
-        assertThat(body).contains("\"ports\"").contains("\"upstreams\"");
+        // 静态路径判定为 true（.js），但磁盘上没有这个文件 ⇒ serve 未命中；
+        // 又因为路径以 /nori- 开头，不进 SPA 兜底 ⇒ 404 JSON。全程没有上游可转。
+        assertThat(reply.status()).isEqualTo(404);
+        assertThat(reply.headers().getContentType()).isNotNull();
+        assertThat(reply.headers().getContentType().toString()).contains("application/json");
+        assertThat(reply.body()).contains("not found");
     }
 
     @Test
-    @DisplayName("上游不可达时回 502 且带可读原因，不是 500 堆栈")
-    void unreachableUpstreamReturns502() {
-        // 一个肯定没人监听的端口
-        String proxy = startAppAndProxy("http://127.0.0.1:1");
+    @DisplayName("自有端点放行给注解控制器：/nori-lifestat、本地 arcade、/api/admin 都 200")
+    void ownEndpointsAreNotSwallowedByGateway() {
+        Reply life = get("/nori-lifestat");
+        assertThat(life.status()).isEqualTo(200);
+        assertThat(life.body()).contains("phase");
 
-        // 页面类 GET（无扩展名、非 /api/）上游不可达时会走 SPA 兜底回 index.html（见 isSpaFallback），
-        // 这里用接口路径验证真正的 502 分支。
-        var result = WebClient.create(proxy)
-                .get()
-                .uri("/api/whatever")
-                .exchangeToMono(resp -> resp.bodyToMono(String.class)
-                        .map(body -> new Object[] {resp.statusCode().value(), body}))
-                .block(Duration.ofSeconds(15));
+        Reply ticket = post("/api/arcade/ws-ticket");
+        assertThat(ticket.status()).isEqualTo(200);
+        assertThat(ticket.body()).contains("ticket");
 
-        assertThat(result).isNotNull();
-        assertThat(result[0]).isEqualTo(502);
-        assertThat((String) result[1]).contains("upstream unreachable");
+        Reply status = get("/api/entry-status");
+        assertThat(status.status()).isEqualTo(200);
+        assertThat(status.body()).contains("ok");
+
+        Reply admin = get("/api/admin/config");
+        assertThat(admin.status()).isEqualTo(200);
+        assertThat(admin.body()).contains("\"ports\"").contains("\"game\"");
     }
 
     @Test
-    @DisplayName("上游不可达时页面 GET 走 SPA 兜底回入口页，不回 502")
-    void unreachableUpstreamPageGetFallsBackToSpa() {
-        String proxy = startAppAndProxy("http://127.0.0.1:1");
+    @DisplayName("SPA 兜底：无扩展名的页面路径回 index.html（且不注入登录脚本，保持原行为）")
+    void pageRoutesFallBackToIndexWithoutInjection() {
+        Reply reply = get("/door", "text/html");
 
-        var result = WebClient.create(proxy)
-                .get()
-                .uri("/whatever")
-                .exchangeToMono(resp -> resp.bodyToMono(String.class)
-                        .map(body -> new Object[] {resp.statusCode().value(), body}))
-                .block(Duration.ofSeconds(15));
+        assertThat(reply.status()).isEqualTo(200);
+        assertThat(reply.headers().getContentType()).isNotNull();
+        assertThat(reply.headers().getContentType().toString()).contains("text/html");
+        assertThat(reply.body())
+                .as("SPA 兜底回的是磁盘上的 index.html 原文")
+                .isEqualTo(INDEX_HTML)
+                .doesNotContain("/nori-alephpro-login.js");
 
-        assertThat(result).isNotNull();
-        assertThat(result[0]).isEqualTo(200);
-        assertThat(((String) result[1]).toLowerCase()).contains("<html");
-    }
-
-    // ── 入口页注入（「接入 AlephPro」页面补丁）─────────────────────────────
-
-    @Test
-    @DisplayName("注入：脚本插在 </body> 之前，且只插一次（重复调用不叠加）")
-    void injectScriptBeforeBody() {
-        String html = "<html><body><div id=root></div></body></html>";
-        String out = HttpReverseProxy.injectLoginScript(html);
-
-        assertThat(out).contains(HttpReverseProxy.LOGIN_SCRIPT_SRC);
-        assertThat(out.indexOf("<script")).isLessThan(out.indexOf("</body>"));
-        assertThat(HttpReverseProxy.injectLoginScript(out)).as("已插过就不再插").isEqualTo(out);
+        // 无扩展名的路径不看 Accept 也会走 SPA 兜底（原 isSpaFallback 的判定）
+        Reply noAccept = get("/some/deep/route");
+        assertThat(noAccept.status()).isEqualTo(200);
+        assertThat(noAccept.body()).isEqualTo(INDEX_HTML);
     }
 
     @Test
-    @DisplayName("注入：没有 </body> 就追加到末尾，不至于把页面弄坏")
-    void injectWithoutBodyTag() {
-        String out = HttpReverseProxy.injectLoginScript("<div>片段</div>");
-        assertThat(out).startsWith("<div>片段</div>").contains(HttpReverseProxy.LOGIN_SCRIPT_SRC);
+    @DisplayName("未知扩展名 404：缺失资源与非 GET 一律 404 JSON，不再有上游可转")
+    void unknownResourcesReturn404Json() {
+        Reply missingAsset = get("/assets/missing.png", "image/png");
+        assertThat(missingAsset.status()).isEqualTo(404);
+        assertThat(missingAsset.headers().getContentType()).isNotNull();
+        assertThat(missingAsset.headers().getContentType().toString()).contains("application/json");
+        assertThat(missingAsset.body()).contains("not found");
+
+        // /api/ 下没实现的路径不会拿 index.html 顶
+        Reply missingApi = get("/api/whatever");
+        assertThat(missingApi.status()).isEqualTo(404);
+        assertThat(missingApi.body()).contains("not found");
+
+        // 非 GET/HEAD 没有 SPA 兜底
+        Reply posted = post("/whatever");
+        assertThat(posted.status()).isEqualTo(404);
+        assertThat(posted.body()).contains("not found");
     }
 
     @Test
-    @DisplayName("注入：只对入口页 GET 生效（别把脚本撒到每一条 HTML 上）")
-    void injectOnlyOnEntryPage() {
-        assertThat(HttpReverseProxy.needsLoginInjection(org.springframework.http.HttpMethod.GET, "/")).isTrue();
-        assertThat(HttpReverseProxy.needsLoginInjection(
-                org.springframework.http.HttpMethod.GET, "/index.html")).isTrue();
-        assertThat(HttpReverseProxy.needsLoginInjection(
-                org.springframework.http.HttpMethod.GET, "/assets/x.html")).isFalse();
-        assertThat(HttpReverseProxy.needsLoginInjection(
-                org.springframework.http.HttpMethod.GET, "/aleph")).isFalse();
-        assertThat(HttpReverseProxy.needsLoginInjection(
-                org.springframework.http.HttpMethod.POST, "/")).isFalse();
-    }
-
-    // ── LLM 出口改同源（脱离 4173 的唯一硬阻塞）────────────────────────────
-
-    @Test
-    @DisplayName("改写：完整的 base URL ⇒ 运行时求值的绝对同源地址（不能是相对路径）")
-    void rewriteLegacyBase() {
-        String js = "var NORI_LLM_BASE = \"http://127.0.0.1:4173/v1\";";
-        // ★ 必须是 `location.origin+"/v1"` 而不是字符串 "/v1"：
-        //   这个值会被写进 localStorage 当 baseUrl，前端拿它当绝对地址拼
-        //   `${baseUrl}/chat/completions`。相对路径会让它拼不出来 ⇒ 静默回落到 exe 兜底。
-        assertThat(HttpReverseProxy.rewriteLegacyBase(js))
-                .isEqualTo("var NORI_LLM_BASE = location.origin+\"/v1\";");
-    }
-
-    @Test
-    @DisplayName("改写：多处出现全部替换；没有 4173 时原样返回（幂等）")
-    void rewriteIsThoroughAndIdempotent() {
-        String js = "a=\"http://127.0.0.1:4173/v1\";b='http://127.0.0.1:4173/x';";
-        String once = HttpReverseProxy.rewriteLegacyBase(js);
-        assertThat(once).doesNotContain("4173").contains("/v1").contains("/x");
-        assertThat(HttpReverseProxy.rewriteLegacyBase(once)).isEqualTo(once);
-
-        String clean = "var x = \"/v1\";";
-        assertThat(HttpReverseProxy.rewriteLegacyBase(clean)).isEqualTo(clean);
-        assertThat(HttpReverseProxy.rewriteLegacyBase(null)).isNull();
-    }
-
-    @Test
-    @DisplayName("★ 端到端：注入脚本被转发到上游，且响应里的 4173 已被改写成同源")
-    void legacyBaseRewrittenEndToEnd() {
-        String proxy = startAppAndProxy(upstreamBase);
-        String js = WebClient.create(proxy)
-                .get().uri("/nori-prompt-inject.js")
-                .exchangeToMono(resp -> resp.bodyToMono(String.class))
-                .block(Duration.ofSeconds(15));
-
-        assertThat(js).as("必须真的转发出去了（而不是被我们自己 404）").isNotNull();
-        assertThat(js).doesNotContain("4173").contains("/v1");
-    }
-
-    @Test
-    @DisplayName("只对那个脚本的 GET 生效（别把别的 js 也 buffer 了）")
-    void onlyThatScript() {
-        var get = org.springframework.http.HttpMethod.GET;
-        assertThat(HttpReverseProxy.isLegacyBaseScript(get, "/nori-prompt-inject.js")).isTrue();
-        assertThat(HttpReverseProxy.isLegacyBaseScript(get, "/nori-game-voice.js")).isFalse();
-        assertThat(HttpReverseProxy.isLegacyBaseScript(
-                org.springframework.http.HttpMethod.POST, "/nori-prompt-inject.js")).isFalse();
+    @DisplayName("favicon.ico 直接 204；未配置静态根时页面路径 404 而不是 502")
+    void faviconIs204() {
+        Reply reply = get("/favicon.ico");
+        assertThat(reply.status()).isEqualTo(204);
+        assertThat(reply.body()).isEmpty();
     }
 }

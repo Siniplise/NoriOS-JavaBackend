@@ -29,10 +29,8 @@ import reactor.core.publisher.Mono;
  * （现有的 {@code /api/admin/saves/{slot}} 还在，那是给排障/测试用的）。
  *
  * <h2>不含记忆</h2>
- * 按用户 2026-11-01 的决定：**存档只带 world 与 fact**，记忆仍归人格服务（25503）统一持有。
- * 所以这里不复制 {@code nori_llm_state.json}——
- * 也就意味着"换个邮箱登录"仍然是同一个她，只是游戏进度不同。要改成按账号隔离记忆，
- * 必须先给 25503 加一个"导入 state"的入口（现在没有）。
+ * 按用户 2026-11-01 的决定：**存档只带 world 与 fact**，人格记忆由人格服务（现为进程内 PersonaService）
+ * 按账户持有。所以这里不复制人格状态文件；要换账户并迁移记忆，需要走人格状态的导入入口。
  */
 @RestController
 @RequestMapping("/api/saves")
@@ -151,8 +149,9 @@ public class AccountSaveController {
                            net.siniplise.noriosbackend.store.ScriptStateSnapshot script,
                            SaveGame.Speech speech,
                            String uuid) {
+        // 2026-12-25：旧 4174 游戏上游退役，存档的 game.upstream 不再有值可记（字段保留以兼容既有存档结构）
         return SaveGame.of(1, "0.1.0-SNAPSHOT",
-                loaded.config().upstreams().gameExe(), "unknown", "Nori.Web.noai.exe",
+                "", "unknown", "Nori.Web.noai.exe",
                 new SaveGame.Session(life.phase(), life.cartridge(), life.ended(),
                         life.seq(), List.copyOf(life.facts())),
                 SaveGame.Script.from(script),

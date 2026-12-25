@@ -12,7 +12,6 @@ import java.util.function.Supplier;
 import net.siniplise.noriosbackend.config.ConfigLoader;
 import net.siniplise.noriosbackend.persona.PersonaService;
 import net.siniplise.noriosbackend.persona.llm.LlmClient;
-import net.siniplise.noriosbackend.tts.HttpTtsClient;
 import net.siniplise.noriosbackend.tts.InworldTtsClient;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -38,7 +37,6 @@ public class AdminAiConfigController {
 
     private final Supplier<LlmClient> llm;
     private final Supplier<InworldTtsClient> inworld;
-    private final Supplier<HttpTtsClient> httpTts;
     private final Supplier<PersonaService> personaService;
     private final Function<String, String> env;
     private final AdminAiConfigService service;
@@ -50,12 +48,10 @@ public class AdminAiConfigController {
     public AdminAiConfigController(ObjectProvider<ConfigLoader.Loaded> loadedProvider,
                                    ObjectProvider<LlmClient> llmProvider,
                                    ObjectProvider<InworldTtsClient> inworldProvider,
-                                   ObjectProvider<HttpTtsClient> httpTtsProvider,
                                    ObjectProvider<PersonaService> personaProvider) {
         this(loadedProvider.getIfAvailable(ConfigLoader::load),
                 llmProvider::getIfAvailable,
                 inworldProvider::getIfAvailable,
-                httpTtsProvider::getIfAvailable,
                 personaProvider::getIfAvailable,
                 Path.of(ConfigLoader.WORKING_FILE),
                 System::getenv);
@@ -65,14 +61,12 @@ public class AdminAiConfigController {
     AdminAiConfigController(ConfigLoader.Loaded initial,
                             Supplier<LlmClient> llm,
                             Supplier<InworldTtsClient> inworld,
-                            Supplier<HttpTtsClient> httpTts,
                             Supplier<PersonaService> personaService,
                             Path workingFile,
                             Function<String, String> env) {
         this.loaded = initial;
         this.llm = llm;
         this.inworld = inworld;
-        this.httpTts = httpTts;
         this.personaService = personaService;
         this.env = env;
         this.service = new AdminAiConfigService(workingFile, env, p -> ConfigLoader.load(p, env));
@@ -144,14 +138,6 @@ public class AdminAiConfigController {
                 errors.add("Inworld TTS 客户端热重载失败：" + rootMessage(e));
             }
         }
-        HttpTtsClient ht = safe(httpTts);
-        if (ht != null) {
-            try {
-                ht.reload(fresh.config().upstreams().tts(), fresh.config().tts().voice());
-            } catch (RuntimeException e) {
-                errors.add("外部桥 TTS 客户端热重载失败：" + rootMessage(e));
-            }
-        }
         PersonaService ps = safe(personaService);
         if (ps != null) {
             try {
@@ -201,17 +187,11 @@ public class AdminAiConfigController {
                 });
     }
 
-    /** 试听 TTS：只支持 inworld 直连（外部桥 http 模式请直接看桥）。返回 audio/wav 的 base64。 */
+    /** 试听 TTS：inworld 直连。返回 audio/wav 的 base64。 */
     @PostMapping("/test-tts")
     public Mono<Map<String, Object>> testTts(@RequestBody(required = false) JsonNode body) {
         Map<String, Object> out = new LinkedHashMap<>();
         ConfigLoader.Loaded current = loaded;
-        if ("http".equalsIgnoreCase(current.config().tts().provider())) {
-            out.put("ok", false);
-            out.put("error", "当前 tts.provider=http（外部桥），在线试听只支持 inworld 直连；"
-                    + "要试听请把 provider 改回 inworld 并重启");
-            return Mono.just(out);
-        }
         InworldTtsClient c = safe(inworld);
         if (c == null) {
             out.put("ok", false);

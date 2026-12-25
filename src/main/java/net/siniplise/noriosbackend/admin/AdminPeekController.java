@@ -101,7 +101,7 @@ public class AdminPeekController {
 
     private Peek collect() {
         // 数据源：当前活动账户的 persona/state.json（账户 × 世界 1:1）。
-        // 25503 的 /state 只对应旧全局人格，已经不再代表某个账户，这里不再访问。
+        // 数据源：当前活动账户的 persona/state.json（账户 × 世界 1:1）。
         String uuid = session == null ? null : session.activeAccount();
         Path accountState = null;
         JsonNode state = null;
@@ -122,7 +122,7 @@ public class AdminPeekController {
         } else if (state == null) {
             note = "活动账户 " + uuid + " 还没有人格状态文件（" + accountState + "）；玩家首次对话后会自动生成。";
         } else {
-            note = "数据来源：账户人格文件 " + accountState + "（不再读取 25503 /state）。";
+            note = "数据来源：账户人格文件 " + accountState + "。";
         }
         if (dir == null) {
             note += " 未配置 paths.personaDir（或环境变量 NORI_PERSONA_DIR）⇒ 只看账户人格，"
@@ -352,7 +352,7 @@ public class AdminPeekController {
     /**
      * 面板数据。
      *
-     * @param personaUp    25503 是否在线
+     * @param personaUp    人格状态是否已就绪
      * @param health       `/health` 原文（很小，直接给）
      * @param state        裁剪过的 `/state`（见 {@link #trim}）
      * @param personaDir   实际使用的人格目录；null = 未配置

@@ -122,7 +122,7 @@ public final class Consolidator {
             for (int i = 0; json == null && i < MAX_RETRIES; i++) {
                 // 最后一次不再要思考：严格 JSON 在关掉 reasoning 时可靠得多
                 boolean useThink = i < 2;
-                log.info("CONSOLIDATE 重试 {} think={} finish={} len={}",
+                log.debug("CONSOLIDATE 重试 {} think={} finish={} len={}",
                         i + 1, useThink, reply.finish(), reply.content() == null ? 0 : reply.content().length());
                 reply = llm.call(request(messages, 0.5, useThink));
                 json = safeJson(reply.content());
@@ -135,7 +135,7 @@ public final class Consolidator {
             applyMemory(json, noriEmo);
             applyPersona(json, fromReport);
             save.run();
-            log.info("CONSOLIDATE ok mem={} links={} trust={} intimacy={} mood={}",
+            log.debug("CONSOLIDATE ok mem={} links={} trust={} intimacy={} mood={}",
                     state.memories().size(), state.links().size(),
                     EmotionSpace.jsNumber(state.persona().get("trust")),
                     EmotionSpace.jsNumber(state.persona().get("intimacy")),
@@ -272,7 +272,7 @@ public final class Consolidator {
         if (!fromReport) {
             List<String> guarded = PersonaDelta.apply(persona, json.get("persona_delta"));
             if (!guarded.isEmpty()) {
-                log.info("GUARD {}", String.join(", ", guarded));
+                log.debug("GUARD {}", String.join(", ", guarded));
             }
             String mood = text(json.get("mood"));
             if (!mood.isEmpty()) {

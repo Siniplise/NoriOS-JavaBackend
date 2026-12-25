@@ -40,10 +40,10 @@ import tools.jackson.databind.node.ObjectNode;
 import tools.jackson.databind.node.StringNode;
 
 /**
- * 原 25503 人格服务的「状态 / 运维」端点，路径与返回形状照抄 {@code n_llm.js:1364-1570}。
+ * 人格状态的「状态 / 运维」端点，路径与返回形状沿袭已退役的旧人格服务（{@code n_llm.js:1364-1570}）。
  *
  * <h2>这批端点是干什么的</h2>
- * 它们不是给玩家看的，是给 {@code /api/admin/*}（运维面板）与 {@code HttpPersonaClient}（内部调用）
+ * 它们不是给玩家看的，是给 {@code /api/admin/*}（运维面板）与 {@code LocalPersonaClient}（进程内调用）
  * 看的：读整份 state、切幕、重置、重载标准记忆、把 LLM 输出切成分句。
  * 所以返回体的字段名<b>一个都不能改</b> —— {@code AdminOpsController} 直接按
  * {@code memories / act / prev / notesLen} 取值。
@@ -265,10 +265,10 @@ public class PersonaStateController {
     /**
      * {@code GET /hub-echo}：hub 注入是否真的改到了她的印象卡。
      *
-     * <p>⚠ Java 侧的 chat 仍然转发给 Node（{@code NoriChatController}），
-     * 所以**没有 hub 数据源**：{@code echo} 停在启动基线，
+     * <p>⚠ chat 现已由 Java 的 {@code PersonaChatController} 应答（旧的转发控制器已随旧人格服务退役），
+     * 但 hub 解析结果还没有喂给 {@link #hubEchoState()}：{@code echo} 停在启动基线，
      * {@code cardChanged} 恒 {@code false}、{@code clean} 恒 {@code true}。
-     * 等 chat 由 Java 应答后，把 hub 解析结果喂给 {@link #hubEchoState()} 即可让这个端点变真。</p>
+     * 把 hub 解析结果喂给 {@link #hubEchoState()} 即可让这个端点变真。</p>
      */
     @GetMapping("/hub-echo")
     public JsonNode hubEcho() {
@@ -468,7 +468,7 @@ public class PersonaStateController {
         out.put("dropped", dropped);
         out.put("working", gameMemory);
         out.put("gameLogLen", arrayOf(state, "gameLog").size());
-        log.info("persona-state: /game-note game={} dropped={} working={}", game, jsNum(dropped), gameMemory);
+        log.debug("persona-state: /game-note game={} dropped={} working={}", game, jsNum(dropped), gameMemory);
         return ok(out);
     }
 
@@ -481,7 +481,7 @@ public class PersonaStateController {
      *   <li>非 transient 进 {@code working}，并且建一张长期记忆卡（{@code noriTag="script"}）。</li>
      * </ul>
      * 两句都没有（既无 lines 也无 memory）时返回 {@code ok:false, reason:"no-content"}，
-     * 但 HTTP 仍是 200 —— 调用方（{@code HttpPersonaClient}）按 {@code ok} 判，不看状态码。</p>
+     * 但 HTTP 仍是 200 —— 调用方（{@code LocalPersonaClient}）按 {@code ok} 判，不看状态码。</p>
      */
     @PostMapping("/nori-scriptline")
     public ResponseEntity<JsonNode> scriptLine(@RequestBody(required = false) byte[] raw) {
@@ -499,7 +499,7 @@ public class PersonaStateController {
             ObjectNode out = MAPPER.createObjectNode();
             out.put("ok", false);
             out.put("reason", "no-content");
-            log.info("persona-state: /nori-scriptline 空内容（beat={}）", beat);
+            log.debug("persona-state: /nori-scriptline 空内容（beat={}）", beat);
             return ok(out);
         }
 
@@ -582,7 +582,7 @@ public class PersonaStateController {
         out.put("working", state.working().size());
         out.put("memAdded", memAdded);
         out.put("act", state.act());
-        log.info("persona-state: /nori-scriptline beat={} lines={} mem={} transient={} memAdded={}",
+        log.debug("persona-state: /nori-scriptline beat={} lines={} mem={} transient={} memAdded={}",
                 beat, lines.size(), memory.length(), transientOnly, memAdded);
         return ok(out);
     }

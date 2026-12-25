@@ -264,7 +264,7 @@ public final class GestureRuntime {
     private Fired fire(String fact, String why) {
         // 闸门一：前置剧情。没装 QFR-9000 就一律不触发（JS 侧同一判据）
         if (!facts.has(GestureFacts.QFR_INSTALLED)) {
-            log.info("game: 手势 {} 跳过（未装 QFR-9000，qfr.installed 未满足）— {}", fact, why);
+            log.debug("game: 手势 {} 跳过（未装 QFR-9000，qfr.installed 未满足）— {}", fact, why);
             return null;
         }
         // 闸门二：节流
@@ -291,7 +291,7 @@ public final class GestureRuntime {
         if (!firedOrder.contains(fact)) {
             firedOrder.add(fact);
         }
-        log.info("game: 手势注入 {} #{} — {}", fact, st.count, why);
+        log.debug("game: 手势注入 {} #{} — {}", fact, st.count, why);
         if (firedOrder.containsAll(GestureFacts.ALL) && !firedOrder.contains(GestureFacts.GESTURES_COMPLETE)) {
             // 四枚集齐：1.2s 后补发完成标记（JS 侧同一延迟）。这里同步补，由上层决定要不要延后。
             firedOrder.add(GestureFacts.GESTURES_COMPLETE);

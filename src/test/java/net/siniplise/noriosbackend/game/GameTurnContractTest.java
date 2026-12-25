@@ -11,7 +11,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * `/game-turn` 的契约 —— 用**两次真实调用**的响应做夹具（2026-10-31，25503 在跑）。
+ * `/game-turn` 的契约 —— 用**两次真实调用**的响应做夹具（2026-10-31，旧人格服务在跑）。
  *
  * <p>第一份是我按"结构化对象"猜的请求她回的那次（{@code actions:[]} + 一句"棋盘卡住了"），
  * 第二份是改成正确的多行 observation + `{id,desc}` 数组之后，她真的走出 `e2e4` 的那次。

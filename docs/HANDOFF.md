@@ -858,3 +858,26 @@ node tools/cdp-net-fail.js 4183 15
 - 用户看到的那 6 条 `gateway: 转发 http://127.0.0.1:4174/... 失败` 已核实为 22:37 重启后本会话探针打的（`/api/health`、`/nori-prompt-inject.js`、`/assets/`、`/webAssets/`、`/manifest.json`、`/vite.svg`）；根因 = `HttpReverseProxy.filter` 兜底转发到 `upstreams.gameExe`（4174，旧游戏本体未起），详见 `docs/OPEN_QUESTIONS.md` Q50。
 - node 时代残留清单：生效的兜底转发（`HttpReverseProxy.java:97/155/194`、`ArcadeMode.java:25/173/181`、`ArcadeWebSocketProxy.java:95` 仅非本地模式）、配置 `gameExe/legacyProxy/tts`、启动日志与存档元数据（`NoriBackendApplication.java:96-97`、`AccountSaveController.java:155`）；死常量（`NoriPorts.java:48/51/60/63` 仅测试断言）；注释/文档历史引用（`persona/**`、`GameBrain` 等，保留）；新发现 `HttpGameBrain` `/game-turn` 相对 URI 隐患（Q51）。Java 已无对 `tools/` 脚本的执行或文件引用（只剩 `nori_peek.bat` 注释）。
 - 备份：`backups/docs/OPEN_QUESTIONS.md.before-4174-audit-20261225`、`backups/docs/HANDOFF.md.before-4174-audit-20261225`。
+
+## 2026-12-25 · TTS 去 http 桥（全 Java 直连）+ 文档同步
+
+- 应用户要求（m534 / m610）：删掉 8880 外部桥回退，TTS 只走 Java 直连；`upstreams.tts` 与 `tts.bridgeBaseUrl` 一并删除；多 provider 扩展点（OpenAI 兼容 / GPT-SoVITS / 千问 TTS）暂缓。
+- 代码：`config/TtsConfig.java` 只装配 `InworldTtsClient`；`tts/HttpTtsClient.java` 与 `HttpTtsClientTest.java` 移到 `backups/removed-tts-http-20261225/`；`speech/NoriTtsProxyController.java` 删 forward/bridge 分支；`AdminAiConfigService` / `AdminAiConfigController` / `AdminConfigController` 去掉 http 分支与 bridgeBaseUrl 别名；`static/admin.html` 去掉 provider 下拉；`NoriConfig.Upstreams` 去掉 tts 字段、`ConfigLoader` 同步；`NoriPorts` 删 TTS_UPSTREAM / PERSONA_UPSTREAM 常量；默认配置 `nori-backend.json` 删 `upstreams.tts`。
+- `tts.provider` 仍在 RESTART_FIELDS，但只接受 `inworld`（其它值报错不落盘）；旧配置残留的 provider/http 会被忽略且不生效。
+- 测试：`TtsConfigTest` 重写 2 例（只有 inworld、旧配置残留不生效）；`NoriTtsHealthTest` 删 http 用例；`AdminAiConfigServiceTest` 适配 ignored/控制器构造。
+- 文档同步：`docs/ARCHITECTURE.md`、`docs/SCRIPT_AND_TTS.md` 改为直连描述；`docs/TTS_JAVA_DIRECT.md` 与 `docs/PARALLEL_LANES.md` 头部加 2026-12-25 退役注记（正文保留为历史记录）。
+- 备份：`backups/<原路径>.before-tts-http-removal-20261225`（docs 四份用 `git show HEAD:<path>` 补存）。
+- 验证：IDEA build_project `isSuccess=true, problems=0`；IDEA 运行 TtsConfigTest / NoriTtsHealthTest / AdminAiConfigServiceTest / ToolchainSmokeTest 均 exitCode 0（IDE 未回传输出，Gradle 定向测试 `./tools/gtest.sh --offline test --tests ...` 已发起，等用户批准 danger-full-access 后补结果）。
+- 日志去历史追溯（G4/A9/A10）已随下一节 retire-code 完成。
+
+## 2026-12-25 · retire-code：4174/4173/25503 旧栈退役 + 日志降噪（G4/A9/A10/A11）
+
+- 用户选定 retire-code（m882）：不只改日志文案，连 4174 兜底转发、4173 legacy 改写、25503 人格回退的代码与配置字段一起退役。
+- 4174 兜底转发退役：`gateway/HttpReverseProxy.java` 删 `upstream`/`WebClient`/`forward` 兜底，改 `spaOrNotFound` 兜底（SPA 回 `index.html`，其余 404 JSON）；删 `gateway/ArcadeWebSocketProxy.java`、`gateway/ArcadeMode.java` 及各自测试，WS 路由只走本地 `LocalArcadeWebSocket`；`GatewayWebSocketConfig`、`LocalArcadeController` 同步去 ArcadeMode。新 `LocalArcadeWebSocketTerminationTest` 接 5 条终止语义。
+- 4173 legacy 改写退役：`HttpReverseProxy` 删 `LEGACY_BASE_SCRIPT`/`LEGACY_BASE`/`isLegacyBaseScript`/`rewriteLegacyBase`；`LocalStaticHandler.serve()` 删改写分支；`/nori-prompt-inject.js` 现为 404 JSON（已在 `HttpProxyTest` 断言）。
+- 25503 人格回退退役：删 `persona/HttpPersonaClient.java`、`chat/NoriChatController.java`、`game/HttpGameBrain.java`、`game/driver/{GameDriverService,ChessDriver,Pacer,GameHeads}.java` 及 13 个对应测试；`PersonaChatController`/`LocalPersonaClient` 去掉 `@ConditionalOnProperty`（进程内唯一化）；`SessionRuntime` 主构造器 7 参（去 driver），`save/MemoryStore` 改注入 `ObjectProvider<PersonaService>`（不再 HTTP 拉 25503）；`SessionConfig` 去 `GameBrain` 参数；`ChipPayloadSanitizer` 删除。
+- 配置/常量/界面：`NoriConfig` 删 `Upstreams` record（`gameExe/legacyProxy/tts/persona`）、`ConfigLoader` 删 `NORI_LLM_UPSTREAM`/`NORI_GAME_EXE` 绑定；两份 `nori-backend.json` 删 `upstreams` 段；`NoriBackendApplication` 删 upstreams/driver 启动日志；`save/AccountSaveController` 存档 `game` 上游 URL 写空串；`AdminConfigController.RuntimeInfo` 去 driver 字段；`contract/NoriPorts` 删 `LEGACY_PROXY`/`GAME_UPSTREAM` 常量；`admin.html` 删 driver 卡与旧端口文案，改「运行端口」卡。
+- 日志降噪（INFO→DEBUG，不删）：共约 28 处——`ClientProbeController`、`AlephProAuthController`、`Consolidator`、`PersonaService`、`PromptBuilder`、`PersonaChatController`、`PersonaStateController`、`ModRegistry`、`DebugProbeController`、`PersonaGameTurn`、`LocalPersonaClient`、`MemoryStore`、`SessionRuntime` 手势、`GestureRuntime`；保留启动装配、状态迁移、管理动作、认证审计、异常分支。`AlephProAuthController:151` 去掉日志里的 token 片段（`auth: 接入 {}`）。
+- 回归发现并修复：`SessionRuntime.observeFrame` 中 `dispatchGame(rawText)` 调用被误删，导致 `maxCompute` 提取断链；恢复调用后 `SessionStoryTest.G5` 通过（备份 `.before-restore-dispatch-game-20261225`）。
+- 验证：IDEA build_project `isSuccess=true, problems=0`；IDEA「测试 全模块 (gradle test)」后解析 `build/test-results/test/TEST-*.xml`：**809 tests / 0 failures / 0 errors / 44 skipped**（测试总数下降来自删除的旧栈测试类）。
+- 文档：Q50/Q51 已标解决；历史记录类文档中的旧端口引用保留原文。备份：`backups/<原路径>.before-retire-node-20261225`、`.before-retire-4173-rewrite-20261225`、`.before-retire-cleanup-20261225`、`.before-log-noise-20261225`、`.before-auth-token-redact-20261225`；被删文件在 `backups/removed-retire-node-20261225/`。

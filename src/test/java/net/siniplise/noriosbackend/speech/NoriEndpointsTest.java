@@ -62,7 +62,6 @@ class NoriEndpointsTest {
 
     private static Env start() {
         ConfigLoader.Loaded loaded = ConfigLoader.load()
-                .withGameExe("http://127.0.0.1:1")
                 .withScriptLinesFile(fixtureTable().toString())
                 // 状态库也隔离：默认路径是全局唯一的一份，和别的测试类共用会让
                 // 台词轮换游标、一次性闸门互相串（症状：期望「一……」拿到「三……」）

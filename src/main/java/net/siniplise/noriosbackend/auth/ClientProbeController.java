@@ -68,7 +68,7 @@ public class ClientProbeController {
             while (RECENT.size() > KEEP) {
                 RECENT.remove(0);
             }
-            log.info("auth: 页面自述 stage={} gate={}/{} buttons={} googleHidden={} patched={} btn=「{}」",
+            log.debug("auth: 页面自述 stage={} gate={}/{} buttons={} googleHidden={} patched={} btn=「{}」",
                     row.get("stage"), row.get("gateFound"), row.get("gateVisible"),
                     row.get("buttons"), row.get("googleHidden"), row.get("patched"),
                     row.get("buttonText"));

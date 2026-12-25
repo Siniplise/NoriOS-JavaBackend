@@ -16,7 +16,7 @@ import net.siniplise.noriosbackend.store.ScriptStateSnapshot;
  *   <li><b>第一行就是版本号</b>：{@code schemaVersion}。以后改结构必须先能读出旧档，
  *       没有版本号的存档迟早会变成"只能删掉重开"；</li>
  *   <li><b>按归属分节</b>：每一节只有一个写入者，改结构时只动自己那节；</li>
- *   <li><b>记忆不复制</b>：记忆本体在 25503（`nori_llm_state.json`，427KB）。
+ *   <li><b>记忆不复制</b>：记忆本体由人格服务持有（现为进程内 PersonaService，按账户存放）。
  *       存档只留 <b>指针 + 摘要</b>——复制一份就会出现"两份记忆谁为准"的问题；</li>
  *   <li><b>facts 保持顺序</b>：`LinkedHashSet` 的插入序就是游戏事实的到达序，
  *       重排会让"先解锁后记忆"的判断错位。</li>
@@ -32,7 +32,7 @@ import net.siniplise.noriosbackend.store.ScriptStateSnapshot;
  * session        phase / cartridge / ended / seq / facts[]
  * script         台词闸门与轮换（done / rotation / memoryWritten）
  * speech         待播队列 + epoch（停机时队列不该丢）
- * persona        指向 25503 的指针：provider / stateDigest / note / memoryId
+ * persona        指向人格记忆的指针：provider / stateDigest / note / memoryId
  * ui             **前端窗口状态**（哪个窗口、摆在哪、是否最小化）—— schema 2 新增
  * </pre>
  *
@@ -138,7 +138,7 @@ public record SaveGame(
     }
 
     /**
-     * 记忆在 25503，这里只留指针。
+     * 记忆归人格服务持有，这里只留指针。
      *
      * @param memoryId 记忆快照的目录名（{@code data/memory/<memoryId>/}）。
      *                 缺失 = 这份档没挂记忆（用户 2026-11-01 决定暂不隔离记忆时的正常状态）。

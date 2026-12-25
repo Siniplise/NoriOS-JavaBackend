@@ -71,20 +71,18 @@ class ConfigLoaderTest {
     }
 
     @Test
-    @DisplayName("环境变量能覆盖，且上游只写 host:port 时自动补 http://")
+    @DisplayName("环境变量能覆盖")
     void envOverridesApply() {
         Map<String, String> env = Map.of(
                 "NORI_PORT", "6000",
                 "NORI_TTS_PARALLEL", "5",
-                "NORI_PET_GATE", "off",
-                "NORI_LLM_UPSTREAM", "127.0.0.1:26000");
+                "NORI_PET_GATE", "off");
 
         ConfigLoader.Loaded loaded = ConfigLoader.load(missing, env::get);
 
         assertThat(loaded.config().ports().game()).isEqualTo(6_000);
         assertThat(loaded.config().tts().parallel()).isEqualTo(5);
         assertThat(loaded.config().touch().gateEnabled()).isFalse();
-        assertThat(loaded.config().upstreams().persona()).isEqualTo("http://127.0.0.1:26000");
     }
 
     @Test

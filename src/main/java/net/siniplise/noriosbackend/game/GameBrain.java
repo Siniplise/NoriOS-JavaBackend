@@ -3,7 +3,7 @@ package net.siniplise.noriosbackend.game;
 import reactor.core.publisher.Mono;
 
 /**
- * 游戏大脑：把局面交给 25503 的 `/game-turn`，拿回她要做的事。
+ * 游戏大脑：把局面交给 `/game-turn`（人格服务的对局端点），拿回她要做的事。
  *
  * <p><b>为什么接口层就返回 {@link Mono} 而不是阻塞值</b>：
  * 这个调用要等 LLM 想 1~8 秒。而调用它的地方是每会话唯一的 {@code SessionLoop}（串行）。

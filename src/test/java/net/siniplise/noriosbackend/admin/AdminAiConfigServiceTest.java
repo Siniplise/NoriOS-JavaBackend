@@ -119,18 +119,18 @@ class AdminAiConfigServiceTest {
     }
 
     @Test
-    @DisplayName("未知名/未开放字段不报错，只进 ignored；tts.bridgeBaseUrl 落成 upstreams.tts")
-    void unknownKeysAreIgnoredAndBridgeAliasMapsToUpstreams() throws Exception {
+    @DisplayName("未知名字段不报错，只进 ignored（tts.bridgeBaseUrl 已随外部桥退役）")
+    void unknownKeysAreIgnored() throws Exception {
         Map<String, String> env = new HashMap<>();
         AdminAiConfigService.SaveOutcome out = service(env).save(
                 JSON.readTree("{\"tts\":{\"bridgeBaseUrl\":\"http://127.0.0.1:8899\",\"weird\":1},\"secrets\":{\"deepseekKeyEnv\":\"MY_DS_KEY\"}}"),
                 loaded(env));
 
-        assertThat(out.saved()).containsExactlyInAnyOrder("upstreams.tts", "secrets.deepseekKeyEnv");
-        assertThat(out.restartRequired()).contains("upstreams.tts");
-        assertThat(out.ignored()).contains("tts.weird");
+        assertThat(out.saved()).containsExactly("secrets.deepseekKeyEnv");
+        assertThat(out.restartRequired()).isEmpty();
+        assertThat(out.ignored()).contains("tts.bridgeBaseUrl", "tts.weird");
         JsonNode written = JSON.readTree(Files.readString(workingFile()));
-        assertThat(written.at("/upstreams/tts").asString()).isEqualTo("http://127.0.0.1:8899");
+        assertThat(written.at("/upstreams/tts").isMissingNode()).isTrue();
         assertThat(written.at("/secrets/deepseekKeyEnv").asString()).isEqualTo("MY_DS_KEY");
         // 之前不存在文件：首次创建没有备份
         assertThat(out.backup()).isNull();
@@ -155,7 +155,7 @@ class AdminAiConfigServiceTest {
         Files.createDirectories(workingFile().getParent());
         Map<String, String> env = new HashMap<>();
         AdminAiConfigController controller = new AdminAiConfigController(
-                loaded(env), () -> null, () -> null, () -> null, () -> null, workingFile(), env::get);
+                loaded(env), () -> null, () -> null, () -> null, workingFile(), env::get);
 
         var bad = controller.save(JSON.readTree("{\"tts\":{\"speakingRate\":9}}")).block();
         assertThat(bad.getStatusCode().value()).isEqualTo(400);

@@ -3,7 +3,7 @@ package net.siniplise.noriosbackend.contract;
 import java.util.List;
 
 /**
- * 4173 暴露给前端的端点路径（HANDOFF.md §2.2 / §2.3）。
+ * 暴露给前端的端点路径（HANDOFF.md §2.2 / §2.3）。
  *
  * <p>这里只放常量，不放逻辑：前端发行包（MF-Dust + 8 个注入脚本）是唯一不可变的契约，
  * 路径拼错就等于契约破坏，所以集中在编译期可见的一处声明。

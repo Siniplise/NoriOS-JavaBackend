@@ -133,7 +133,7 @@ JS 侧的用户实测：重玩到 `virus.cleared` 时 `s4_after_d2` 不响——
 - 内部台词走 `TtsClient`（默认 `InworldTtsClient`）：直接请求 **PCM@32k**，
   跳过 WAV 解码与 48k→32k 重采样。
 - `/nori-tts`（前端 shim）：默认返回 WAV@48k；`?stream=1` 返回裸 PCM@32k。
-- 旧的 `8880 Python 桥` 仍保留为回退路径：配置 `tts.provider=http` 即恢复转发。
+- 旧的 `8880 Python 桥` 与 `tts.provider=http` 回退已于 2026-12-25 退役：相关配置字段删除，旧配置残留会被忽略，TTS 只有 Java 直连 Inworld 一条路。
 - 并发闸门只有一道（`tts.parallel`，默认 **2**，等价替换旧 min(3, 2)）。
 
 ### 入队即预取，取出即推帧

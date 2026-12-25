@@ -65,7 +65,7 @@ public class DebugProbeController {
         while (RECENT.size() > KEEP) {
             RECENT.remove(0);
         }
-        log.info("debug: 页面快照 {} 字 | {}", text.length(), brief.replace('\n', ' '));
+        log.debug("debug: 页面快照 {} 字 | {}", text.length(), brief.replace('\n', ' '));
         return Mono.just(Map.of("ok", true));
     }
 

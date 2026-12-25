@@ -276,7 +276,7 @@ public final class PersonaGameTurn {
             long left = deadline - clock.getAsLong();
             if (left < MIN_ATTEMPT_MS) {
                 budgetHit = true;
-                log.info("game-turn budget hit ({}ms, left={}ms)，不再重试", clock.getAsLong() - arrivalAt, left);
+                log.debug("game-turn budget hit ({}ms, left={}ms)，不再重试", clock.getAsLong() - arrivalAt, left);
                 break;
             }
             try {
@@ -293,7 +293,7 @@ public final class PersonaGameTurn {
                 json = null;
             }
             if (json == null) {
-                log.info("game-turn retry {} len={} finish={}", i + 1,
+                log.debug("game-turn retry {} len={} finish={}", i + 1,
                         raw == null || raw.content() == null ? 0 : raw.content().length(),
                         raw == null ? "" : raw.finish());
             }
@@ -348,7 +348,7 @@ public final class PersonaGameTurn {
                     out.line(), game);
         }
         persist.run();
-        log.info("GAME-TURN {} obey={} acts={} emo={} ms={} ptok={}{}{} dir={}", game, out.obeyed(),
+        log.debug("GAME-TURN {} obey={} acts={} emo={} ms={} ptok={}{}{} dir={}", game, out.obeyed(),
                 out.actions(), out.emotion(), out.ms(), ptok, clueMode ? " clueMode" : "",
                 timedOut ? " TIMEOUT(兜底)" : budgetHit ? " BUDGET(兜底)"
                         : lastOk != null ? "" : !upstreamErr.isEmpty() ? " UPSTREAM-ERR(兜底)" : " NO-JSON(兜底)",
@@ -423,7 +423,7 @@ public final class PersonaGameTurn {
         }
         syncChipAffect(emotion, now);
         persist.run();
-        log.info("NORI-CHIP kind={} contentLen={} emo={} ms={} memo={}", kind, content.length(), emotion, out.ms(), memo);
+        log.debug("NORI-CHIP kind={} contentLen={} emo={} ms={} memo={}", kind, content.length(), emotion, out.ms(), memo);
         return out;
     }
 
@@ -461,7 +461,7 @@ public final class PersonaGameTurn {
                 log.warn("GAME-PERSONA 抽取失败（{} chars）⇒ 回退全文", got.length());
             }
             brief = cached;
-            log.info("GAME-PERSONA brief {} -> {} chars", persona.text().length(), cached.length());
+            log.debug("GAME-PERSONA brief {} -> {} chars", persona.text().length(), cached.length());
         }
         return head + cached;
     }

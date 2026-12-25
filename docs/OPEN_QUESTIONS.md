@@ -760,6 +760,7 @@ admin 页附带坑：
 - 会触发的：浏览器默认请求 `/manifest.json`、`/vite.svg`；缺失目录（`frontend/` 没有 `pictionary/`，但 `sw.js` 引用了它）；SPA 深链刷新；任何未本地接管的 `/api/...`。
 - 状态：未修。方向待定——给未接管路径直接 404（去掉兜底转发），并把 `upstreams.gameExe` 从配置与启动日志（`NoriBackendApplication.java:96-97`）里退役。
 - 备份：本条目落盘前备份 `backups/docs/OPEN_QUESTIONS.md.before-4174-audit-20261225`。
+- ✅ 2026-12-25 23:20 已解决：retire-code 退役 `HttpReverseProxy` 兜底转发（改 `spaOrNotFound`，未知路径 404 JSON）与 4174 配置字段（G4/A9/A11）。
 
 ## Q51 · 2026-12-25：HttpGameBrain 的 `/game-turn` 端点变成相对 URI（E9 后的残留）
 
@@ -768,3 +769,4 @@ admin 页附带坑：
 - 影响：driver=on 时若帧流驱动对局热路径调用它，请求发不出去；`GameDriverService` 默认关闭（`-Dnori.game.driver=off`）。尚未真机验证。
 - 待定：`GameBrain` 改指本地 4183 或进程内调用；或把 driver 开关收掉、退役 `HttpGameBrain`。
 - 备份：无（未改）。
+- ✅ 2026-12-25 23:20 已解决：retire-code 已删除 `game/HttpGameBrain.java` 与 `game/driver/*`（进程内 `PersonaGameController` 承接），相对 URI 隐患随之消失。
