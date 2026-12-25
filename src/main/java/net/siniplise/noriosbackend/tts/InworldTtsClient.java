@@ -73,6 +73,12 @@ public class InworldTtsClient implements TtsClient {
     private static final String PATH_STREAM = "/tts/v1/voice:stream";
 
     private final WebClient http;
+    /** 直连备用客户端：仅当 http 带代理时非空；代理请求失败时自动改走它。 */
+    private final WebClient directHttp;
+    /** 代理失败后的直连冷却截止时间（毫秒时间戳）：冷却期内直接走直连，别每个请求都先等一次代理失败。 */
+    private volatile long directUntil;
+    /** 代理失败后优先直连多久（毫秒）；过后重新试代理。 */
+    private static final long DIRECT_COOLDOWN_MS = 5 * 60_000L;
     private final Function<String, String> env;
     // 管理页 AI/TTS 配置热重载：以下参数保存后会重新计算（reload），所以不能是 final
     private volatile String baseUrl;
@@ -91,30 +97,45 @@ public class InworldTtsClient implements TtsClient {
     /** 生产装配：从一层配置 + 进程环境变量构造。 */
     public InworldTtsClient(ConfigLoader.Loaded loaded) {
         this(loaded.config().tts(), loaded.config().secrets().inworldKeyEnv(),
-                System::getenv, productionWebClient());
+                System::getenv, productionClients());
+    }
+
+    /** 生产客户端对：走代理的那只（没代理时就是直连那只）+ 直连备用。 */
+    private record Clients(WebClient http, WebClient direct) {
     }
 
     /**
-     * 生产用 HTTP 客户端。
+     * 生产用 HTTP 客户端对。
      *
      * <p>TLS 握手超时从 Netty 默认的 10s 放宽到 20s（与默认 {@code timeoutMs} 对齐）——
      * 本机走规则模式代理时，到 {@code api.inworld.ai} 的握手偶发超过 10s，
      * 默认值会把还在握手的请求直接判死，而 {@code timeoutMs} 管不到这一步。
+     *
+     * <p>系统代理按「系统属性 → 环境变量 → gsettings」的顺序找（浏览器规则模式走 127.0.0.1:7897）。
+     * 找到了就**先走代理**，同时建一只直连备用：代理请求失败时自动改直连（见 {@link #markProxyUnusable}）。
      */
-    private static WebClient productionWebClient() {
+    private static Clients productionClients() {
+        ProxyTarget proxy = resolveProxy();
+        WebClient direct = buildWebClient(null);
+        if (proxy == null) {
+            log.info("tts: Inworld 直连（未发现系统代理）");
+            return new Clients(direct, null);
+        }
+        log.info("tts: Inworld 优先走代理 {}:{}（失败自动回退直连）", proxy.host(), proxy.port());
+        return new Clients(buildWebClient(proxy), direct);
+    }
+
+    private static WebClient buildWebClient(ProxyTarget proxy) {
         HttpClient netty = HttpClient.create()
                 .option(ChannelOption.CONNECT_TIMEOUT_MILLIS, 10_000)
                 .secure(spec -> spec.sslContext(defaultClientSslContext())
-                        .handshakeTimeout(Duration.ofSeconds(20)));
-        // 本机开了系统代理（浏览器规则模式走 127.0.0.1:7897）时，直连 api.inworld.ai 的
-        // TLS 握手经常超时/连接被重置 → 长句必然失败。这里按「系统属性 → 环境变量 → gsettings」
-        // 的顺序找代理；找不到就直连（不改任何既有行为）。
-        ProxyTarget proxy = resolveProxy();
+                        .handshakeTimeout(handshakeTimeoutFor(proxy)));
         if (proxy != null) {
-            netty = netty.proxy(p -> p.type(ProxyProvider.Proxy.HTTP).host(proxy.host()).port(proxy.port()));
-            log.info("tts: Inworld 走代理 {}:{}", proxy.host(), proxy.port());
-        } else {
-            log.info("tts: Inworld 直连（未发现系统代理）");
+            netty = netty.proxy(p -> p.type(ProxyProvider.Proxy.HTTP)
+                    .host(proxy.host()).port(proxy.port())
+                    // 代理隧道（HTTP CONNECT）的连接超时，默认 10 秒，且不受 CONNECT_TIMEOUT_MILLIS 管：
+                    // 7897 这种「端口在听但不回话」的代理会拖满 10 秒，回退直连来不及。压到 3 秒，失败立刻改直连。
+                    .connectTimeoutMillis(PROXY_CONNECT_TIMEOUT_MS));
         }
         return WebClient.builder()
                 .clientConnector(new ReactorClientHttpConnector(netty))
@@ -122,6 +143,24 @@ public class InworldTtsClient implements TtsClient {
                 // DataBufferLimitException: Exceeded limit on max bytes to buffer : 262144。
                 .codecs(c -> c.defaultCodecs().maxInMemorySize(MAX_IN_MEMORY_BYTES))
                 .build();
+    }
+
+    /** 代理隧道的连接超时：超过它就算代理不通，走已建好的直连备用。 */
+    private static final long PROXY_CONNECT_TIMEOUT_MS = 3_000L;
+
+    /** 走代理时 TLS 握手超时：代理把隧道晾着不回数据时，4 秒就判定并回退直连。 */
+    private static final long PROXY_TLS_HANDSHAKE_TIMEOUT_SECONDS = 4L;
+
+    /**
+     * TLS 握手超时：直连保留原来的 20 秒；走代理时压到 4 秒。
+     *
+     * <p>7897 会对 CONNECT 回 200、然后把隧道晾在那儿不回数据（TLS 握不了手），只压 CONNECT
+     * 隧道超时没用（那一步已经成功）。等满 20 秒才回退的话健康探测早超时了。
+     */
+    static Duration handshakeTimeoutFor(ProxyTarget proxy) {
+        return proxy != null
+                ? Duration.ofSeconds(PROXY_TLS_HANDSHAKE_TIMEOUT_SECONDS)
+                : Duration.ofSeconds(20);
     }
 
     /** 单次响应最大读取字节数（长句 WAV/PCM 的 base64 JSON 远超 256KB）。 */
@@ -136,7 +175,7 @@ public class InworldTtsClient implements TtsClient {
 
 
     /** 代理目标（host + port）。 */
-    private record ProxyTarget(String host, int port) {
+    record ProxyTarget(String host, int port) {
     }
 
     /** 按系统属性 → 环境变量 → gsettings 的顺序取系统代理；都没有则返回 null（直连）。 */
@@ -226,7 +265,23 @@ public class InworldTtsClient implements TtsClient {
     /** 可注入版本（测试用：假 baseUrl / 假 key / 假 env）。 */
     public InworldTtsClient(NoriConfig.Tts tts, String keyEnvName,
                             Function<String, String> env, WebClient http) {
+        this(tts, keyEnvName, env, http, null);
+    }
+
+    /** 生产装配用：http 首选 + direct 直连备用（见 {@link #productionClients()}）。 */
+    private InworldTtsClient(NoriConfig.Tts tts, String keyEnvName,
+                             Function<String, String> env, Clients clients) {
+        this(tts, keyEnvName, env, clients.http(), clients.direct());
+    }
+
+    /**
+     * 可注入版本：{@code http} 是首选客户端（生产是带代理的那只），{@code direct} 是直连备用
+     * （代理失败时自动改走它；没代理时传 null）。
+     */
+    public InworldTtsClient(NoriConfig.Tts tts, String keyEnvName,
+                            Function<String, String> env, WebClient http, WebClient direct) {
         this.http = http;
+        this.directHttp = direct;
         this.env = env;
         // ★ 旧链路是"Java 闸门(3) → Python 闸门(2)"，实际并发 = min(3,2) = 2。
         //   8880 下线后只剩这一道 ⇒ 默认 parallel 也调成 2，**等效替换**而不是悄悄放宽到 3。
@@ -309,23 +364,16 @@ public class InworldTtsClient implements TtsClient {
         }
         Duration timeout = timeoutFor(text);
         Flux<String> rawLines = Flux.defer(() -> {
-            String key = apiKey();
-            ObjectNode body = buildBody(text, voice, "PCM", 32_000);
-            return http.post()
-                    .uri(baseUrl + PATH_STREAM)
-                    .header(HttpHeaders.AUTHORIZATION, "Basic " + key)
-                    .contentType(MediaType.APPLICATION_JSON)
-                    .bodyValue(body.toString())
-                    .retrieve()
-                    .onStatus(status -> status.value() >= 400, response -> response
-                            .bodyToMono(String.class)
-                            .defaultIfEmpty("")
-                            .map(errorBody -> new TtsException(
-                                    "Inworld TTS 返回 " + response.statusCode().value()
-                                            + ": " + shorten(errorBody))))
-                    .bodyToFlux(DataBuffer.class)
-                    .map(InworldTtsClient::textAndRelease)
-                    .timeout(timeout);
+            WebClient primary = preferred();
+            return streamOnce(primary, text, voice, timeout)
+                    .onErrorResume(err -> {
+                        WebClient direct = this.directHttp;
+                        if (direct == null || primary == direct || !isNetworkFailure(err)) {
+                            return Flux.error(err);
+                        }
+                        markProxyUnusable(err);
+                        return streamOnce(direct, text, voice, timeout);
+                    });
         });
         return withPermit(splitLines(rawLines)
                 .concatMap(InworldTtsClient::decodeStreamLine)
@@ -341,23 +389,16 @@ public class InworldTtsClient implements TtsClient {
         }
         Duration timeout = timeoutFor(text);
         return withPermit(Mono.defer(() -> {
-            String key = apiKey();
-            ObjectNode body = buildBody(text, voice, encoding, sampleRate);
-            return http.post()
-                    .uri(baseUrl + PATH_GENERATE)
-                    .header(HttpHeaders.AUTHORIZATION, "Basic " + key)
-                    .contentType(MediaType.APPLICATION_JSON)
-                    .bodyValue(body.toString())
-                    .retrieve()
-                    .onStatus(status -> status.value() >= 400, response -> response
-                            .bodyToMono(String.class)
-                            .defaultIfEmpty("")
-                            .map(errorBody -> new TtsException(
-                                    "Inworld TTS 返回 " + response.statusCode().value()
-                                            + ": " + shorten(errorBody))))
-                    .bodyToMono(String.class)
-                    .map(InworldTtsClient::decodeAudioContent)
-                    .timeout(timeout);
+            WebClient primary = preferred();
+            return generateOnce(primary, text, voice, encoding, sampleRate, timeout)
+                    .onErrorResume(err -> {
+                        WebClient direct = this.directHttp;
+                        if (direct == null || primary == direct || !isNetworkFailure(err)) {
+                            return Mono.error(err);
+                        }
+                        markProxyUnusable(err);
+                        return generateOnce(direct, text, voice, encoding, sampleRate, timeout);
+                    });
         })).onErrorMap(TimeoutException.class,
                 e -> new TtsException("Inworld TTS 超时（" + timeout.toMillis() + "ms）"))
                 .retryWhen(Retry.backoff(2, Duration.ofMillis(400))
@@ -367,6 +408,91 @@ public class InworldTtsClient implements TtsClient {
                         .doBeforeRetry(signal -> log.warn(
                                 "tts: Inworld 合成第 {} 次重试：{}",
                                 signal.totalRetries() + 1, signal.failure().toString())));
+    }
+
+    /** 用指定客户端发一次整段合成请求（不重试）。 */
+    private Mono<byte[]> generateOnce(WebClient client, String text, String voice,
+                                      String encoding, int sampleRate, Duration timeout) {
+        String key = apiKey();
+        ObjectNode body = buildBody(text, voice, encoding, sampleRate);
+        return client.post()
+                .uri(baseUrl + PATH_GENERATE)
+                .header(HttpHeaders.AUTHORIZATION, "Basic " + key)
+                .contentType(MediaType.APPLICATION_JSON)
+                .bodyValue(body.toString())
+                .retrieve()
+                .onStatus(status -> status.value() >= 400, response -> response
+                        .bodyToMono(String.class)
+                        .defaultIfEmpty("")
+                        .map(errorBody -> new TtsException(
+                                "Inworld TTS 返回 " + response.statusCode().value()
+                                        + ": " + shorten(errorBody))))
+                .bodyToMono(String.class)
+                .map(InworldTtsClient::decodeAudioContent)
+                .timeout(timeout);
+    }
+
+    /** 用指定客户端发一次流式请求（不重试）。 */
+    private Flux<String> streamOnce(WebClient client, String text, String voice, Duration timeout) {
+        String key = apiKey();
+        ObjectNode body = buildBody(text, voice, "PCM", 32_000);
+        return client.post()
+                .uri(baseUrl + PATH_STREAM)
+                .header(HttpHeaders.AUTHORIZATION, "Basic " + key)
+                .contentType(MediaType.APPLICATION_JSON)
+                .bodyValue(body.toString())
+                .retrieve()
+                .onStatus(status -> status.value() >= 400, response -> response
+                        .bodyToMono(String.class)
+                        .defaultIfEmpty("")
+                        .map(errorBody -> new TtsException(
+                                "Inworld TTS 返回 " + response.statusCode().value()
+                                        + ": " + shorten(errorBody))))
+                .bodyToFlux(DataBuffer.class)
+                .map(InworldTtsClient::textAndRelease)
+                .timeout(timeout);
+    }
+
+    /** 本次请求先用哪只客户端：代理失败后的冷却期内直接走直连。 */
+    private WebClient preferred() {
+        WebClient direct = this.directHttp;
+        if (direct != null && System.currentTimeMillis() < directUntil) {
+            return direct;
+        }
+        return http;
+    }
+
+    /**
+     * 代理请求失败（网络级）后：改用直连重试，并在一段时间内跳过代理。
+     *
+     * <p>代理不通时每个请求都要先等一遍 connect/handshake 超时（几十秒）才轮到直连，太慢；
+     * 这里记住失败，{@link #DIRECT_COOLDOWN_MS} 内直接用直连，过后再重新试代理。
+     */
+    private void markProxyUnusable(Throwable err) {
+        directUntil = System.currentTimeMillis() + DIRECT_COOLDOWN_MS;
+        log.warn("tts: 代理请求失败（{}），改用直连重试；接下来 {} 分钟内优先直连",
+                briefError(err), DIRECT_COOLDOWN_MS / 60_000L);
+    }
+
+    /** 是否网络级失败（连接/握手/读超时）：这类错误值得切直连；HTTP 4xx/5xx（TtsException）不算。 */
+    private static boolean isNetworkFailure(Throwable t) {
+        if (t instanceof TtsException) {
+            return false;
+        }
+        for (Throwable cur = t; cur != null; cur = cur.getCause() == cur ? null : cur.getCause()) {
+            if (cur instanceof WebClientRequestException
+                    || cur instanceof java.io.IOException
+                    || cur instanceof TimeoutException) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String briefError(Throwable err) {
+        String m = err == null ? ""
+                : (err.getMessage() == null ? err.getClass().getSimpleName() : err.getMessage());
+        return m.length() > 160 ? m.substring(0, 160) + "…" : m;
     }
 
     /**

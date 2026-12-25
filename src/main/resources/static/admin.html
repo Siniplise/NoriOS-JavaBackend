@@ -722,6 +722,9 @@
   }
   function dot(kind) { return '<span class="dot ' + esc(kind) + '"></span>'; }
 
+  // 上游健康探测单独放宽超时：后端探测单飞、最坏约 10 秒（LLM 9s / TTS 10s 并行），15s 余量不够。
+  var HEALTH_TIMEOUT_MS = 25000;
+
   // ── API 封装：401 回登录层、15s 超时、按 URL 防重入、统一错误 ──
   function api(path, opts) {
     opts = opts || {};
@@ -1025,7 +1028,7 @@
     loadShell();
     var view = state.view;
     try {
-      if (view === 'overview') await loadOverview(true);
+      if (view === 'overview') await loadOverview(true, true);
       else if (view === 'accounts') await loadAccounts(true);
       else if (view === 'world') await loadWorld(true);
       else if (view === 'peek') await loadPeek(true);
@@ -1042,7 +1045,7 @@
   // ── 顶栏 ──────────────────────────────────────────────────────
   function loadShell() {
     return Promise.allSettled([
-      api('/api/admin/health'), api('/api/admin/session'), api('/api/admin/runtime')
+      api('/api/admin/health', { timeout: HEALTH_TIMEOUT_MS }), api('/api/admin/session'), api('/api/admin/runtime')
     ]).then(function (rs) {
       if (rs[0].status === 'fulfilled') state.health = rs[0].value;
       if (rs[1].status === 'fulfilled') state.session = rs[1].value;
@@ -1107,41 +1110,59 @@
   }
 
   // ── 概览 ──────────────────────────────────────────────────────
-  async function loadOverview(quiet) {
-    if (state.loading.overview) return;
+  async function loadOverview(quiet, forceFresh) {
+    // 正在加载时返回同一个 promise：手动「刷新」会等它（而不是 loading 时立刻 toast「已刷新」）。
+    if (state.overviewPromise) return state.overviewPromise;
     state.loading.overview = true;
     if (!quiet && !state.loaded.overview) {
       $('ov-stats').innerHTML = '<div class="loading">加载中…</div>';
       $('ov-session').innerHTML = '<div class="loading">加载中…</div>';
-      $('ov-health').innerHTML = '<div class="loading">加载中…</div>';
+      $('ov-health').innerHTML = '<div class="loading">上游探测中…（LLM / TTS 真调用，最长约 15 秒）</div>';
     }
-    try {
-      // 健康项只要有一项是 down 就带 fresh=1 重探（5 秒一轮，恢复后自然回到缓存）；
-      // 全 up 时走服务端 30 秒缓存，别每轮都真调 LLM/TTS。
-      var healthFresh = !quiet || !state.health
-        || !(state.health.items || []).every(function (h) { return h && h.up; });
-      var rs = await Promise.all([
-        api('/api/admin/health' + (healthFresh ? '?fresh=1' : '')), api('/api/admin/runtime'),
-        api('/api/admin/session'), api('/api/admin/world/overview')
-      ]);
-      state.health = rs[0]; state.runtime = rs[1]; state.session = rs[2]; state.world = rs[3];
-      state.loaded.overview = true;
-      clearErr('overview');
-      markUpdated();
-      renderTopbar();
-      renderOverview();
-    } catch (e) {
-      if (!(e && e.status === 401)) {
-        showErr('overview', e);
-        if (!state.loaded.overview) {
-          $('ov-stats').innerHTML = '<div class="empty">概览加载失败：' + esc((e && e.message) || '') + '</div>';
-          $('ov-session').innerHTML = '';
-          $('ov-health').innerHTML = '';
+    state.overviewPromise = (async function () {
+      try {
+        // 先把快数据渲染出来（本地读盘，毫秒级）；上游健康探测另等，别让整页陪着等 10 秒。
+        var fast = await Promise.all([
+          api('/api/admin/runtime'), api('/api/admin/session'), api('/api/admin/world/overview')
+        ]);
+        state.runtime = fast[0]; state.session = fast[1]; state.world = fast[2];
+        state.loaded.overview = true;
+        clearErr('overview');
+        markUpdated();
+        renderTopbar();
+        renderOverview();
+      } catch (e) {
+        if (!(e && e.status === 401)) {
+          showErr('overview', e);
+          if (!state.loaded.overview) {
+            $('ov-stats').innerHTML = '<div class="empty">概览加载失败：' + esc((e && e.message) || '') + '</div>';
+            $('ov-session').innerHTML = '';
+            $('ov-health').innerHTML = '';
+          }
+        }
+        return;
+      }
+      try {
+        // 上游健康：首屏和 5 秒轮询都只读后端上次的探测结果（没有结果时才真探一次）；
+        // 只有手动「刷新」（forceFresh）才带 fresh=1 立即重探，别每轮都真调 LLM / TTS。
+        var h = await api('/api/admin/health' + (forceFresh ? '?fresh=1' : ''), { timeout: HEALTH_TIMEOUT_MS });
+        state.health = h;
+        markUpdated();
+        renderTopbar();
+        renderOverview();
+      } catch (e2) {
+        if (!(e2 && e2.status === 401)) {
+          showErr('overview', e2);
+          if (!state.health) {
+            $('ov-health').innerHTML = '<div class="empty">上游健康探测失败：' + esc((e2 && e2.message) || '') + '</div>';
+          }
         }
       }
-    } finally {
+    })().finally(function () {
+      state.overviewPromise = null;
       state.loading.overview = false;
-    }
+    });
+    return state.overviewPromise;
   }
 
   function metricCard(k, v, s, dotKind) {
@@ -1270,7 +1291,7 @@
     } else if (h) {
       oh.innerHTML = '<div class="empty">健康探测返回了未知结构。</div>';
     } else {
-      oh.innerHTML = '<div class="loading">加载中…</div>';
+      oh.innerHTML = '<div class="loading">上游探测中…（LLM / TTS 真调用，最长约 15 秒）</div>';
     }
   }
 

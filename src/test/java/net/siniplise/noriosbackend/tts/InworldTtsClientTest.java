@@ -359,6 +359,111 @@ class InworldTtsClientTest {
         assertThat(diagnostics.toString()).doesNotContain("test-key");
     }
 
+    /** 指向死端口（127.0.0.1:1）的代理客户端：用来模拟「系统代理压根不通」。 */
+    private static WebClient deadProxy() {
+        reactor.netty.http.client.HttpClient netty = reactor.netty.http.client.HttpClient.create()
+                .option(io.netty.channel.ChannelOption.CONNECT_TIMEOUT_MILLIS, 500)
+                .proxy(p -> p.type(reactor.netty.transport.ProxyProvider.Proxy.HTTP)
+                        .host("127.0.0.1").port(1));
+        return WebClient.builder()
+                .clientConnector(new org.springframework.http.client.reactive.ReactorClientHttpConnector(netty))
+                .build();
+    }
+
+    @Test
+    @DisplayName("代理不通：整段合成自动改直连成功，冷却期内下一个请求直接走直连")
+    void fallsBackToDirectWhenProxyUnreachable() {
+        nextStatus = 200;
+        nextContentType = "application/json";
+        nextBody = jsonResponse(pcm16le(160));
+        NoriConfig.Tts tts = new NoriConfig.Tts(2, 300, true, "Xinyi",
+                "inworld", base, "inworld-tts-2", "zh-CN", "STABLE", 0.95, 0.9, 2_000);
+        InworldTtsClient client = new InworldTtsClient(tts, "INWORLD_API_KEY",
+                Map.of("INWORLD_API_KEY", "test-key")::get, deadProxy(), WebClient.builder().build());
+
+        short[] first = client.synthesize32k("代理挂了", null).block(Duration.ofSeconds(10));
+        assertThat(first).hasSize(160);
+
+        short[] second = client.synthesize32k("冷却期内", null).block(Duration.ofSeconds(10));
+        assertThat(second).hasSize(160);
+    }
+
+    @Test
+    @DisplayName("流式同样回退：代理不通时 NDJSON 改走直连产出 PCM")
+    void streamFallsBackToDirectWhenProxyUnreachable() {
+        nextStatus = 200;
+        nextContentType = "application/x-ndjson";
+        String part = Base64.getEncoder().encodeToString(pcm16le(120));
+        nextBody = ("{\"result\":{\"audioContent\":\"" + part + "\"}}\n")
+                .getBytes(StandardCharsets.UTF_8);
+        NoriConfig.Tts tts = new NoriConfig.Tts(2, 300, true, "Xinyi",
+                "inworld", base, "inworld-tts-2", "zh-CN", "STABLE", 0.95, 0.9, 2_000);
+        InworldTtsClient client = new InworldTtsClient(tts, "INWORLD_API_KEY",
+                Map.of("INWORLD_API_KEY", "test-key")::get, deadProxy(), WebClient.builder().build());
+
+        List<byte[]> chunks = client.streamPcm32k("流式回退", null)
+                .collectList().block(Duration.ofSeconds(10));
+        assertThat(chunks).hasSize(1);
+        assertThat(chunks.get(0)).hasSize(240);
+    }
+
+    @Test
+    @DisplayName("代理已监听但一直不回话（挂起）：按连接超时判失败，回退直连成功")
+    void fallsBackToDirectWhenProxyHangs() throws Exception {
+        nextStatus = 200;
+        nextContentType = "application/json";
+        nextBody = jsonResponse(pcm16le(160));
+        // 假代理：接受 TCP 连接但永不回话（真实里 7897 端口就是这个表现）。
+        java.net.ServerSocket hanging = new java.net.ServerSocket(0, 50, java.net.InetAddress.getByName("127.0.0.1"));
+        List<java.net.Socket> accepted = new java.util.ArrayList<>();
+        Thread acceptor = new Thread(() -> {
+            try {
+                while (true) {
+                    accepted.add(hanging.accept());
+                }
+            } catch (Exception ignored) {
+                // 测试结束关闭 serverSocket 即退出
+            }
+        });
+        acceptor.setDaemon(true);
+        acceptor.start();
+        try {
+            reactor.netty.http.client.HttpClient netty = reactor.netty.http.client.HttpClient.create()
+                    .option(io.netty.channel.ChannelOption.CONNECT_TIMEOUT_MILLIS, 1_000)
+                    .proxy(p -> p.type(reactor.netty.transport.ProxyProvider.Proxy.HTTP)
+                            .host("127.0.0.1").port(hanging.getLocalPort())
+                            // 代理隧道超时要设在 ProxyProvider 上，CONNECT_TIMEOUT_MILLIS 管不到它
+                            .connectTimeoutMillis(1_000));
+            WebClient hangingProxy = WebClient.builder()
+                    .clientConnector(new org.springframework.http.client.reactive.ReactorClientHttpConnector(netty))
+                    .build();
+            NoriConfig.Tts tts = new NoriConfig.Tts(2, 300, true, "Xinyi",
+                    "inworld", base, "inworld-tts-2", "zh-CN", "STABLE", 0.95, 0.9, 2_000);
+            InworldTtsClient client = new InworldTtsClient(tts, "INWORLD_API_KEY",
+                    Map.of("INWORLD_API_KEY", "test-key")::get, hangingProxy, WebClient.builder().build());
+
+            long t0 = System.currentTimeMillis();
+            short[] out = client.synthesize32k("代理挂起", null).block(Duration.ofSeconds(10));
+            long ms = System.currentTimeMillis() - t0;
+
+            assertThat(out).hasSize(160);
+            System.out.println("[hang-proxy] fallback total ms = " + ms);
+        } finally {
+            for (java.net.Socket s : accepted) {
+                try { s.close(); } catch (Exception ignored) { }
+            }
+            hanging.close();
+        }
+    }
+
+    @Test
+    @DisplayName("走代理时 TLS 握手超时压到 4 秒（7897 会回 200 然后晾着隧道），直连保留 20 秒")
+    void proxyHandshakeTimeoutIsShort() {
+        assertThat(InworldTtsClient.handshakeTimeoutFor(new InworldTtsClient.ProxyTarget("127.0.0.1", 7897)))
+                .isEqualTo(Duration.ofSeconds(4));
+        assertThat(InworldTtsClient.handshakeTimeoutFor(null)).isEqualTo(Duration.ofSeconds(20));
+    }
+
     private static tools.jackson.databind.JsonNode json(String text) {
         return tools.jackson.databind.json.JsonMapper.builder().build().readTree(text);
     }

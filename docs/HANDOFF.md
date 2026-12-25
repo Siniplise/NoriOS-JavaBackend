@@ -881,3 +881,10 @@ node tools/cdp-net-fail.js 4183 15
 - 回归发现并修复：`SessionRuntime.observeFrame` 中 `dispatchGame(rawText)` 调用被误删，导致 `maxCompute` 提取断链；恢复调用后 `SessionStoryTest.G5` 通过（备份 `.before-restore-dispatch-game-20261225`）。
 - 验证：IDEA build_project `isSuccess=true, problems=0`；IDEA「测试 全模块 (gradle test)」后解析 `build/test-results/test/TEST-*.xml`：**809 tests / 0 failures / 0 errors / 44 skipped**（测试总数下降来自删除的旧栈测试类）。
 - 文档：Q50/Q51 已标解决；历史记录类文档中的旧端口引用保留原文。备份：`backups/<原路径>.before-retire-node-20261225`、`.before-retire-4173-rewrite-20261225`、`.before-retire-cleanup-20261225`、`.before-log-noise-20261225`、`.before-auth-token-redact-20261225`；被删文件在 `backups/removed-retire-node-20261225/`。
+## 2026-12-26 · 管理台概览「加载中」修复 + 健康探测改手动 + TTS 代理失败自动回退直连
+
+- 根因（管理台）：`/api/admin/health` 每次真探测 LLM + TTS，TTS 探测超时 22s > 前端 15s；`loadOverview` 的 loading 保护让「刷新」立刻 toast「已刷新」但页面不动；TTS 走系统代理 127.0.0.1:7897 不通导致一直 down、5 秒轮询反复真探测。
+- 后端：`AdminConfigController.health` 加单飞 `healthInflight`（并发复用同一探测），缓存保留 `cachedHealth`；按用户选择 manual 语义——默认（fresh=false）有上次结果直接返回，首屏/轮询只读缓存，手动刷新（fresh=1）才真探；TTS 探测超时封顶 15s。
+- 前端 `admin.html`：`HEALTH_TIMEOUT_MS=25000`；`loadOverview(quiet, forceFresh)` 用 `state.overviewPromise` 单飞，快数据先渲染、健康结果后到再渲染；手动刷新带 `fresh=1`；占位文案「上游探测中…（LLM / TTS 真调用，最长约 15 秒）」。
+- TTS 代理（用户选 fallback）：`InworldTtsClient` 保留系统代理优先，网络失败自动改直连并 5 分钟优先直连。实测 7897 对 CONNECT 回 200 后 TLS 握手挂起：代理隧道 CONNECT 超时 3s（`ProxyProvider.Builder.connectTimeoutMillis`），代理 TLS 握手超时压到 4s（`handshakeTimeoutFor(proxy)`；直连仍 20s）。`InworldTtsClientTest` 18 用例全过（含 `fallsBackToDirectWhenProxyHanggs`/`proxyHandshakeTimeoutIsShort`）。
+- 4183 实测（2026-12-26 00:04）：启动日志 `tts: Inworld 优先走代理 127.0.0.1:7897（失败自动回退直连）`；health 7011ms，TTS API up 6984ms（日志 `tts: 代理请求失败（handshake timed out after 4000ms），改用直连重试；接下来 5 分钟内优先直连`）；fresh=1 930ms 仍 up；再请求 2ms 读缓存。

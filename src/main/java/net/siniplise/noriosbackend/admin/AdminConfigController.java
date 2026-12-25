@@ -32,9 +32,6 @@ import tools.jackson.databind.JsonNode;
 @RequestMapping("/api/admin")
 public class AdminConfigController {
 
-    /** 健康探测结果缓存：页面每 5 秒轮询一次，不能每次都真去调一次 LLM/TTS（要花钱、也慢）。 */
-    static final long HEALTH_CACHE_MS = 30_000L;
-
     /** 编译目标（build.gradle.kts 的 --release）：运行时低于这个版本就不兼容。 */
     static final int REQUIRED_JAVA = 21;
 
@@ -44,8 +41,10 @@ public class AdminConfigController {
     /** 管理页「AI 与语音」那份热生效配置；有它就以它为准，别拿启动快照误报。 */
     private final AdminAiConfigController aiConfig;
 
+    /** 上次健康探测结果。页面自动轮询只读它，不触发真实调用（LLM/TTS 都要花钱）。 */
     private volatile HealthReport cachedHealth;
-    private volatile long cachedHealthAt;
+    /** 单飞中的健康探测；完成后由 doFinally 清空。 */
+    private volatile Mono<HealthReport> healthInflight;
 
     public AdminConfigController(ObjectProvider<ConfigLoader.Loaded> configProvider,
                                  ObjectProvider<LlmClient> llmProvider,
@@ -88,29 +87,48 @@ public class AdminConfigController {
      *
      * <ul>
      *   <li><b>LLM API</b>：真发一条极短对话，量端到端延迟；</li>
-     *   <li><b>TTS API</b>：inworld 直连时真合成一句短语音（含 WAV 字节数）；http 外部桥时退回端口探活；</li>
+     *   <li><b>TTS API</b>：真合成一句短语音（Inworld 直连，量延迟）；</li>
      *   <li><b>人格（进程内）</b>：本进程承接，恒正常；</li>
      *   <li><b>Java 运行时</b>：当前版本 + 是否满足编译目标 Java 21。</li>
      * </ul>
      *
      * <p>不暴露旧 Node 代理 / 游戏 exe：两者都已退场，留着只会被误读成「服务没起」。
-     * 结果缓存 {@link #HEALTH_CACHE_MS} 毫秒，避免页面轮询反复触发真实计费调用。
+     *
+     * <p><b>只在需要时真探</b>（真探会调一次 LLM 短对话 + 一次 TTS 合成，计费且慢）：
+     * 默认（{@code fresh=false}）有上次结果就直接返回，所以页面 5 秒轮询只读旧结果；
+     * 只有手动点「刷新」（{@code fresh=1}）或还没有任何结果（首次打开）时才真探一次。
+     * 新结果会被记下，之后的轮询/首屏都读它。
      */
     @GetMapping(value = "/health", produces = MediaType.APPLICATION_JSON_VALUE)
     public Mono<HealthReport> health(@org.springframework.web.bind.annotation.RequestParam(name = "fresh", required = false, defaultValue = "false") boolean fresh) {
-        long now = System.currentTimeMillis();
         HealthReport c = cachedHealth;
-        if (!fresh && c != null && now - cachedHealthAt < HEALTH_CACHE_MS) {
+        if (!fresh && c != null) {
             return Mono.just(c);
         }
-        return Mono.zip(probeLlm(), probeTts(), Mono.just(inProcessItem()), Mono.just(javaItem()))
-                .map(t -> {
-                    HealthReport r = new HealthReport(System.currentTimeMillis(),
-                            List.of(t.getT1(), t.getT2(), t.getT3(), t.getT4()));
-                    cachedHealth = r;
-                    cachedHealthAt = System.currentTimeMillis();
-                    return r;
-                });
+        // 单飞：页面可能在首屏并发拉两次、每 5 秒轮询一次；同一时刻只跑一次真探测，
+        // 后到的请求（含 fresh）复用这次结果，promise 式的 Mono.cache() 保证只订阅一次上游。
+        Mono<HealthReport> running = healthInflight;
+        if (running != null) {
+            return running;
+        }
+        synchronized (this) {
+            running = healthInflight;
+            if (running != null) {
+                return running;
+            }
+            Mono<HealthReport> probe = Mono.zip(probeLlm(), probeTts(), Mono.just(inProcessItem()), Mono.just(javaItem()))
+                    .map(t -> {
+                        HealthReport r = new HealthReport(System.currentTimeMillis(),
+                                List.of(t.getT1(), t.getT2(), t.getT3(), t.getT4()));
+                        cachedHealth = r;
+                        return r;
+                    })
+                    // doFinally 在 cache 之内：只执行一次，避免后来的订阅者（拿的是已完成缓存）误清新探测的引用
+                    .doFinally(signal -> healthInflight = null)
+                    .cache();
+            healthInflight = probe;
+            return probe;
+        }
     }
 
     /**
@@ -210,8 +228,10 @@ public class AdminConfigController {
             return Mono.just(new HealthItem("TTS API", baseUrl, false, null, "密钥未配置（环境变量 " + keyEnv + "）"));
         }
         long t0 = System.currentTimeMillis();
-        // 超时跟 tts.timeoutMs 对齐（以前固定 12s，比客户端 20s 还短，慢一点就误报 down）
-        long probeTimeout = Math.max(12_000L, tts.timeoutMs() + 2_000L);
+        // 健康探测只回答「此刻能不能用」，不能跟着真实合成最长 20 秒 + 重试一起等：
+        // 封顶 15 秒（LLM 探测 9 秒与之并行）。冷 JVM 首次到 Inworld 的 TLS 握手可能十几秒，
+        // 10 秒会把刚启动的实例误报成 down，而手动刷新语义下这个 down 会一直留着。
+        long probeTimeout = Math.min(15_000L, Math.max(3_000L, tts.timeoutMs() + 2_000L));
         return c.wav48kBytes("你好", voice)
                 .timeout(Duration.ofMillis(probeTimeout))
                 .map(bytes -> new HealthItem("TTS API", baseUrl, true,
