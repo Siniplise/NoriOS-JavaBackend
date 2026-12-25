@@ -65,6 +65,9 @@ configurations.configureEach {
 }
 
 dependencies {
+    // 阿里云SDK和依赖
+    implementation("com.alibaba:dashscope-sdk-java:3.0.2")
+    implementation("com.google.code.gson:gson:2.15.0")
     // Spring Boot 4：BOM 管版本，不写 @ConfigurationProperties 也不用 yaml
     implementation(platform(libs.spring.boot.bom))
 
