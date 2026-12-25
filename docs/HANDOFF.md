@@ -852,3 +852,9 @@ node tools/cdp-net-fail.js 4183 15
 - 文档/注释同步：`docs/SCRIPT_AND_TTS.md`（nori-admin.bat 段改为 `/api/admin/ops/<action>`）、`docs/PARALLEL_LANES.md:144`、`docs/TTS_JAVA_DIRECT.md:132`、`AdminOpsController.java:34/90`。历史记录类文档保留原文。备份见 `backups/<原路径>.before-node-cleanup-20261225`。
 - 构建/测试不依赖被移走的文件；启动链路 = IDEA `NoriBackendApplication`（4183）。
 - 验证：IDEA build_project 通过（isSuccess=true, problems=0）。
+
+## 2026-12-25 · 4174 兜底转发报错根因 + node 时代残留清点（A5）
+
+- 用户看到的那 6 条 `gateway: 转发 http://127.0.0.1:4174/... 失败` 已核实为 22:37 重启后本会话探针打的（`/api/health`、`/nori-prompt-inject.js`、`/assets/`、`/webAssets/`、`/manifest.json`、`/vite.svg`）；根因 = `HttpReverseProxy.filter` 兜底转发到 `upstreams.gameExe`（4174，旧游戏本体未起），详见 `docs/OPEN_QUESTIONS.md` Q50。
+- node 时代残留清单：生效的兜底转发（`HttpReverseProxy.java:97/155/194`、`ArcadeMode.java:25/173/181`、`ArcadeWebSocketProxy.java:95` 仅非本地模式）、配置 `gameExe/legacyProxy/tts`、启动日志与存档元数据（`NoriBackendApplication.java:96-97`、`AccountSaveController.java:155`）；死常量（`NoriPorts.java:48/51/60/63` 仅测试断言）；注释/文档历史引用（`persona/**`、`GameBrain` 等，保留）；新发现 `HttpGameBrain` `/game-turn` 相对 URI 隐患（Q51）。Java 已无对 `tools/` 脚本的执行或文件引用（只剩 `nori_peek.bat` 注释）。
+- 备份：`backups/docs/OPEN_QUESTIONS.md.before-4174-audit-20261225`、`backups/docs/HANDOFF.md.before-4174-audit-20261225`。

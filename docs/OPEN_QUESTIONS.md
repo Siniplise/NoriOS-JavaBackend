@@ -750,3 +750,21 @@ admin 页附带坑：
 - ✅ 用户确认（2026-12-25 22:03）：Windows 端 Edge 新账户登录后能正常进入 ColdOpen，A24 达成（T5 归档）。
 - 局限：其它安全上下文依赖（navigator.mediaDevices、clipboard 等）若后续用到仍需逐个兜底；当前 ColdOpen 流程未触发。
 - 备份：`frontend/index.html.before-crypto-shim-20261225`、`frontend/index.html.before-audio-worklet-fix-20261225`。
+
+## Q50 · 2026-12-25：兜底转发 4174 的报错（node 时代遗留，本会话日志里那 6 条）
+
+- 现象：日志 `12-25 22:37:42 EROR ... gateway.HttpReverseProxy:194 - gateway: 转发 http://127.0.0.1:4174/api/health 失败: WebClientRequestException: finishConnect(..) failed with error(-111): 连接被拒绝: /127.0.0.1:4174`（同一秒内还有 `/nori-prompt-inject.js`、`/assets/`、`/webAssets/`、`/manifest.json`、`/vite.svg`），浏览器侧 502 `{"error":"upstream unreachable","upstream":"http://127.0.0.1:4174"}`。
+- 来源已核实：这 6 条是 2026-12-25 22:37 重启后本会话探针（curl/fetch）打的，不是用户操作；用户看到的正是同一屏日志。
+- 机制：`src/main/java/net/siniplise/noriosbackend/gateway/HttpReverseProxy.java:117-156` 的 `filter` 是兜底 WebFilter，只放行 `/api/admin*`、`/admin*`、`/error`、`/favicon.ico`、自有端点（`:425-438`）、本地 arcade 的 `/api/arcade/ws-ticket|/api/entry-status|/api/query`、本地静态命中；其余全部 `forward`（`:155`）到 `upstream = config.upstreams().gameExe()`（`:97`，默认 `http://127.0.0.1:4174`，来自 `src/main/resources/config/nori-backend.json:8` 与本机 `config/nori-backend.json`）。4174 是旧游戏本体，现在没起 → 连接被拒 → `:194` 记 ERROR + 502。
+- 不触发的：正常首页加载（`index.html` 引用的资源全部由本地静态 200 返回）；`/api/debug/perf-vitals` 被 `frontend/nori-runtime-shims.js` 拦截，不打 4174；`/nori-prompt-inject.js` 不在 `frontend/`，`LEGACY_BASE=4173`（`HttpReverseProxy.java:63`）的改写分支空转。
+- 会触发的：浏览器默认请求 `/manifest.json`、`/vite.svg`；缺失目录（`frontend/` 没有 `pictionary/`，但 `sw.js` 引用了它）；SPA 深链刷新；任何未本地接管的 `/api/...`。
+- 状态：未修。方向待定——给未接管路径直接 404（去掉兜底转发），并把 `upstreams.gameExe` 从配置与启动日志（`NoriBackendApplication.java:96-97`）里退役。
+- 备份：本条目落盘前备份 `backups/docs/OPEN_QUESTIONS.md.before-4174-audit-20261225`。
+
+## Q51 · 2026-12-25：HttpGameBrain 的 `/game-turn` 端点变成相对 URI（E9 后的残留）
+
+- 现象（未真机触发）：启动日志 `game: 大脑端点 /game-turn`；本次运行 `-Dnori.game.driver=on`（`.idea/workspace.xml:280` VM_PARAMETERS，启动日志「帧流驱动已开启」）时会调 `brain.turn`。
+- 机制：唯一 `@Component` 的 `GameBrain` 是 `HttpGameBrain`（`src/main/java/net/siniplise/noriosbackend/game/HttpGameBrain.java:49-62`），`endpoint = URI.create(personaBase + "/game-turn")`；`personaBase` 来自 `upstreams.persona`，E9 后默认空串 → `"/game-turn"` 相对 URI。E9 之后 `POST /game-turn` 已由进程内 `persona/web/PersonaGameController.java:93` 提供，`PersonaClient` 接口里没有 gameTurn，所以这个 bean 没改过来。
+- 影响：driver=on 时若帧流驱动对局热路径调用它，请求发不出去；`GameDriverService` 默认关闭（`-Dnori.game.driver=off`）。尚未真机验证。
+- 待定：`GameBrain` 改指本地 4183 或进程内调用；或把 driver 开关收掉、退役 `HttpGameBrain`。
+- 备份：无（未改）。
