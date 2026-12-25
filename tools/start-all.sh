@@ -2,8 +2,8 @@
 # ─────────────────────────────────────────────────────────────────────
 # 一键拉起「非 Java」的部分；Java 由 IDEA 起（用户要求）。
 #
-#   25503  人格服务   01_runtime/persona/n_llm.js   ← 本脚本管
 #   8880   TTS        01_runtime/tts/server.py      ← 本脚本管
+#   （E9：人格已完全在 Java 进程内，25503 不再由本脚本拉起）
 #   4174   游戏本体    wine Nori.Web.noai.exe       ← 打印命令，手动起
 #   4183   Java 后端   **在 IDEA 里跑**            ← 本脚本只检查，不起
 #
@@ -15,9 +15,9 @@
 #   ⇒ 本脚本只管"Java 之外"的东西，Java 起来后用 --check 自检连通性。
 #
 # 用法：
-#   tools/start-all.sh              # 起 25503 + 8880
+#   tools/start-all.sh              # 起 8880
 #   tools/start-all.sh --no-tts     # 不起 TTS（只验文字）
-#   tools/start-all.sh --stop       # 停掉本脚本起的那两个
+#   tools/start-all.sh --stop       # 停掉本脚本起的 TTS
 #   tools/start-all.sh --check      # 只看状态
 #
 # KEY 来源：已存在的环境变量 > 本仓库 .env > Cleaned_Space_Current/.env
@@ -30,10 +30,10 @@ set -eu
 cd "$(dirname "$0")/.."
 ROOT="$(pwd)"
 
+# 只用来找 .env（E9 之后不再有 25503 人格服务）
 PERSONA_DIR="${NORI_PERSONA_DIR:-/home/siniplise/WorkBuddy/NoriOSNew/Cleaned_Space_Current/01_runtime/persona}"
 TTS_DIR="${NORI_TTS_DIR:-/home/siniplise/WorkBuddy/NoriOSNew/Cleaned_Space_Current/01_runtime/tts}"
 GAME_PORT="${GAME_PORT:-4183}"
-PERSONA_PORT="${PERSONA_PORT:-25503}"
 TTS_PORT="${TTS_PORT:-8880}"
 STATE_DIR="${TMPDIR:-/tmp}/nori-stack"
 mkdir -p "$STATE_DIR"
@@ -149,7 +149,7 @@ mask() { if [ -n "${1:-}" ]; then echo "已设置(${#1}字符)"; else echo "缺�
 
 status() {
   echo "═══ 状态 ═══"
-  for pair in "人格 25503" "TTS 8880" "Java 4183"; do
+  for pair in "TTS 8880" "Java 4183"; do
     n="${pair% *}"; p="${pair#* }"
     if port_up "$p"; then echo "  ✓ $n :$p"; else echo "  ✗ $n :$p"; fi
   done
@@ -157,7 +157,7 @@ status() {
 
 case "${1:-}" in
   --stop)
-    for n in persona tts; do
+    for n in tts; do
       f="$STATE_DIR/$n.pid"
       if [ -f "$f" ]; then
         pid="$(cat "$f")"
@@ -182,39 +182,25 @@ preflight_mem
 echo ""
 
 if [ -z "${DEEPSEEK_API_KEY:-}" ]; then
-  echo "[错误] DEEPSEEK_API_KEY 未取到 —— 人格服务起不来（它显式报错，不会静默降级）"
+  echo "[错误] DEEPSEEK_API_KEY 未取到 —— Java 的对话/人格 LLM 调用会起不来（它显式报错，不会静默降级）"
   echo "       写进 $ROOT/.env，或临时：DEEPSEEK_API_KEY=xx tools/start-all.sh"
   exit 1
 fi
 
 echo "═══ 启动（Java 除外，在 IDEA 里跑）═══"
 
-# 25503 人格
-if port_up "$PERSONA_PORT"; then
-  echo "  [1/2] $PERSONA_PORT 已有服务在听 —— 跳过"
-  echo "        ⚠ 若那是 tools/persona-stub.js（替身），先停：pkill -f persona-stub"
-else
-  echo "  [1/2] 人格服务 :$PERSONA_PORT …"
-  spawn persona env NORI_LLM_PORT="$PERSONA_PORT" node "$PERSONA_DIR/n_llm.js"
-  if wait_port "$PERSONA_PORT" 60; then
-    echo "        就绪  日志 $STATE_DIR/persona.log"
-  else
-    echo "        [失败]"; tail -8 "$STATE_DIR/persona.log" 2>/dev/null || true; exit 1
-  fi
-fi
-
 # 8880 TTS
 if [ "$NO_TTS" = "1" ]; then
-  echo "  [2/2] TTS 跳过（--no-tts）"
+  echo "  [1/1] TTS 跳过（--no-tts）"
 elif port_up "$TTS_PORT"; then
-  echo "  [2/2] $TTS_PORT 已有服务在听 —— 跳过"
+  echo "  [1/1] $TTS_PORT 已有服务在听 —— 跳过"
 elif [ -z "${INWORLD_API_KEY:-}" ]; then
-  echo "  [2/2] TTS 跳过：INWORLD_API_KEY 缺失"
+  echo "  [1/1] TTS 跳过：INWORLD_API_KEY 缺失"
 elif [ ! -x "$TTS_DIR/.venv/bin/python" ]; then
-  echo "  [2/2] TTS 跳过：venv 不在。先建："
+  echo "  [1/1] TTS 跳过：venv 不在。先建："
   echo "        cd $TTS_DIR && python3 -m venv .venv && .venv/bin/pip install -r requirements.txt"
 else
-  echo "  [2/2] TTS :$TTS_PORT …"
+  echo "  [1/1] TTS :$TTS_PORT …"
   # ★ 直接跑 server.py，不走 run_with_key.py —— 后者用 winreg 读 **Windows 注册表**，
   #   Linux 上没有 winreg（ModuleNotFoundError）。server.py 本身只从环境变量读
   #   INWORLD_API_KEY（config.api_key() 缺了就抛错，不静默降级），正是我们要的。
@@ -243,4 +229,4 @@ echo "  3) 浏览器验界面（headless 必须先设视口）："
 echo "     tools/start-cdp-edge.sh"
 echo "     node tools/cdp-drive.js size \"$GAME_PORT\" 1600 1000"
 echo ""
-echo "  日志：$STATE_DIR/{persona,tts}.log    停止：tools/start-all.sh --stop"
+echo "  日志：$STATE_DIR/tts.log    停止：tools/start-all.sh --stop"

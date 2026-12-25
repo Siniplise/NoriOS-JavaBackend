@@ -16,8 +16,8 @@ import java.util.UUID;
  * +4   4   sequence number                    全局递增，一次回复内跨句连续
  * +8   4   block id                           = 回复内句子序号（每回复从 0 开始）
  * +12  4   chunk id                           一次回复内跨句累计，回复之间重置
- * +16  16  operation UUID
- * +32  16  message UUID                       ← 与 blockId 一起才是唯一键
+ * +16  16  operation UUID（大端，= UUID 文本顺序）
+ * +32  16  message UUID（大端）               ← 与 blockId 一起才是唯一键
  * +48  ..  16-bit little-endian PCM
  * </pre>
  *
@@ -112,12 +112,37 @@ public record ArcadeFrame(
         b.putInt(4, sequence);
         b.putInt(8, blockId);
         b.putInt(12, chunkId);
-        b.putLong(16, operationId.getMostSignificantBits());
-        b.putLong(24, operationId.getLeastSignificantBits());
-        b.putLong(32, messageId.getMostSignificantBits());
-        b.putLong(40, messageId.getLeastSignificantBits());
+        putUuid(b, 16, operationId);
+        putUuid(b, 32, messageId);
         System.arraycopy(pcm, 0, out, HEADER_BYTES, pcm.length);
         return out;
+    }
+
+    /**
+     * 写入 UUID 的 16 字节：**按 UUID 文本顺序**（大端，MSB 在前），不是 long 的小端。
+     *
+     * <p>前端把 +16..+31 逐字节转 hex 拼成 8-4-4-4-12 的 UUID 文本（NormalApp 的 hL 函数），
+     * 所以这里必须是大端字节序；用 {@code ByteBuffer.putLong} 配小端 order 会把每个 8 字节半段
+     * 写反，前端拿到的是字节反转的 UUID，回执的 operationId 对不上状态机里的 key
+     * （现象：ack 全 committed=false，文字只能等文字节奏）。见 docs/OPEN_QUESTIONS.md Q47。
+     */
+    private static void putUuid(ByteBuffer b, int offset, UUID uuid) {
+        long msb = uuid.getMostSignificantBits();
+        long lsb = uuid.getLeastSignificantBits();
+        for (int i = 0; i < 8; i++) {
+            b.put(offset + i, (byte) (msb >>> (56 - 8 * i)));
+            b.put(offset + 8 + i, (byte) (lsb >>> (56 - 8 * i)));
+        }
+    }
+
+    private static UUID getUuid(ByteBuffer b, int offset) {
+        long msb = 0;
+        long lsb = 0;
+        for (int i = 0; i < 8; i++) {
+            msb = (msb << 8) | (b.get(offset + i) & 0xFF);
+            lsb = (lsb << 8) | (b.get(offset + 8 + i) & 0xFF);
+        }
+        return new UUID(msb, lsb);
     }
 
     /** 解析一个二进制帧；长度/版本不对就抛，不猜。 */
@@ -129,8 +154,8 @@ public record ArcadeFrame(
         int version = b.get(0) & 0xFF;
         int channel = b.get(1) & 0xFF;
         boolean complete = (b.getShort(2) & FLAG_COMPLETE) != 0;
-        UUID op = new UUID(b.getLong(16), b.getLong(24));
-        UUID msg = new UUID(b.getLong(32), b.getLong(40));
+        UUID op = getUuid(b, 16);
+        UUID msg = getUuid(b, 32);
         byte[] pcm = Arrays.copyOfRange(raw, HEADER_BYTES, raw.length);
         return new ArcadeFrame(version, channel, complete,
                 b.getInt(4), b.getInt(8), b.getInt(12), op, msg, pcm);

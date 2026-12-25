@@ -8,7 +8,7 @@
     "gameExe": "http://127.0.0.1:4174",
     "legacyProxy": "http://127.0.0.1:4173",
     "tts": "http://127.0.0.1:8880",
-    "persona": "http://127.0.0.1:25503"
+    "persona": ""
   },
   "paths": {
     "personaDir": "",

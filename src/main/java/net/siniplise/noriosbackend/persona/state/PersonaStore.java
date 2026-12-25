@@ -39,9 +39,10 @@ public final class PersonaStore implements AutoCloseable {
     private static final Logger log = LoggerFactory.getLogger(PersonaStore.class);
     private static final JsonMapper MAPPER = JsonMapper.builder().build();
 
-    private final Path stateFile;
-    private final Path bakFile;
-    private final Path tmpFile;
+    /** 当前绑定的账户人格文件；{@code null} = 未绑定（启动未登录 / 已卸载）。 */
+    private Path stateFile;
+    private Path bakFile;
+    private Path tmpFile;
     private final long coalesceMs;
 
     private final ScheduledExecutorService timer;
@@ -57,16 +58,76 @@ public final class PersonaStore implements AutoCloseable {
         this(stateFile, envCoalesceMs());
     }
 
+    /** 未绑定账户的共享实例（启动未登录）：登录后由 {@code PersonaService.switchAccount} 绑到账户人格文件。 */
+    public PersonaStore() {
+        this((Path) null, envCoalesceMs());
+    }
+
     public PersonaStore(Path stateFile, long coalesceMs) {
-        this.stateFile = stateFile.toAbsolutePath();
-        this.bakFile = Path.of(this.stateFile + ".bak");
-        this.tmpFile = Path.of(this.stateFile + ".tmp");
+        if (stateFile != null) {
+            bindPaths(stateFile);
+        }
         this.coalesceMs = Math.max(0, Math.min(5000, coalesceMs));
         this.timer = Executors.newSingleThreadScheduledExecutor(r -> {
             Thread t = new Thread(r, "persona-state-save");
             t.setDaemon(true);
             return t;
         });
+    }
+
+    private void bindPaths(Path file) {
+        this.stateFile = file.toAbsolutePath();
+        this.bakFile = Path.of(this.stateFile + ".bak");
+        this.tmpFile = Path.of(this.stateFile + ".tmp");
+    }
+
+    /** 当前是否绑定了某个账户的人格文件。 */
+    public boolean isBound() {
+        synchronized (lock) {
+            return stateFile != null;
+        }
+    }
+
+    /**
+     * 换绑到另一个账户的人格文件。
+     *
+     * <p>顺序：把旧账户的脏数据落盘 → 取消还没跑的合并写 → 清掉内存里的旧 state →
+     * 换成新文件路径。**不自动 load**，由调用方（{@code PersonaService.switchAccount}）显式 load。
+     */
+    public void rebind(Path newStateFile) {
+        synchronized (lock) {
+            if (stateFile != null) {
+                flushLocked();
+            }
+            cancelPendingLocked();
+            state = null;
+            lastWrittenJson = "";
+            dirty = false;
+            bindPaths(newStateFile);
+        }
+    }
+
+    /** 卸载：落盘当前账户、清内存、解绑（关世界 / 登出）。 */
+    public void unload() {
+        synchronized (lock) {
+            if (stateFile != null) {
+                flushLocked();
+            }
+            cancelPendingLocked();
+            state = null;
+            lastWrittenJson = "";
+            dirty = false;
+            stateFile = null;
+            bakFile = null;
+            tmpFile = null;
+        }
+    }
+
+    private void cancelPendingLocked() {
+        if (pending != null) {
+            pending.cancel(false);
+            pending = null;
+        }
     }
 
     private static long envCoalesceMs() {
@@ -81,6 +142,13 @@ public final class PersonaStore implements AutoCloseable {
     /** 主文件 → 备份 → 新档，三级回退；坏档不抛，退化成 fresh（与 JS 的 try/catch 一致）。 */
     public PersonaState load() {
         synchronized (lock) {
+            if (stateFile == null) {
+                // 未绑定账户：给一份临时空态（不落盘），登录后 switchAccount 会换绑并真正 load
+                if (state == null) {
+                    state = PersonaState.fresh();
+                }
+                return state;
+            }
             PersonaState loaded = readFile(stateFile);
             if (loaded == null) {
                 loaded = readFile(bakFile);
@@ -127,6 +195,9 @@ public final class PersonaStore implements AutoCloseable {
     /** 标脏 + 排一次合并写盘。已有排程就不重复排（JS 的 {@code if (stateTimer) return}）。 */
     public void save() {
         synchronized (lock) {
+            if (stateFile == null) {
+                return;   // 未绑定账户：临时态不写盘
+            }
             if (state == null) {
                 load();
             }
@@ -157,7 +228,7 @@ public final class PersonaStore implements AutoCloseable {
     }
 
     private void flushLocked() {
-        if (!dirty || state == null) {
+        if (!dirty || state == null || stateFile == null) {
             return;
         }
         dirty = false;

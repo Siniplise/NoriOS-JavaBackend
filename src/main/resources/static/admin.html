@@ -3,9 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
 <title>Nori 管理台</title>
 <style>
-  /* 深色为主：管理台通常在 IDE 旁边开着，跟深色主题一起用不刺眼 */
+  /* 深色变量沿用旧管理台，旁边开 IDE 时不刺眼 */
   :root {
     --bg: #0f1115;
     --panel: #171a21;
@@ -17,537 +18,3170 @@
     --bad: #f87171;
     --warn: #fbbf24;
     --accent: #7c9cff;
+    --mono: "Cascadia Code", Consolas, "SF Mono", ui-monospace, Menlo, monospace;
   }
   * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  .hidden { display: none !important; }
+  html, body { min-height: 100%; }
   body {
     margin: 0;
     background: var(--bg);
     color: var(--text);
     font: 14px/1.6 "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
   }
-  header {
-    display: flex; align-items: center; gap: 16px;
-    padding: 14px 22px;
-    border-bottom: 1px solid var(--line);
-    background: var(--panel);
-    position: sticky; top: 0; z-index: 10;
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: 1px; color: var(--muted); margin: 0 0 10px; font-weight: 600; }
+  h3 { font-size: 13.5px; margin: 0 0 8px; font-weight: 600; }
+  code { font-family: var(--mono); font-size: 12px; background: var(--panel-2); border: 1px solid var(--line); padding: 1px 5px; border-radius: 4px; }
+  pre {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+    padding: 12px 14px; overflow: auto; max-height: 420px; margin: 0;
+    font: 12.5px/1.55 var(--mono); color: #c9d1e0; white-space: pre-wrap; word-break: break-word;
   }
-  header h1 { font-size: 16px; margin: 0; font-weight: 600; letter-spacing: .3px; }
-  header .spacer { flex: 1; }
+
+  /* ── 壳：左侧 208px 导航 + 右侧内容 ───────────────────────────── */
+  .shell { display: flex; min-height: 100vh; }
+  .sidebar {
+    width: 208px; flex: 0 0 208px;
+    background: var(--panel);
+    border-right: 1px solid var(--line);
+    position: sticky; top: 0; height: 100vh;
+    display: flex; flex-direction: column;
+    z-index: 20;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; padding: 16px 16px 14px; border-bottom: 1px solid var(--line); }
+  .brand .logo {
+    width: 30px; height: 30px; border-radius: 8px; flex: 0 0 auto;
+    display: flex; align-items: center; justify-content: center;
+    background: rgba(124,156,255,.16); border: 1px solid rgba(124,156,255,.45);
+    color: #cbd8ff; font-weight: 700; font-size: 15px;
+  }
+  .brand b { display: block; font-size: 13.5px; letter-spacing: .3px; }
+  .brand small { display: block; color: var(--muted); font-size: 11px; }
+  .nav { padding: 10px 10px; display: flex; flex-direction: column; gap: 2px; overflow-y: auto; }
+  .nav a {
+    display: flex; align-items: center; gap: 9px;
+    padding: 8px 10px; border-radius: 8px;
+    color: var(--muted); font-size: 13px;
+    border: 1px solid transparent;
+  }
+  .nav a:hover { color: var(--text); background: var(--panel-2); text-decoration: none; }
+  .nav a.active { color: #dbe4ff; background: rgba(124,156,255,.12); border-color: rgba(124,156,255,.3); }
+  .nav .nav-ico { width: 16px; text-align: center; font-size: 12px; opacity: .85; }
+  .side-foot { margin-top: auto; padding: 12px 16px 16px; border-top: 1px solid var(--line); color: var(--muted); font-size: 11px; line-height: 1.7; }
+  .side-foot b { color: #b7c0d4; font-weight: 600; }
+  .main-col { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .topbar {
+    position: sticky; top: 0; z-index: 15;
+    display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px;
+    padding: 10px 22px;
+    background: rgba(15,17,21,.92);
+    backdrop-filter: blur(6px);
+    border-bottom: 1px solid var(--line);
+  }
+  .topbar .crumb { font-size: 13px; color: var(--muted); margin-right: 4px; white-space: nowrap; }
+  .topbar .crumb b { color: var(--text); font-weight: 600; }
+  .topbar .tb-status { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
+  .topbar .tb-actions { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+  #updated { font-size: 11.5px; color: var(--muted); white-space: nowrap; }
+  main { padding: 18px 22px 64px; width: 100%; max-width: 1320px; margin: 0 auto; }
+
   .pill {
+    display: inline-flex; align-items: center; gap: 6px;
     padding: 3px 10px; border-radius: 999px; font-size: 12px;
     background: var(--panel-2); border: 1px solid var(--line); color: var(--muted);
+    white-space: nowrap; max-width: 100%;
   }
   .pill b { color: var(--text); font-weight: 600; }
-  main { padding: 20px 22px 60px; max-width: 1180px; margin: 0 auto; }
-  section { margin-bottom: 26px; }
-  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: 1px; color: var(--muted); margin: 0 0 10px; font-weight: 600; }
-  .grid { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(255px, 1fr)); }
-  .card {
-    background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
-    padding: 13px 15px;
-  }
-  .card .name { font-size: 13px; color: var(--muted); margin-bottom: 6px; }
-  .card .val { font-size: 15px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
-  .card .sub { font-size: 12px; color: var(--muted); margin-top: 4px; word-break: break-all; }
-  .dot { width: 9px; height: 9px; border-radius: 50%; flex: 0 0 auto; }
+  .pill .sub { color: var(--muted); }
+
+  /* ── 通用组件 ─────────────────────────────────────────────────── */
+  .view-head { display: flex; align-items: flex-end; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+  .view-head h2 { margin: 0; font-size: 17px; text-transform: none; letter-spacing: .2px; color: var(--text); }
+  .view-head p { margin: 3px 0 0; color: var(--muted); font-size: 12.5px; max-width: 720px; }
+  .section { margin-bottom: 22px; }
+  .grid { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); }
+  .grid.wide { grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 13px 15px; min-width: 0; }
+  .card .k { font-size: 12px; color: var(--muted); margin-bottom: 5px; }
+  .card .v { font-size: 15px; font-weight: 600; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; word-break: break-word; }
+  .card .s { font-size: 12px; color: var(--muted); margin-top: 4px; word-break: break-word; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; flex: 0 0 auto; display: inline-block; }
   .dot.ok { background: var(--ok); box-shadow: 0 0 8px rgba(74,222,128,.5); }
   .dot.bad { background: var(--bad); box-shadow: 0 0 8px rgba(248,113,113,.5); }
   .dot.warn { background: var(--warn); }
-  pre {
-    background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
-    padding: 14px; overflow: auto; max-height: 460px; margin: 0;
-    font: 12.5px/1.55 "Cascadia Code", Consolas, monospace;
-    color: #c9d1e0;
+  .dot.muted { background: #4b5263; }
+  .tag {
+    display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: 11px; line-height: 1.6;
+    border: 1px solid var(--line); color: var(--muted); white-space: nowrap;
   }
-  button {
+  .tag.ok { color: #86efac; border-color: rgba(74,222,128,.4); background: rgba(74,222,128,.08); }
+  .tag.bad { color: #fca5a5; border-color: rgba(248,113,113,.45); background: rgba(248,113,113,.08); }
+  .tag.warn { color: #fde68a; border-color: rgba(251,191,36,.45); background: rgba(251,191,36,.08); }
+  .tag.accent { color: #b9c8ff; border-color: rgba(124,156,255,.45); background: rgba(124,156,255,.1); }
+  .tag.muted { color: var(--muted); }
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
     background: var(--panel-2); color: var(--text); border: 1px solid var(--line);
-    border-radius: 7px; padding: 6px 13px; cursor: pointer; font-size: 13px;
+    border-radius: 8px; padding: 6px 12px; cursor: pointer; font-size: 13px; font-family: inherit;
+    line-height: 1.4; white-space: nowrap;
   }
-  button:hover { border-color: var(--accent); color: var(--accent); }
-  table { width: 100%; border-collapse: collapse; font-size: 13px; }
-  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); }
-  th { color: var(--muted); font-weight: 500; font-size: 12px; }
-  .empty { color: var(--muted); font-size: 13px; padding: 10px 2px; }
-  .kv { display: grid; grid-template-columns: 180px 1fr; gap: 4px 14px; font-size: 13px; }
+  .btn:hover:not(:disabled) { border-color: #3a4150; background: #252a35; }
+  .btn:disabled { opacity: .45; cursor: not-allowed; }
+  .btn.primary { background: rgba(124,156,255,.16); border-color: rgba(124,156,255,.5); color: #cdd9ff; }
+  .btn.danger { background: rgba(248,113,113,.12); border-color: rgba(248,113,113,.5); color: #ffb3b3; }
+  .btn.ghost { background: transparent; }
+  .btn.small { padding: 3px 8px; font-size: 12px; border-radius: 6px; }
+  .btn:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .icon-btn { background: transparent; border: 1px solid transparent; color: var(--muted); cursor: pointer; font-size: 18px; line-height: 1; padding: 3px 7px; border-radius: 6px; font-family: inherit; }
+  .icon-btn:hover { color: var(--text); background: var(--panel-2); }
+  .toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+  .toolbar .spacer { flex: 1; }
+  .toolbar .count { color: var(--muted); font-size: 12px; white-space: nowrap; }
+  input[type="text"], input[type="password"], input[type="search"], input[type="number"], select {
+    background: var(--panel); color: var(--text); border: 1px solid var(--line);
+    border-radius: 8px; padding: 6px 10px; font-size: 13px; font-family: inherit; min-width: 0;
+  }
+  input::placeholder { color: #5f6678; }
+  input[type="search"] { -webkit-appearance: none; }
+  label.chk { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12.5px; cursor: pointer; }
+  .banner {
+    border: 1px solid rgba(251,191,36,.4); background: rgba(251,191,36,.08); color: #fde68a;
+    border-radius: 9px; padding: 9px 12px; font-size: 12.5px; margin-bottom: 12px; white-space: pre-wrap;
+  }
+  .banner.bad { border-color: rgba(248,113,113,.45); background: rgba(248,113,113,.08); color: #fecaca; }
+  .banner.info { border-color: rgba(124,156,255,.35); background: rgba(124,156,255,.07); color: #c7d4ff; }
+  .banner .b-title { font-weight: 600; margin-right: 6px; }
+  .loading, .empty { color: var(--muted); padding: 18px; text-align: center; font-size: 13px; }
+  .empty { border: 1px dashed var(--line); border-radius: 10px; background: rgba(255,255,255,.01); line-height: 1.9; }
+  .empty .btn { margin-top: 8px; }
+  .muted { color: var(--muted); }
+  .small { font-size: 12px; }
+  .mono { font-family: var(--mono); font-size: 12px; }
+  .uuid { font-family: var(--mono); font-size: 11.5px; color: var(--muted); }
+  .row-actions { display: flex; flex-wrap: wrap; gap: 5px; }
+  .stack { display: flex; flex-direction: column; gap: 10px; }
+  .two-col { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 10px; }
+  .kv { display: grid; grid-template-columns: 108px minmax(0, 1fr); gap: 4px 12px; font-size: 12.5px; }
   .kv dt { color: var(--muted); }
-  .kv dd { margin: 0; font-family: "Cascadia Code", Consolas, monospace; color: #c9d1e0; }
-  .hint { font-size: 12px; color: var(--muted); margin-top: 8px; }
-  code { background: var(--panel-2); padding: 1px 6px; border-radius: 4px; font-size: 12px; }
-  /* 两列：窄屏自动堆叠。记忆/事实面板经常一起看，并排能少滚好几次 */
-  .cols { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(330px, 1fr)); }
-  .list { max-height: 320px; overflow: auto; font-size: 13px; margin-top: 6px; }
-  .list .row { padding: 5px 0; border-bottom: 1px solid var(--line); }
-  .list .row:last-child { border-bottom: 0; }
-  .list .meta { color: var(--muted); font-size: 11.5px; }
-  .list .facts { color: var(--muted); font-size: 12px; padding-left: 10px; }
-  .imp-hi { color: var(--bad); }
-  .imp-mid { color: var(--warn); }
+  .kv dd { margin: 0; word-break: break-word; }
+  .hr { border: 0; border-top: 1px solid var(--line); margin: 14px 0; }
+
+  /* ── 表格 ─────────────────────────────────────────────────────── */
+  .table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+  table { border-collapse: collapse; width: 100%; font-size: 12.5px; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; font-size: 11.5px; letter-spacing: .3px; background: var(--panel-2); white-space: nowrap; }
+  tr:last-child td { border-bottom: none; }
+  tbody tr:hover td { background: rgba(255,255,255,.015); }
+  td.nowrap, th.nowrap { white-space: nowrap; }
+  td.wrap { white-space: normal; min-width: 180px; word-break: break-word; }
+  td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .row-sub { color: var(--muted); font-size: 11.5px; margin-top: 2px; word-break: break-all; }
+
+  /* ── 详情抽屉 ─────────────────────────────────────────────────── */
+  .overlay { position: fixed; inset: 0; z-index: 60; background: rgba(4,6,10,.66); display: flex; }
+  #drawer-layer { justify-content: flex-end; }
+  .drawer {
+    width: min(640px, 100vw); height: 100%; background: var(--bg);
+    border-left: 1px solid var(--line); display: flex; flex-direction: column;
+    box-shadow: -24px 0 60px rgba(0,0,0,.5);
+  }
+  .drawer-head { display: flex; align-items: flex-start; gap: 12px; padding: 16px 18px; border-bottom: 1px solid var(--line); background: var(--panel); }
+  .drawer-head .titles { flex: 1; min-width: 0; }
+  .drawer-head h3 { margin: 0; font-size: 15px; word-break: break-all; }
+  .drawer-head .sub { color: var(--muted); font-family: var(--mono); font-size: 11.5px; word-break: break-all; margin-top: 2px; }
+  .drawer-body { overflow-y: auto; padding: 16px 18px 48px; flex: 1; }
+
+  /* ── 弹层：确认 / 结果 ────────────────────────────────────────── */
+  #modal-layer { align-items: center; justify-content: center; padding: 20px; z-index: 70; }
+  .modal {
+    width: min(580px, 100%); max-height: calc(100vh - 40px); overflow-y: auto;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 14px;
+    box-shadow: 0 24px 60px rgba(0,0,0,.55);
+  }
+  .modal-head { display: flex; align-items: flex-start; gap: 10px; padding: 16px 18px 0; }
+  .modal-head h3 { margin: 0; font-size: 15px; flex: 1; word-break: break-word; }
+  .modal-sub { margin: 6px 0 0; color: var(--muted); font-size: 12.5px; white-space: pre-wrap; }
+  .modal-body { padding: 10px 18px 14px; }
+  .modal-lines { margin: 8px 0 12px; padding-left: 20px; color: #f2c4c4; font-size: 12.5px; }
+  .modal-lines li { margin: 3px 0; }
+  .modal-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 0 18px 16px; }
+  .field { margin: 10px 0 4px; }
+  .field label { display: block; color: var(--muted); font-size: 12.5px; margin-bottom: 5px; }
+  .field input { width: 100%; }
+  .field select { width: 100%; }
+  /* ── AI 与语音 ─────────────────────────────────────────────────── */
+  .ai-card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; margin-bottom: 12px; }
+  .ai-card h3 { margin: 0 0 2px; font-size: 14px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .ai-card .ai-sub { color: var(--muted); font-size: 12px; margin: 0 0 8px; }
+  .ai-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 2px 14px; align-items: end; }
+  .ai-grid .field { margin: 8px 0 0; }
+  .ai-key { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 10px; font-size: 12.5px; }
+  .ai-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 12px; }
+  .ai-actions .spacer { flex: 1; }
+  .ai-out { margin-top: 10px; }
+  .ai-save { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 4px; }
+  .inline-error { background: rgba(248,113,113,.1); border: 1px solid rgba(248,113,113,.45); color: #fecaca; border-radius: 8px; padding: 8px 11px; font-size: 12.5px; margin-top: 10px; white-space: pre-wrap; word-break: break-word; }
+  .result-box { border: 1px solid var(--line); border-left: 3px solid var(--ok); background: var(--panel-2); border-radius: 8px; padding: 10px 12px; font-size: 12.5px; white-space: pre-wrap; word-break: break-word; }
+  .result-box.bad { border-left-color: var(--bad); }
+  .result-box ul { margin: 6px 0 0; padding-left: 18px; }
+  .result-box .r-title { font-weight: 600; margin-bottom: 2px; }
+  /* ── 提示词 ───────────────────────────────────────────────────── */
+  .prompt-layout { display: grid; grid-template-columns: 250px minmax(0, 1fr); gap: 12px; align-items: start; }
+  .prompt-list { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+  .prompt-item { display: flex; flex-direction: column; gap: 2px; width: 100%; text-align: left; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; color: var(--text); font: inherit; cursor: pointer; }
+  .prompt-item:hover { border-color: var(--accent); }
+  .prompt-item.active { border-color: var(--accent); background: rgba(124,156,255,.1); }
+  .prompt-item .p-role { font-size: 12.5px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .prompt-item .p-name { font-family: var(--mono); font-size: 11px; color: var(--muted); word-break: break-all; }
+  .prompt-item .p-meta { font-size: 11px; color: var(--muted); }
+  .prompt-editor { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; min-width: 0; }
+  .prompt-editor h3 { margin: 0 0 2px; font-size: 14px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; word-break: break-word; }
+  .prompt-editor .p-note { color: var(--muted); font-size: 12px; margin: 2px 0 8px; line-height: 1.6; word-break: break-word; }
+  .prompt-editor textarea { width: 100%; height: 420px; min-height: 260px; resize: vertical; background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; font: 12.5px/1.6 var(--mono); }
+  .prompt-editor textarea:focus { outline: 1px solid var(--accent); border-color: var(--accent); }
+  .prompt-tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 10px 0 6px; }
+  .prompt-meta { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; font-size: 12px; color: var(--muted); margin-bottom: 8px; }
+  .prompt-meta .p-dirty { color: var(--warn); font-weight: 600; }
+  .prompt-meta .p-clean { color: var(--ok); }
+
+  /* ── 登录层 ───────────────────────────────────────────────────── */
+  .login-layer {
+    position: fixed; inset: 0; z-index: 100; display: flex; align-items: center; justify-content: center; padding: 24px;
+    background: radial-gradient(1100px 560px at 50% -10%, rgba(124,156,255,.13), transparent 60%), var(--bg);
+  }
+  .login-card { width: min(400px, 100%); background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 26px 26px 22px; box-shadow: 0 30px 80px rgba(0,0,0,.5); }
+  .login-mark { width: 36px; height: 36px; border-radius: 10px; display: flex; align-items: center; justify-content: center; background: rgba(124,156,255,.16); border: 1px solid rgba(124,156,255,.45); color: #cbd8ff; font-weight: 700; font-size: 17px; margin-bottom: 14px; }
+  .login-card h1 { font-size: 18px; margin: 0 0 4px; }
+  .login-card p { color: var(--muted); font-size: 12.5px; margin: 0 0 18px; line-height: 1.7; }
+  .login-card .field input { width: 100%; padding: 9px 11px; font-size: 14px; }
+  .login-card .btn { width: 100%; padding: 9px 12px; font-size: 14px; margin-top: 12px; }
+  .login-foot { margin-top: 14px; color: #6d7589; font-size: 11.5px; line-height: 1.7; }
+
+  /* ── Peek ─────────────────────────────────────────────────────── */
+  .metrics { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(185px, 1fr)); }
+  .metric { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 11px 13px; min-width: 0; }
+  .metric .k { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+  .metric .v { font-size: 15px; font-weight: 600; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; word-break: break-word; }
+  .metric .s { font-size: 11.5px; color: var(--muted); margin-top: 4px; word-break: break-word; }
+  .layers { display: grid; grid-template-columns: 132px minmax(0, 1fr); gap: 5px 12px; font-size: 12.5px; }
+  .layers dt { color: var(--muted); }
+  .layers dd { margin: 0; word-break: break-word; }
+  .list { display: flex; flex-direction: column; gap: 6px; }
+  .list-item { border: 1px solid var(--line); background: var(--panel); border-radius: 8px; padding: 7px 10px; font-size: 12.5px; }
+  .list-item .meta { color: var(--muted); font-size: 11.5px; margin-right: 6px; }
+  .list-item .facts { color: var(--muted); font-size: 11.5px; margin-top: 2px; }
+  .imp { font-family: var(--mono); font-size: 11px; padding: 0 4px; border-radius: 4px; border: 1px solid var(--line); }
+  .imp-hi { color: #fca5a5; border-color: rgba(248,113,113,.45); background: rgba(248,113,113,.08); }
+  .imp-mid { color: #fde68a; border-color: rgba(251,191,36,.4); background: rgba(251,191,36,.06); }
   .imp-lo { color: var(--muted); }
-  summary { cursor: pointer; color: var(--muted); font-size: 13px; }
-  .num { font-variant-numeric: tabular-nums; }
-  td.ops { white-space: nowrap; }
-  td.ops button { padding: 4px 9px; font-size: 12px; margin-right: 4px; }
-  td.ops button[disabled] { opacity: .35; cursor: default; }
-  button.danger:hover { border-color: var(--bad); color: var(--bad); }
+  details.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 11px 14px; }
+  details.panel > summary { cursor: pointer; color: var(--muted); font-size: 12.5px; font-weight: 600; }
+  details.panel[open] > summary { margin-bottom: 8px; color: var(--text); }
+
+  /* ── 配置树 ───────────────────────────────────────────────────── */
+  .tree { font-family: var(--mono); font-size: 12.5px; line-height: 1.65; overflow-x: auto; }
+  .tree details { margin: 1px 0; }
+  .tree summary { cursor: pointer; padding: 1px 2px; border-radius: 4px; }
+  .tree summary:hover { background: rgba(255,255,255,.03); }
+  .t-key { color: #b9c8ff; }
+  .t-val { color: #c9d1e0; word-break: break-word; white-space: pre-wrap; }
+  .t-str { color: #a5d6a7; }
+  .t-num { color: #ffd59e; }
+  .t-bool { color: #f0a8c8; }
+  .t-null { color: #7b8296; }
+  .t-meta { color: var(--muted); font-size: 11px; }
+  .t-children { margin-left: 14px; border-left: 1px solid var(--line); padding-left: 10px; }
+  .t-leaf { padding: 1px 2px; word-break: break-word; }
+  .tree-tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; }
+
+  /* ── Toast ────────────────────────────────────────────────────── */
+  #toast-layer { position: fixed; right: 18px; bottom: 18px; z-index: 90; display: flex; flex-direction: column; gap: 8px; align-items: flex-end; max-width: min(440px, calc(100vw - 36px)); }
+  .toast { background: #1f2430; border: 1px solid var(--line); border-left: 3px solid var(--ok); padding: 9px 13px; border-radius: 8px; font-size: 13px; box-shadow: 0 10px 30px rgba(0,0,0,.4); white-space: pre-wrap; word-break: break-word; }
+  .toast.bad { border-left-color: var(--bad); }
+  .toast.warn { border-left-color: var(--warn); }
+
+  /* ── 响应式 ───────────────────────────────────────────────────── */
+  @media (max-width: 920px) {
+    .shell { flex-direction: column; }
+    .sidebar { width: auto; flex: none; height: auto; position: sticky; top: 0; border-right: 0; border-bottom: 1px solid var(--line); }
+    .brand { padding: 10px 14px; }
+    .brand small { display: none; }
+    .nav { flex-direction: row; overflow-x: auto; padding: 6px 10px; gap: 4px; }
+    .nav a { white-space: nowrap; padding: 6px 9px; }
+    .side-foot { display: none; }
+    .topbar { padding: 8px 14px; position: static; }
+    .topbar .tb-actions { margin-left: 0; width: 100%; }
+    .topbar .tb-actions .spacer { flex: 1; }
+    main { padding: 14px 14px 56px; }
+    .view-head h2 { font-size: 16px; }
+    .drawer { width: 100vw; }
+    .kv { grid-template-columns: 92px minmax(0, 1fr); }
+    .layers { grid-template-columns: 100px minmax(0, 1fr); }
+    .prompt-layout { grid-template-columns: 1fr; }
+  }
 </style>
 </head>
 <body>
 
-<header>
-  <h1>Nori 管理台</h1>
-  <span class="pill">game <b id="port-game">—</b></span>
-  <span class="pill">admin <b id="port-admin">—</b></span>
-  <span class="pill">驱动 <b id="driver-state">—</b></span>
-  <span class="spacer"></span>
-  <span class="pill" id="updated">尚未刷新</span>
-  <button id="refresh">刷新</button>
-</header>
-
-<main>
-
-  <section>
-    <h2>上游健康</h2>
-    <div class="grid" id="health"></div>
-    <div class="hint">「连得上」即视为运行中 —— 根路径 404 只说明没有页面，不代表服务没起。</div>
-  </section>
-
-  <section>
-    <h2>驱动与节奏（启动参数）</h2>
-    <dl class="kv" id="runtime"></dl>
-    <div class="hint">
-      这些是 JVM 系统属性，改了要重启。
-      例：<code>-Dnori.game.driver=on -Dnori.game.stepMs=2200 -Dnori.game.think.chess=2600</code>
+<!-- 登录层：覆盖全屏；口令只走 POST，不写 localStorage -->
+<div class="login-layer" id="login-layer" hidden>
+  <form class="login-card" id="login-form" autocomplete="off">
+    <div class="login-mark">N</div>
+    <h1>Nori 管理台</h1>
+    <p>管理入口已上锁。首次启动的管理口令见后端启动日志（或环境变量配置）。<br>登录状态由 HttpOnly Cookie 维持；关闭页面后需重新输入。</p>
+    <div class="field">
+      <label for="login-password">管理口令</label>
+      <input id="login-password" type="password" placeholder="输入管理口令" autocomplete="current-password" spellcheck="false" required>
     </div>
-  </section>
-
-  <section>
-    <h2>账号与存档（一个邮箱一份档）</h2>
-    <table>
-      <thead><tr>
-        <th>邮箱 / uuid</th><th>最近进入</th><th>存档时间</th><th>阶段</th>
-        <th>facts</th><th>大小</th><th>记忆</th><th>备份</th><th>操作</th>
-      </tr></thead>
-      <tbody id="accounts"><tr><td colspan="9" class="empty">加载中…</td></tr></tbody>
-    </table>
-    <div class="hint">
-      <b>备份</b>=复制一份到该账号的 <code>backups/</code>（可多份）；
-      <b>归档</b>=把整个账号目录（含记忆）挪到 <code>_bak/accounts/</code>（他从列表消失，再登录是空档）；
-      <b>删除</b>=先复制到 <code>_bak/accounts/deleted/</code> 再删存档（<b>不动记忆</b>）。
-      三者都不会让他"彻底找不回"，真正清空要人去 <code>_bak/</code> 里手动删。
-      <br>目录名就是 uuid（鼠标悬停看全串）：<code>data/accounts/&lt;uuid&gt;/</code>，
-      索引在 <code>data/manifest.json</code>。
+    <div class="inline-error" id="login-error" role="alert" hidden></div>
+    <button class="btn primary" id="login-btn" type="submit">进入管理台</button>
+    <div class="login-foot">
+      <span id="login-mode"></span>
+      <span id="login-hint">若鉴权关闭（authMode=off），页面会直接进入。</span>
     </div>
-  </section>
+  </form>
+</div>
 
-  <section>
-    <h2>存档（旧槽位接口，排障用）</h2>
-    <table>
-      <thead><tr><th>槽位</th><th>保存时间</th><th>阶段</th><th>大小</th></tr></thead>
-      <tbody id="saves"><tr><td colspan="4" class="empty">加载中…</td></tr></tbody>
-    </table>
-  </section>
-
-  <section>
-    <h2>Nori 现状（她在读哪份人格 / 此刻记得什么）</h2>
-    <div class="hint" id="peek-note" style="margin:0 0 10px"></div>
-
-    <div class="grid" id="peek-cards"></div>
-
-    <div class="card" style="margin-top:10px">
-      <div class="name">自我认知卡 card（她对"我们是什么关系"的一句话总结）</div>
-      <div id="peek-card" style="white-space:pre-wrap">—</div>
+<div class="shell" id="app" hidden>
+  <aside class="sidebar" aria-label="管理导航">
+    <div class="brand">
+      <span class="logo">N</span>
+      <div><b>Nori 管理台</b><small>NoriOS Backend</small></div>
     </div>
-
-    <div class="card" style="margin-top:10px">
-      <div class="name">人在读的东西（这些每轮都会进 prompt）</div>
-      <dl class="kv" id="peek-layers"></dl>
+    <nav class="nav" id="nav">
+      <a class="nav-link" data-view="overview" href="#/overview"><span class="nav-ico">▦</span>概览</a>
+      <a class="nav-link" data-view="accounts" href="#/accounts"><span class="nav-ico">◈</span>账户</a>
+      <a class="nav-link" data-view="world" href="#/world"><span class="nav-ico">◉</span>世界</a>
+      <a class="nav-link" data-view="peek" href="#/peek"><span class="nav-ico">✦</span>Nori 现状</a>
+      <a class="nav-link" data-view="ops" href="#/ops"><span class="nav-ico">⚙</span>运维</a>
+      <a class="nav-link" data-view="config" href="#/config"><span class="nav-ico">▤</span>配置</a>
+      <a class="nav-link" data-view="ai" href="#/ai"><span class="nav-ico">♪</span>AI 与语音</a>
+      <a class="nav-link" data-view="prompts" href="#/prompts"><span class="nav-ico">✎</span>提示词</a>
+      <a class="nav-link" data-view="mods" href="#/mods"><span class="nav-ico">◫</span>模组</a>
+    </nav>
+    <div class="side-foot">
+      账户 = 世界 1:1<br>
+      世界数据在 <b>accounts/&lt;uuid&gt;/</b><br>
+      <span id="side-auth"></span>
     </div>
+  </aside>
 
-    <div class="cols" style="margin-top:10px">
-      <div class="card">
-        <div class="name">长期记忆卡 <b id="peek-mem-count">0</b> 条（按时间正序，只列最近 40）</div>
-        <div class="list" id="peek-memories"></div>
+  <div class="main-col">
+    <header class="topbar">
+      <div class="crumb"><b id="crumb">概览</b></div>
+      <div class="tb-status">
+        <span class="pill" id="pill-health"><span class="dot muted"></span>健康 —</span>
+        <span class="pill" id="pill-ports">端口 —</span>
+        <span class="pill" id="pill-driver">驱动 —</span>
+        <span class="pill" id="pill-active">活动账户 —</span>
       </div>
-      <div class="card">
-        <div class="name">长期事实 <b id="peek-fact-count">0</b> 条 · 联想 <b id="peek-link-count">0</b> 条</div>
-        <div class="list" id="peek-facts"></div>
-        <div class="name" style="margin-top:12px">最近上下文（她"此刻手上"的对话窗口）</div>
-        <div class="list" id="peek-working"></div>
+      <div class="tb-actions">
+        <span id="updated"></span>
+        <button class="btn small ghost" id="btn-refresh" type="button">刷新</button>
+        <button class="btn small ghost" id="btn-logout" type="button">退出</button>
       </div>
+    </header>
+
+    <main id="main">
+      <!-- 概览 -->
+      <section class="view" id="view-overview" hidden>
+        <div class="view-head">
+          <div><h2>概览仪表盘</h2><p>上游服务、活动账户与当前世界的状态汇总；本页每 5 秒静默刷新，切到后台标签页或离开本页会暂停。</p></div>
+        </div>
+        <div class="banner hidden" id="err-overview"></div>
+        <div class="banner info hidden" id="ov-noactive"></div>
+        <div class="section"><h2>状态</h2><div class="metrics" id="ov-stats"><div class="loading">加载中…</div></div></div>
+        <div class="section">
+          <h2>活动账户</h2>
+          <div id="ov-session"><div class="loading">加载中…</div></div>
+        </div>
+        <div class="two-col">
+          <div class="section">
+            <h2>上游健康</h2>
+            <div id="ov-health"><div class="loading">加载中…</div></div>
+          </div>
+          <div class="section">
+            <h2>快捷入口</h2>
+            <div class="card stack">
+              <div class="row-actions">
+                <a class="btn small" href="#/accounts">账户管理</a>
+                <a class="btn small" href="#/world">世界与存档</a>
+                <a class="btn small" href="#/peek">Nori 现状</a>
+                <a class="btn small" href="#/ops">运维操作</a>
+                <a class="btn small" href="#/config">配置</a>
+                <a class="btn small" href="#/mods">模组</a>
+              </div>
+              <div class="small muted">危险入口都放在账户详情与运维页：归档、删除存档、抹除记忆、解除活动锁均需二次确认。</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 账户 -->
+      <section class="view" id="view-accounts" hidden>
+        <div class="view-head">
+          <div><h2>账户管理</h2><p>每个账户对应一个世界（accounts/&lt;uuid&gt;/：profile.json、save.json、persona/state.json）。uuid 是唯一稳定标识，点邮箱进入详情。</p></div>
+        </div>
+        <div class="banner hidden" id="err-accounts"></div>
+        <div class="toolbar">
+          <input id="acc-search" type="search" placeholder="搜索 邮箱 / uuid / slug" aria-label="搜索账户" style="width:min(260px, 100%);">
+          <select id="acc-filter" aria-label="筛选账户">
+            <option value="all">全部账户</option>
+            <option value="active">当前活动</option>
+            <option value="hasSave">有存档</option>
+            <option value="noSave">无存档</option>
+            <option value="archived">已归档</option>
+            <option value="locked">被锁定</option>
+          </select>
+          <span class="count" id="acc-count"></span>
+          <span class="spacer"></span>
+          <button class="btn small" id="acc-reload" type="button">重新加载</button>
+        </div>
+        <div id="acc-table"><div class="loading">加载中…</div></div>
+
+        <div class="section" style="margin-top:22px">
+          <h2>旧布局迁移</h2>
+          <div class="card" id="mig-card">
+            <div class="small muted">把旧 accounts 布局迁到新布局。先 dry-run 看计划；真正执行前会先做全量备份，迁移期间最好没有玩家在线。</div>
+            <div class="row-actions" style="margin-top:10px">
+              <button class="btn" id="mig-check" type="button">检查（dry-run）</button>
+              <button class="btn danger" id="mig-apply" type="button">执行迁移</button>
+            </div>
+            <div id="mig-result" style="margin-top:10px"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 世界 -->
+      <section class="view" id="view-world" hidden>
+        <div class="view-head">
+          <div><h2>世界与存档</h2><p>当前活动账户的世界状态。世界 ID 与账户 uuid 绑定（w-&lt;uuid&gt;）；抹除记忆只清世界与人格，worldEpoch 加 1，worldId 不变。</p></div>
+        </div>
+        <div class="banner hidden" id="err-world"></div>
+        <div id="world-body"><div class="loading">加载中…</div></div>
+      </section>
+
+      <!-- Nori 现状 -->
+      <section class="view" id="view-peek" hidden>
+        <div class="view-head">
+          <div><h2>Nori 状态透视</h2><p>只读视图：人格服务 /state、注入预算、记忆卡、长期事实、上下文窗口与 CONTRACT。不改动任何状态。</p></div>
+          <button class="btn small" id="peek-reload" type="button">重新读取</button>
+        </div>
+        <div class="banner hidden" id="err-peek"></div>
+        <div id="peek-body"><div class="loading">加载中…</div></div>
+      </section>
+
+      <!-- 运维 -->
+      <section class="view" id="view-ops" hidden>
+        <div class="view-head">
+          <div><h2>运维操作</h2><p>作用于当前活动账户的人格/世界排障动作（非玩家入口）。会先归档再修改；危险动作必须输入动作名才能执行。</p></div>
+        </div>
+        <div class="banner hidden" id="err-ops"></div>
+        <div class="banner info hidden" id="ops-empty"></div>
+        <div id="ops-body"><div class="loading">加载中…</div></div>
+      </section>
+
+      <!-- 配置 -->
+      <section class="view" id="view-config" hidden>
+        <div class="view-head">
+          <div><h2>生效配置</h2><p>后端当前生效的配置树（不含密钥本体）与运行时参数。</p></div>
+          <button class="btn small" id="config-reload" type="button">重新读取</button>
+        </div>
+        <div class="banner hidden" id="err-config"></div>
+        <div class="section">
+          <h2>运行时</h2>
+          <div id="cfg-runtime"><div class="loading">加载中…</div></div>
+        </div>
+        <div class="section">
+          <h2>配置元信息</h2>
+          <div id="cfg-meta"></div>
+        </div>
+        <div class="section">
+          <h2>配置树</h2>
+          <div class="tree-tools">
+            <input id="cfg-search" type="search" placeholder="搜索配置键或值（如 persona、25503）" aria-label="搜索配置" style="width:min(320px, 100%);">
+            <span class="count small muted" id="cfg-search-info"></span>
+          </div>
+          <div class="tree" id="cfg-tree"><div class="loading">加载中…</div></div>
+        </div>
+      </section>
+
+      <!-- AI 与语音 -->
+      <section class="view" id="view-ai" hidden>
+        <div class="view-head">
+          <div><h2>AI 与语音</h2><p>对话模型（LLM）与语音合成（TTS）配置；保存写入 config/nori-backend.json 并自动备份，标「重启生效」的字段改完需重启 4183。</p></div>
+          <button class="btn small" id="ai-reload" type="button">重新读取</button>
+        </div>
+        <div class="banner hidden" id="err-ai"></div>
+        <div id="ai-body"><div class="loading">加载中…</div></div>
+      </section>
+
+      <!-- 提示词 -->
+      <section class="view" id="view-prompts" hidden>
+        <div class="view-head">
+          <div><h2>提示词</h2><p>编辑 prompts/public 下的提示词文件；保存前自动备份旧文件，只保存提示词文本。标「生效中」的文件在下次保存时尝试立即生效。</p></div>
+          <button class="btn small" id="prompts-reload" type="button">重新读取</button>
+        </div>
+        <div class="banner hidden" id="err-prompts"></div>
+        <div id="prompts-body"><div class="loading">加载中…</div></div>
+      </section>
+
+      <!-- 模组 -->
+      <section class="view" id="view-mods" hidden>
+        <div class="view-head">
+          <div><h2>模组</h2><p>模组清单、卡带、回合策略与静态目录；加载失败会单独高亮。</p></div>
+          <button class="btn small" id="mods-reload" type="button">重新读取</button>
+        </div>
+        <div class="banner hidden" id="err-mods"></div>
+        <div id="mods-body"><div class="loading">加载中…</div></div>
+      </section>
+    </main>
+  </div>
+</div>
+
+<!-- 账户详情抽屉 -->
+<div class="overlay" id="drawer-layer" hidden>
+  <div class="drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title">
+    <div class="drawer-head">
+      <div class="titles">
+        <h3 id="drawer-title">账户详情</h3>
+        <div class="sub" id="drawer-sub"></div>
+      </div>
+      <button class="icon-btn" id="drawer-close" type="button" aria-label="关闭账户详情">×</button>
     </div>
+    <div class="drawer-body" id="drawer-body"><div class="loading">加载中…</div></div>
+  </div>
+</div>
 
-    <details class="card" style="margin-top:10px">
-      <summary>常驻约束 CONTRACT（每轮都注入，<b id="peek-contract-items">0</b> 条）</summary>
-      <pre id="peek-contract" style="margin-top:10px;max-height:320px">—</pre>
-    </details>
-
-    <div class="hint">
-      线上数据来自 <code>25503/state</code> 与 <code>25503/health</code>；
-      「在读哪份人格 / 标准记忆多少字」需要配 <code>paths.personaDir</code>（或环境变量
-      <code>NORI_PERSONA_DIR</code>）指向人格服务的工作目录。只读，不改任何状态。
+<!-- 确认 / 结果弹层 -->
+<div class="overlay" id="modal-layer" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="modal-head">
+      <h3 id="modal-title">确认操作</h3>
+      <button class="icon-btn" id="modal-close" type="button" aria-label="关闭弹层">×</button>
     </div>
-  </section>
-
-  <section>
-    <h2>运维（重置 / 归档）</h2>
-    <div class="grid" id="ops"></div>
-    <div class="hint">
-      这些操作**会改她的记忆或剧情进度**，每个按钮都会先弹确认。写入一律
-      「先备份到 <code>_bak/&lt;时间戳&gt;/</code> → 写 tmp → 原子替换 → 回读校验」，校验不过就保留原文件。
-      命令行等价物：<code>tools\nori-admin.bat &lt;action&gt;</code>。
+    <div class="modal-body">
+      <p class="modal-sub" id="modal-sub"></p>
+      <ul class="modal-lines" id="modal-lines"></ul>
+      <div class="field" id="modal-require-wrap">
+        <label for="modal-require">输入 <code id="modal-require-hint"></code> 以继续</label>
+        <input id="modal-require" type="text" autocomplete="off" spellcheck="false">
+      </div>
+      <div class="result-box" id="modal-result"></div>
+      <div class="inline-error" id="modal-error" role="alert"></div>
     </div>
-  </section>
+    <div class="modal-foot" id="modal-foot">
+      <button class="btn ghost" id="modal-cancel" type="button">取消</button>
+      <button class="btn" id="modal-ok" type="button">确认</button>
+    </div>
+  </div>
+</div>
 
-  <section>
-    <h2>生效中的配置</h2>
-    <pre id="config">加载中…</pre>
-    <div class="hint" id="config-meta"></div>
-  </section>
-
-</main>
+<div id="toast-layer" aria-live="polite"></div>
+<noscript><div style="padding:20px;color:#f87171">管理台需要启用 JavaScript。</div></noscript>
 
 <script>
-const $ = (id) => document.getElementById(id);
+/* 单文件管理台：零外部依赖、零构建链。所有插入 DOM 的数据都经 esc() 转义。 */
+(function () {
+  'use strict';
 
-async function getJson(url) {
-  const r = await fetch(url, { headers: { 'Accept': 'application/json' } });
-  if (!r.ok) throw new Error('HTTP ' + r.status);
-  return r.json();
-}
+  var VIEWS = {
+    overview: '概览', accounts: '账户', world: '世界', peek: 'Nori 现状',
+    ops: '运维', config: '配置', ai: 'AI 与语音', prompts: '提示词', mods: '模组'
+  };
+  var ACCOUNT_ACTION_TEXT = {
+    backup: '备份存档',
+    archive: '归档账户',
+    delete: '删除存档'
+  };
+  var state = {
+    authenticated: false,
+    authMode: null,
+    view: null,
+    detailUuid: null,
+    detail: null,
+    accounts: null,
+    accountsAt: 0,
+    filter: { q: '', kind: 'all' },
+    health: null,
+    runtime: null,
+    session: null,
+    world: null,
+    peek: null,
+    ops: null,
+    opsAt: 0,
+    config: null,
+    configMeta: null,
+    ai: null,
+    aiOverridden: [],
+    aiBackup: '',
+    prompts: null,
+    promptName: '',
+    promptDoc: null,
+    promptText: '',
+    promptBaseline: '',
+    promptDirty: false,
+    promptSaveResult: null,
+    cfgSearch: '',
+    mods: null,
+    migration: null,
+    loading: {},
+    loaded: {},
+    errors: {},
+    inFlight: {},
+    pollTimer: null,
+    topTimer: null,
+    updatedAt: 0,
+    lastFocus: null,
+    modal: null,
+    unauthorizedShown: false
+  };
 
-function cardHTML(item) {
-  const ok = item.up;
-  return `<div class="card">
-    <div class="name">${item.name}</div>
-    <div class="val"><span class="dot ${ok ? 'ok' : 'bad'}"></span>${ok ? '运行中' : '连不上'}</div>
-    <div class="sub">${item.url}<br>${item.ms}ms · ${item.note}</div>
-  </div>`;
-}
+  var $ = function (id) { return document.getElementById(id); };
+  var $$ = function (sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); };
 
-async function loadHealth() {
-  try {
-    const h = await getJson('/api/admin/health');
-    $('health').innerHTML = h.upstreams.map(cardHTML).join('');
-  } catch (e) {
-    $('health').innerHTML = `<div class="card"><div class="val"><span class="dot bad"></span>探测失败</div>
-      <div class="sub">${e.message}</div></div>`;
+  // ── 纯函数工具 ────────────────────────────────────────────────
+  function esc(v) {
+    return String(v == null ? '' : v)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   }
-}
-
-async function loadRuntime() {
-  try {
-    const r = await getJson('/api/admin/runtime');
-    $('driver-state').textContent = r.driver === 'on' ? '开' : '关';
-    $('port-game').textContent = r.ports?.game ?? '—';
-    $('port-admin').textContent = r.ports?.admin ?? '—';
-    const keys = Object.entries(r.properties || {});
-    $('runtime').innerHTML = keys.length
-      ? keys.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')
-      : '<dt>—</dt><dd>没有任何 nori.* 参数</dd>';
-  } catch (e) {
-    $('runtime').innerHTML = `<dt>错误</dt><dd>${e.message}</dd>`;
+  function num(n) {
+    if (n === null || n === undefined || n === '') return '—';
+    var x = Number(n);
+    if (!isFinite(x)) return esc(n);
+    return x.toLocaleString('en-US');
   }
-}
-
-async function loadConfig() {
-  try {
-    const c = await getJson('/api/admin/config');
-    $('config').textContent = JSON.stringify(c, null, 2);
-  } catch (e) {
-    $('config').textContent = '读取失败：' + e.message;
+  function fmtNum(n, digits) {
+    if (n === null || n === undefined || n === '') return '—';
+    var x = Number(n);
+    return isFinite(x) ? x.toFixed(digits == null ? 2 : digits) : esc(n);
   }
-  try {
-    const m = await getJson('/api/admin/config/meta');
-    $('config-meta').innerHTML = `来源：<code>${m.source}</code>` +
-      (m.unknownKeys && m.unknownKeys.length ? ` · 未识别字段：<code>${m.unknownKeys.join(', ')}</code>` : '');
-  } catch (_) { /* meta 拿不到不影响主配置 */ }
-}
+  function fmtBytes(n) {
+    if (n === null || n === undefined || n === '') return '—';
+    var x = Number(n);
+    if (!isFinite(x)) return esc(n);
+    if (x < 1024) return x + ' B';
+    var units = ['KB', 'MB', 'GB', 'TB'];
+    var i = -1;
+    do { x = x / 1024; i++; } while (x >= 1024 && i < units.length - 1);
+    return x.toFixed(x >= 100 ? 0 : 1) + ' ' + units[i];
+  }
+  function toDate(v) {
+    if (v === null || v === undefined || v === '') return null;
+    if (typeof v === 'number') {
+      // 兼容秒与毫秒时间戳
+      return new Date(v < 100000000000 ? v * 1000 : v);
+    }
+    var d = new Date(v);
+    return isNaN(d.getTime()) ? null : d;
+  }
+  function pad2(n) { return String(n).padStart(2, '0'); }
+  function fmtTime(v) {
+    var d = toDate(v);
+    if (!d) return (v === null || v === undefined || v === '') ? '—' : String(v);
+    return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate())
+      + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds());
+  }
+  function fmtShort(v) {
+    var d = toDate(v);
+    if (!d) return '—';
+    return pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+  }
+  function relTime(v) {
+    var d = toDate(v);
+    if (!d) return '—';
+    var s = Math.floor((Date.now() - d.getTime()) / 1000);
+    if (s < 0) return '刚刚';
+    if (s < 60) return s + ' 秒前';
+    if (s < 3600) return Math.floor(s / 60) + ' 分钟前';
+    if (s < 86400) return Math.floor(s / 3600) + ' 小时前';
+    if (s < 86400 * 30) return Math.floor(s / 86400) + ' 天前';
+    return fmtShort(v);
+  }
+  function nowClock() {
+    var d = new Date();
+    return pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds());
+  }
+  function shortUuid(u) {
+    var s = String(u || '');
+    return s.length > 10 ? s.slice(0, 8) + '…' : s;
+  }
+  function safeText(v) {
+    if (v === null || v === undefined) return '—';
+    if (typeof v === 'object') {
+      try { return JSON.stringify(v); } catch (_) { return String(v); }
+    }
+    return String(v);
+  }
+  function tag(text, kind) {
+    return '<span class="tag ' + esc(kind || '') + '">' + esc(text) + '</span>';
+  }
+  function dot(kind) { return '<span class="dot ' + esc(kind) + '"></span>'; }
 
-async function loadSaves() {
-  try {
-    const s = await getJson('/api/admin/saves');
-    const list = Array.isArray(s) ? s : (s.saves || []);
-    if (!list.length) {
-      $('saves').innerHTML = '<tr><td colspan="4" class="empty">还没有存档</td></tr>';
+  // ── API 封装：401 回登录层、15s 超时、按 URL 防重入、统一错误 ──
+  function api(path, opts) {
+    opts = opts || {};
+    var method = (opts.method || 'GET').toUpperCase();
+    var bodyText = opts.body === undefined ? '' : JSON.stringify(opts.body);
+    var key = method + ' ' + path + ' ' + bodyText;
+    if (state.inFlight[key]) return state.inFlight[key];
+    var headers = { 'Accept': 'application/json' };
+    if (bodyText !== '') headers['Content-Type'] = 'application/json';
+    if (method !== 'GET') headers['X-Requested-With'] = 'admin';
+
+    var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    var timedOut = false;
+    var timer = setTimeout(function () {
+      timedOut = true;
+      if (ctrl) ctrl.abort();
+    }, opts.timeout || 15000);
+
+    var p = fetch(path, {
+      method: method,
+      headers: headers,
+      body: bodyText === '' ? undefined : bodyText,
+      credentials: 'same-origin',
+      cache: 'no-store',
+      signal: ctrl ? ctrl.signal : undefined
+    }).then(function (res) {
+      return res.text().then(function (text) {
+        var data = null;
+        if (text) {
+          try { data = JSON.parse(text); } catch (_) { data = null; }
+        }
+        if (!res.ok) {
+          var msg = (data && (data.message || data.error)) || ('HTTP ' + res.status + (text ? ' ' + text.slice(0, 200) : ''));
+          var err = new Error(String(msg));
+          err.status = res.status;
+          err.code = data && data.code;
+          err.data = data;
+          if (res.status === 401 && path !== '/api/admin/auth/login' && path !== '/api/admin/auth/status') {
+            onUnauthorized();
+          }
+          throw err;
+        }
+        if (data === null && text) return { raw: text };
+        return data;
+      });
+    }).catch(function (e) {
+      if (timedOut) {
+        var te = new Error('请求超时（' + Math.round((opts.timeout || 15000) / 1000) + 's）');
+        te.status = 0;
+        throw te;
+      }
+      if (e && e.status !== undefined) throw e;
+      var ne = new Error('网络错误：' + ((e && e.message) || '无法连接后端'));
+      ne.status = 0;
+      throw ne;
+    }).finally(function () {
+      clearTimeout(timer);
+      delete state.inFlight[key];
+    });
+    state.inFlight[key] = p;
+    return p;
+  }
+
+  // ── Toast ─────────────────────────────────────────────────────
+  function toast(msg, kind) {
+    var layer = $('toast-layer');
+    var el = document.createElement('div');
+    el.className = 'toast' + (kind ? ' ' + kind : '');
+    el.textContent = String(msg == null ? '' : msg);
+    layer.appendChild(el);
+    setTimeout(function () {
+      el.style.transition = 'opacity .25s';
+      el.style.opacity = '0';
+      setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); }, 280);
+    }, 3800);
+  }
+
+  // ── 视图错误条（保留旧数据） ──────────────────────────────────
+  function showErr(view, e) {
+    var el = $('err-' + view);
+    if (!el) return;
+    var msg = (e && e.message) || '请求失败';
+    var at = state.updatedAt ? ('上次成功 ' + fmtShort(state.updatedAt)) : '尚未成功加载';
+    var prefix = (e && e.status === 409) ? '冲突（409）' : '刷新失败';
+    el.className = 'banner bad';
+    el.innerHTML = '<span class="b-title">' + esc(prefix) + '</span>' + esc(msg)
+      + ' <span class="muted">（已保留上次数据，' + esc(at) + '）</span>';
+  }
+  function clearErr(view) {
+    var el = $('err-' + view);
+    if (el) { el.className = 'banner hidden'; el.textContent = ''; }
+  }
+  function markUpdated() {
+    state.updatedAt = Date.now();
+    $('updated').textContent = '更新于 ' + nowClock();
+  }
+
+
+  // ── 鉴权：登录层 / 退出 / 401 ────────────────────────────────
+  function syncBodyScroll() {
+    var locked = !$('modal-layer').hidden || !$('drawer-layer').hidden;
+    document.body.style.overflow = locked ? 'hidden' : '';
+  }
+
+  function showLogin(message) {
+    state.authenticated = false;
+    state.pollTimer && clearInterval(state.pollTimer);
+    state.pollTimer = null;
+    state.topTimer && clearInterval(state.topTimer);
+    state.topTimer = null;
+    $('app').hidden = true;
+    $('login-layer').hidden = false;
+    var err = $('login-error');
+    if (message) { err.textContent = message; err.classList.remove('hidden'); }
+    else { err.classList.add('hidden'); err.textContent = ''; }
+    $('login-mode').textContent = state.authMode ? ('authMode=' + state.authMode) : '';
+    setTimeout(function () { try { $('login-password').focus(); } catch (_) {} }, 30);
+  }
+
+  function hideLogin() {
+    $('login-layer').hidden = true;
+    $('login-error').classList.add('hidden');
+  }
+
+  function onUnauthorized() {
+    if (!state.authenticated) return;
+    if (state.unauthorizedShown) return;
+    state.unauthorizedShown = true;
+    // 关闭可能开着的弹层/抽屉，避免在登录层后面残留
+    $('modal-layer').hidden = true;
+    state.modal = null;
+    closeDrawer(true);
+    showLogin('登录已失效或未登录，请重新输入管理口令。');
+    state.unauthorizedShown = false;
+  }
+
+  async function doLogin(e) {
+    if (e) e.preventDefault();
+    var pw = $('login-password').value;
+    var errEl = $('login-error');
+    if (!pw) {
+      errEl.textContent = '请输入管理口令。';
+      errEl.classList.remove('hidden');
+      $('login-password').focus();
       return;
     }
-    // 字段与 FileSaveStore.SlotInfo 对齐：slot / savedAt / phase / bytes
-    $('saves').innerHTML = list.map(x => `<tr>
-      <td>${x.slot ?? '-'}</td>
-      <td>${x.savedAt ?? '-'}</td>
-      <td>${x.phase ?? '-'}</td>
-      <td>${fmtBytes(x.bytes)}</td>
-    </tr>`).join('');
-  } catch (e) {
-    $('saves').innerHTML = `<tr><td colspan="4" class="empty">读取失败：${e.message}</td></tr>`;
+    var btn = $('login-btn');
+    btn.disabled = true; btn.textContent = '验证中…';
+    errEl.classList.add('hidden');
+    try {
+      await api('/api/admin/auth/login', { method: 'POST', body: { password: pw }, timeout: 15000 });
+      $('login-password').value = '';
+      hideLogin();
+      toast('登录成功');
+      enterApp();
+    } catch (e2) {
+      if (e2 && e2.status === 401) {
+        errEl.textContent = (e2.message && e2.message !== 'HTTP 401') ? e2.message : '口令不正确。';
+      } else if (e2 && e2.status === 0) {
+        errEl.textContent = '连不上后端：' + ((e2 && e2.message) || '');
+      } else {
+        errEl.textContent = '登录失败：' + ((e2 && e2.message) || '未知错误');
+      }
+      errEl.classList.remove('hidden');
+      $('login-password').select();
+    } finally {
+      btn.disabled = false; btn.textContent = '进入管理台';
+    }
   }
-}
 
-function fmtBytes(n) {
-  if (typeof n !== 'number' || n < 0) return '-';
-  if (n < 1024) return n + ' B';
-  if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
-  return (n / 1024 / 1024).toFixed(2) + ' MB';
-}
-
-function refreshAll() {
-  loadHealth();
-  loadRuntime();
-  loadConfig();
-  loadSaves();
-  loadAccounts();
-  loadPeek();
-  loadOps();
-  $('updated').textContent = '更新于 ' + new Date().toLocaleTimeString();
-}
-
-// ── 账号与存档 ─────────────────────────────────────────────────────────
-
-async function loadAccounts() {
-  let list = [];
-  try {
-    list = await getJson('/api/admin/accounts');
-  } catch (e) {
-    $('accounts').innerHTML = `<tr><td colspan="9" class="empty">读取失败：${esc(e.message)}</td></tr>`;
-    return;
+  async function doLogout() {
+    try { await api('/api/admin/auth/logout', { method: 'POST', body: {} }); }
+    catch (e) { if (!(e && e.status === 401)) toast('退出请求失败：' + ((e && e.message) || ''), 'warn'); }
+    // 清掉前端缓存，避免下一个登录者看到旧数据
+    state.session = null; state.health = null; state.runtime = null; state.world = null;
+    state.accounts = null; state.loaded = {}; state.detailUuid = null; state.detail = null;
+    state.peek = null; state.ops = null; state.config = null; state.configMeta = null; state.mods = null;
+    state.migration = null;
+    state.prompts = null; state.promptName = ''; state.promptDoc = null;
+    state.promptText = ''; state.promptBaseline = ''; state.promptDirty = false; state.promptSaveResult = null;
+    $('modal-layer').hidden = true; state.modal = null;
+    closeDrawer(true);
+    showLogin('');
+    $('login-password').value = '';
   }
-  if (!Array.isArray(list) || !list.length) {
-    $('accounts').innerHTML = '<tr><td colspan="9" class="empty">还没有人登录过</td></tr>';
-    return;
+
+  async function enterApp() {
+    state.authenticated = true;
+    $('app').hidden = false;
+    $('login-hint').hidden = true;
+    $('side-auth').textContent = 'authMode=' + (state.authMode || '—');
+    loadShell();
+    if (!location.hash || !VIEWS[parseHash().view]) {
+      history.replaceState(null, '', '#/overview');
+    }
+    route();
+    syncPolling();
+    syncTopPolling();
   }
-  $('accounts').innerHTML = list.map((a) => {
-    const uid = esc(a.uuid);
-    const short = uid.length > 10 ? uid.slice(0, 8) + '…' : uid;
-    const hasSave = !!a.hasSave;
-    const archived = a.archived ? ' <span class="meta">（已归档）</span>' : '';
-    return `<tr>
-      <td>${esc(a.email)}${archived}<div class="meta"><code title="${uid}">${short}</code></div></td>
-      <td>${ts(a.lastSeenAt ? Date.parse(a.lastSeenAt) : null) || '-'}</td>
-      <td>${hasSave ? (ts(Date.parse(a.savedAt)) || '-') : '<span class="meta">无存档</span>'}</td>
-      <td>${esc(a.phase || '-')}</td>
-      <td class="num">${a.facts ?? 0}</td>
-      <td>${fmtBytes(a.bytes)}</td>
-      <td>${a.memoryBytes ? fmtBytes(a.memoryBytes) : '<span class="meta">—</span>'}</td>
-      <td class="num">${a.backups ?? 0}</td>
-      <td class="ops">
-        <button data-act="backup" data-uuid="${uid}" ${hasSave ? '' : 'disabled'}>备份</button>
-        <button data-act="archive" data-uuid="${uid}">归档</button>
-        <button data-act="delete" data-uuid="${uid}" ${hasSave ? '' : 'disabled'}
-                class="danger">删除</button>
-      </td>
-    </tr>`;
-  }).join('');
 
-  $('accounts').querySelectorAll('button[data-act]').forEach((btn) => {
-    btn.onclick = () => accountAct(btn.dataset.uuid, btn.dataset.act, btn);
-  });
-}
-
-const ACT_LABEL = { backup: '备份', archive: '归档', delete: '删除存档' };
-
-async function accountAct(uuid, act, btn) {
-  const label = ACT_LABEL[act] || act;
-  if (act !== 'backup') {
-    const typed = prompt(`对账号「${uuid}」执行「${label}」。\n` +
-      (act === 'archive'
-        ? '归档会把整个账号目录挪到 _bak/accounts/，他从列表消失、再登录是空档。\n'
-        : '删除会先复制一份到 _bak/accounts/deleted/ 再删存档。\n') +
-      '\n确认请输入 YES：');
-    if (typed !== 'YES') { return; }
+  async function boot() {
+    bindStaticEvents();
+    try {
+      var st = await api('/api/admin/auth/status', { timeout: 8000 });
+      state.authMode = st && st.authMode;
+      state.authedExpiresAt = st && st.expiresAt;
+      if (st && st.authenticated) {
+        hideLogin();
+        enterApp();
+      } else {
+        showLogin('');
+      }
+    } catch (e) {
+      state.authMode = null;
+      if (e && e.status === 401) {
+        showLogin('需要登录。');
+      } else {
+        showLogin('无法读取管理鉴权状态：' + ((e && e.message) || '未知错误'));
+      }
+    }
   }
-  if (btn) btn.disabled = true;
-  try {
-    const r = await postJson(`/api/admin/accounts/${encodeURIComponent(uuid)}/${act}`, {});
-    alert((r.ok ? '✓ ' : '✗ ') + (r.message || ''));
-    loadAccounts();
-  } catch (e) {
-    alert('✗ ' + e.message);
-  } finally {
-    if (btn) btn.disabled = false;
+
+  // ── 路由 ──────────────────────────────────────────────────────
+  function parseHash() {
+    var raw = (location.hash || '').replace(/^#\/?/, '');
+    var seg = raw.split('/').filter(function (s) { return s !== ''; });
+    var view = VIEWS[seg[0]] ? seg[0] : 'overview';
+    var uuid = null;
+    if (seg[0] === 'accounts' && seg[1]) {
+      try { uuid = decodeURIComponent(seg[1]); } catch (_) { uuid = seg[1]; }
+    }
+    return { view: view, uuid: uuid };
   }
-}
 
-// ── Nori 现状（nori_peek.bat 的网页版）──────────────────────────────────
-
-/** 时间戳 → MM-DD HH:mm（和 nori_peek 的显示习惯一致，省掉年份那一截）。 */
-function ts(ms) {
-  if (!ms) return '';
-  const d = new Date(ms);
-  const p = (x) => String(x).padStart(2, '0');
-  return (d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
-}
-
-function rel(ms) {
-  if (!ms) return '';
-  const s = Math.round((Date.now() - ms) / 1000);
-  if (s < 60) return s + ' 秒前';
-  if (s < 3600) return Math.round(s / 60) + ' 分钟前';
-  if (s < 86400) return Math.round(s / 3600) + ' 小时前';
-  return Math.round(s / 86400) + ' 天前';
-}
-
-const esc = (s) => String(s == null ? '' : s)
-  .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-
-function num(n) { return Number(n || 0).toLocaleString('en-US'); }
-
-function metric(name, val, sub) {
-  return `<div class="card"><div class="name">${esc(name)}</div>
-    <div class="val num">${esc(val)}</div>
-    ${sub ? `<div class="sub">${esc(sub)}</div>` : ''}</div>`;
-}
-
-async function loadPeek() {
-  let p;
-  try {
-    p = await getJson('/api/admin/peek');
-  } catch (e) {
-    $('peek-cards').innerHTML = metric('读取失败', e.message);
-    return;
+  function route() {
+    if (!state.authenticated) return;
+    var r = parseHash();
+    var changed = state.view !== r.view;
+    state.view = r.view;
+    $$('.view').forEach(function (v) { v.hidden = (v.id !== 'view-' + r.view); });
+    $$('.nav-link').forEach(function (a) { a.classList.toggle('active', a.dataset.view === r.view); });
+    $('crumb').textContent = VIEWS[r.view];
+    document.title = VIEWS[r.view] + ' · Nori 管理台';
+    if (r.view === 'accounts') {
+      if (r.uuid) openDetail(r.uuid);
+      else closeDrawer(true);
+    } else {
+      closeDrawer(true);
+    }
+    syncPolling();
+    ensureLoad(r.view);
+    if (changed) window.scrollTo(0, 0);
   }
-  $('peek-note').innerHTML = p.note ? esc(p.note) : '';
-  $('peek-note').style.display = p.note ? 'block' : 'none';
 
-  const h = p.health || {};
-  const st = p.state || {};
-  const pf = (st.persona) || {};
-
-  const cards = [];
-  cards.push(metric('人格服务', p.personaUp ? '在线' : '连不上',
-    p.personaUp ? ('model=' + (h.model || '-')) : '25503 没起？'));
-  cards.push(metric('回合 turns', num(st.turns), 'act=' + (st.act ?? '-')));
-  cards.push(metric('心情 mood', pf.mood || '-', 'goal：' + (pf.goal || '-')));
-  cards.push(metric('信任 / 亲密', Number(pf.trust || 0).toFixed(2) + ' / ' + Number(pf.intimacy || 0).toFixed(2),
-    '好奇 ' + Number(pf.curiosity || 0).toFixed(2) + ' · 恐惧 ' + Number(pf.fear || 0).toFixed(2)
-    + ' · 怀疑 ' + Number(pf.suspicion || 0).toFixed(2)));
-  cards.push(metric('情绪价 valence', String(st.valence ?? '-'), 'arousal ' + (st.arousal ?? '-')));
-  cards.push(metric('最后活动', rel(st.lastAt) || '-', ts(st.lastAt)));
-  cards.push(metric('记忆 / 事实', num(st.memoriesCount) + ' / ' + num(st.factsCount),
-    '联想 ' + num(st.linksCount) + ' 条'));
-  $('peek-cards').innerHTML = cards.join('');
-
-  $('peek-card').textContent = st.card || '（空）';
-
-  // 每轮注入预算：只有配上人格目录才拿得到人格/标准记忆的字符数
-  const layers = [];
-  layers.push(['人格 PERSONA', p.personaFile
-    ? `${num(p.personaChars)} 字符 · ${p.personaFile}`
-    : (p.personaDir ? '（日志里没找到 persona loaded）' : '未配置 paths.personaDir')]);
-  layers.push(['常驻 CONTRACT', p.contract ? `${num(p.contract.length)} 字符 · ${p.contractItems} 条` : '未取到']);
-  layers.push(['标准记忆', p.standardFile
-    ? `${num(p.standardChars)} 字符 · ${p.standardFile}（已按注入规则剥离）`
-    : '（线上 /health 没有 stdFile）']);
-  $('peek-layers').innerHTML = layers.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('');
-
-  $('peek-mem-count').textContent = num(st.memoriesCount);
-  $('peek-fact-count').textContent = num(st.factsCount);
-  $('peek-link-count').textContent = num(st.linksCount);
-
-  const mems = (st.memories || []).slice().reverse();   // 新的在上面更好扫
-  $('peek-memories').innerHTML = mems.length ? mems.map((m) => {
-    const imp = Number(m.importance || 0);
-    const cls = imp >= 0.8 ? 'imp-hi' : (imp >= 0.6 ? 'imp-mid' : 'imp-lo');
-    const facts = (m.facts || []).slice(0, 3)
-      .map((f) => `<div class="facts">· ${esc(f)}</div>`).join('');
-    return `<div class="row">
-      <span class="${cls}">#</span> turn${String(m.turn ?? '?').padStart(3, ' ')}
-      <span class="${cls} num">imp=${imp.toFixed(1)}</span>
-      <span class="meta">${ts(m.at)}</span>
-      <div>${esc(m.summary)}</div>${facts}
-    </div>`;
-  }).join('') : '<div class="empty">还没有记忆卡</div>';
-
-  const facts = (st.facts || []).slice().reverse();
-  $('peek-facts').innerHTML = facts.length ? facts.map((f) => `<div class="row">
-    <span class="meta">turn${String(f.turn ?? '?').padStart(3, ' ')}</span> ${esc(f.text)}
-  </div>`).join('') : '<div class="empty">还没有长期事实</div>';
-
-  const work = (st.working || []).slice(-10);
-  $('peek-working').innerHTML = work.length ? work.map((w) => {
-    const who = w.u ? w.u : (w.src === 'mem' ? '【经历】' : '他');
-    return `<div class="row">
-      <span class="meta">${ts(w.at)} ${w.src ? '[' + esc(w.src) + ']' : ''}</span>
-      <div><b>${esc(who)}</b>：${esc(w.a)}</div>
-    </div>`;
-  }).join('') : '<div class="empty">上下文窗口是空的</div>';
-
-  $('peek-contract-items').textContent = p.contractItems || 0;
-  $('peek-contract').textContent = p.contract || '（未取到：需要路径可读的 n_llm.js）';
-}
-
-// ── 运维动作（后端 /api/admin/ops）──────────────────────────────────────
-
-async function postJson(url, body) {
-  const r = await fetch(url, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(body || {}),
-  });
-  const text = await r.text();
-  let data = null;
-  try { data = text ? JSON.parse(text) : null; } catch (_) { data = { message: text }; }
-  if (!r.ok) throw new Error('HTTP ' + r.status + ' ' + (data && data.message ? data.message : ''));
-  return data;
-}
-
-async function loadOps() {
-  let list = [];
-  try {
-    list = await getJson('/api/admin/ops');
-  } catch (e) {
-    $('ops').innerHTML = `<div class="card"><div class="val"><span class="dot bad"></span>取不到动作清单</div>
-      <div class="sub">${esc(e.message)}</div></div>`;
-    return;
+  function ensureLoad(view) {
+    var map = {
+      overview: loadOverview, accounts: loadAccounts, world: loadWorld,
+      peek: loadPeek, ops: loadOps, config: loadConfig, ai: loadAi, prompts: loadPrompts, mods: loadMods
+    };
+    if (map[view]) map[view]();
   }
-  $('ops').innerHTML = list.map((op) => `
-    <div class="card">
-      <div class="name">${esc(op.label)}${op.destructive ? ' <span class="imp-hi">· 不可撤销</span>' : ''}</div>
-      <div class="sub" style="margin:6px 0 10px">${esc(op.hint)}</div>
-      <button data-op="${esc(op.action)}" data-label="${esc(op.label)}"
-              data-danger="${op.destructive ? '1' : '0'}">${esc(op.label)}</button>
-      <div class="sub" id="op-result-${esc(op.action)}"></div>
-    </div>`).join('');
 
-  $('ops').querySelectorAll('button[data-op]').forEach((btn) => {
-    btn.onclick = () => runOp(btn.dataset.op, btn.dataset.label, btn.dataset.danger === '1', btn);
-  });
-}
-
-async function runOp(action, label, danger, btn) {
-  // 危险动作要求手输 YES（和后端同一道刹车）；归档只是复制，点一下即可
-  if (danger) {
-    const typed = prompt(`「${label}」会改她的记忆或剧情进度，这个操作不可撤销。\n` +
-      `（会先自动归档到 _bak/）\n\n确认请输入 YES：`);
-    if (typed !== 'YES') { setOpResult(action, '已取消', false); return; }
+  function syncPolling() {
+    var should = state.authenticated && state.view === 'overview' && !document.hidden;
+    if (should) {
+      if (!state.pollTimer) {
+        state.pollTimer = setInterval(function () {
+          if (state.authenticated && state.view === 'overview' && !document.hidden) loadOverview(true);
+        }, 5000);
+      }
+    } else if (state.pollTimer) {
+      clearInterval(state.pollTimer);
+      state.pollTimer = null;
+    }
   }
-  const box = document.getElementById('op-result-' + action);
-  if (box) box.textContent = '执行中…';
-  if (btn) btn.disabled = true;
-  try {
-    const r = await postJson('/api/admin/ops/' + action, { confirm: 'YES' });
-    setOpResult(action, (r.ok ? '✓ ' : '✗ ') + (r.message || '') +
-      ((r.details && r.details.length) ? '\n' + r.details.join('\n') : ''), r.ok);
-    if (r.ok) { loadPeek(); }   // 动作会改状态，顺手刷一下现状面板
-  } catch (e) {
-    setOpResult(action, '✗ ' + e.message, false);
-  } finally {
-    if (btn) btn.disabled = false;
+
+  function refreshTopSession() {
+    if (!state.authenticated) return;
+    api('/api/admin/session', { timeout: 4000 }).then(function (s) {
+      state.session = s;
+      renderTopbar();
+    }).catch(function () { /* 顶栏轮询失败不打扰 */ });
   }
-}
 
-function setOpResult(action, text, ok) {
-  const box = document.getElementById('op-result-' + action);
-  if (!box) return;
-  box.textContent = text;
-  box.style.whiteSpace = 'pre-wrap';
-  box.style.color = ok ? 'var(--ok)' : 'var(--bad)';
-}
+  function syncTopPolling() {
+    var should = state.authenticated && !document.hidden;
+    if (should) {
+      if (!state.topTimer) {
+        state.topTimer = setInterval(function () {
+          if (state.authenticated && !document.hidden && state.view !== 'overview') refreshTopSession();
+        }, 5000);
+      }
+    } else if (state.topTimer) {
+      clearInterval(state.topTimer);
+      state.topTimer = null;
+    }
+  }
 
-$('refresh').onclick = refreshAll;
-refreshAll();
-// 5 秒自动刷一次健康；配置/存档不刷（避免打断你正在看的内容）
-setInterval(loadHealth, 5000);
+  async function refreshCurrent() {
+    if (!state.authenticated) return;
+    loadShell();
+    var view = state.view;
+    try {
+      if (view === 'overview') await loadOverview(true);
+      else if (view === 'accounts') await loadAccounts(true);
+      else if (view === 'world') await loadWorld(true);
+      else if (view === 'peek') await loadPeek(true);
+      else if (view === 'ops') await loadOps(true);
+      else if (view === 'config') await loadConfig(true);
+      else if (view === 'ai') await loadAi(true);
+      else if (view === 'prompts') await loadPrompts(true);
+      else if (view === 'mods') await loadMods(true);
+      if (view === 'accounts' && state.detailUuid) loadDetail(state.detailUuid);
+      if (view === 'config' && state.cfgSearch) renderConfigTree();
+    } catch (e) { /* 各 loader 自己展示错误 */ }
+  }
+
+  // ── 顶栏 ──────────────────────────────────────────────────────
+  function loadShell() {
+    return Promise.allSettled([
+      api('/api/admin/health'), api('/api/admin/session'), api('/api/admin/runtime')
+    ]).then(function (rs) {
+      if (rs[0].status === 'fulfilled') state.health = rs[0].value;
+      if (rs[1].status === 'fulfilled') state.session = rs[1].value;
+      if (rs[2].status === 'fulfilled') state.runtime = rs[2].value;
+      renderTopbar();
+    });
+  }
+
+  function portsText(ports) {
+    if (!ports || typeof ports !== 'object') return '—';
+    var parts = [];
+    if (ports.game !== undefined && ports.game !== null) parts.push('game ' + ports.game);
+    if (ports.admin !== undefined && ports.admin !== null) parts.push('admin ' + ports.admin);
+    if (!parts.length) {
+      Object.keys(ports).forEach(function (k) { parts.push(k + ' ' + ports[k]); });
+    }
+    return parts.length ? parts.join(' · ') : '—';
+  }
+
+  function renderTopbar() {
+    var h = state.health;
+    var hp = $('pill-health');
+    if (h && Array.isArray(h.items)) {
+      var total = h.items.length;
+      var up = h.items.filter(function (i) { return i.up; }).length;
+      var kind = total === 0 ? 'muted' : (up === total ? 'ok' : (up > 0 ? 'warn' : 'bad'));
+      hp.innerHTML = dot(kind) + '健康 <b>' + esc(up + ' / ' + total) + '</b>';
+      hp.title = h.items.map(function (i) {
+        return i.name + '：' + (i.up ? '正常' : '异常')
+          + (i.ms !== undefined && i.ms !== null ? '（' + i.ms + ' ms）' : '')
+          + (i.note ? ' ' + i.note : '');
+      }).join('\n');
+    } else if (h && typeof h === 'object') {
+      var items2 = h.upstreams || h.checks || [];
+      if (Array.isArray(items2) && items2.length) {
+        var up2 = items2.filter(function (i) { return i.up; }).length;
+        hp.innerHTML = dot(up2 === items2.length ? 'ok' : 'warn') + '健康 <b>' + esc(up2 + ' / ' + items2.length) + '</b>';
+      } else {
+        hp.innerHTML = dot('muted') + '健康 —';
+      }
+    } else {
+      hp.innerHTML = dot('muted') + '健康 —';
+    }
+
+    var ports = (state.session && state.session.ports) || (state.runtime && state.runtime.ports);
+    $('pill-ports').innerHTML = '端口 <b>' + esc(portsText(ports)) + '</b>';
+
+    var driver = (state.runtime && state.runtime.driver) || null;
+    $('pill-driver').innerHTML = '驱动 <b>' + esc(driver === null || driver === undefined || driver === '' ? '—' : String(driver)) + '</b>';
+
+    var ap = $('pill-active');
+    var active = state.session && state.session.active;
+    if (active) {
+      ap.innerHTML = dot('ok') + '活动 <b>' + esc(active.email || active.uuid || '?') + '</b>';
+      ap.title = 'uuid ' + (active.uuid || '—') + ' · worldId ' + (active.worldId || '—')
+        + ' · epoch ' + (active.worldEpoch === undefined ? '—' : active.worldEpoch);
+    } else if (state.session) {
+      ap.innerHTML = dot('muted') + '无活动账户';
+      ap.title = '当前进程没有被玩家占用的活动账户';
+    } else {
+      ap.innerHTML = dot('muted') + '活动账户 —';
+      ap.title = '';
+    }
+    $('side-auth').textContent = 'authMode=' + (state.authMode || '—');
+  }
+
+  // ── 概览 ──────────────────────────────────────────────────────
+  async function loadOverview(quiet) {
+    if (state.loading.overview) return;
+    state.loading.overview = true;
+    if (!quiet && !state.loaded.overview) {
+      $('ov-stats').innerHTML = '<div class="loading">加载中…</div>';
+      $('ov-session').innerHTML = '<div class="loading">加载中…</div>';
+      $('ov-health').innerHTML = '<div class="loading">加载中…</div>';
+    }
+    try {
+      // 健康项只要有一项是 down 就带 fresh=1 重探（5 秒一轮，恢复后自然回到缓存）；
+      // 全 up 时走服务端 30 秒缓存，别每轮都真调 LLM/TTS。
+      var healthFresh = !quiet || !state.health
+        || !(state.health.items || []).every(function (h) { return h && h.up; });
+      var rs = await Promise.all([
+        api('/api/admin/health' + (healthFresh ? '?fresh=1' : '')), api('/api/admin/runtime'),
+        api('/api/admin/session'), api('/api/admin/world/overview')
+      ]);
+      state.health = rs[0]; state.runtime = rs[1]; state.session = rs[2]; state.world = rs[3];
+      state.loaded.overview = true;
+      clearErr('overview');
+      markUpdated();
+      renderTopbar();
+      renderOverview();
+    } catch (e) {
+      if (!(e && e.status === 401)) {
+        showErr('overview', e);
+        if (!state.loaded.overview) {
+          $('ov-stats').innerHTML = '<div class="empty">概览加载失败：' + esc((e && e.message) || '') + '</div>';
+          $('ov-session').innerHTML = '';
+          $('ov-health').innerHTML = '';
+        }
+      }
+    } finally {
+      state.loading.overview = false;
+    }
+  }
+
+  function metricCard(k, v, s, dotKind) {
+    return '<div class="metric"><div class="k">' + esc(k) + '</div><div class="v">'
+      + (dotKind ? dot(dotKind) : '') + esc(v) + '</div>'
+      + (s ? '<div class="s">' + esc(s) + '</div>' : '') + '</div>';
+  }
+
+  function saveFactsCount(save) {
+    if (!save) return null;
+    if (Array.isArray(save.facts)) return save.facts.length;
+    if (typeof save.facts === 'number') return save.facts;
+    return null;
+  }
+  function personaMemCount(p) {
+    if (!p) return null;
+    if (Array.isArray(p.memories)) return p.memories.length;
+    if (typeof p.memories === 'number') return p.memories;
+    return null;
+  }
+
+  function renderOverview() {
+    var h = state.health, s = state.session, w = state.world, r = state.runtime;
+
+    // 统计卡
+    var cards = [];
+    if (h && Array.isArray(h.items)) {
+      var up = h.items.filter(function (i) { return i.up; }).length;
+      var badNames = h.items.filter(function (i) { return !i.up; }).map(function (i) { return i.name; });
+      cards.push(metricCard('上游健康', up + ' / ' + h.items.length,
+        h.items.length === 0 ? '没有配置探测目标' : (badNames.length ? '异常：' + badNames.join('、') : '全部正常'),
+        h.items.length === 0 ? 'muted' : (up === h.items.length ? 'ok' : (up > 0 ? 'warn' : 'bad'))));
+    } else {
+      cards.push(metricCard('上游健康', '—', '等待加载', 'muted'));
+    }
+    if (s && s.active) {
+      cards.push(metricCard('活动账户', s.active.email || s.active.uuid || '?',
+        'uuid ' + (s.active.uuid || '—') + (s.startedAt ? ' · 会话开始 ' + fmtShort(s.startedAt) : ''), 'ok'));
+    } else if (s) {
+      cards.push(metricCard('活动账户', '无活动账户', '玩家登录后会占用唯一活动位', 'warn'));
+    } else {
+      cards.push(metricCard('活动账户', '—', '等待加载', 'muted'));
+    }
+    var wa = w && w.active;
+    if (wa) {
+      cards.push(metricCard('当前世界', wa.worldId || '—',
+        'worldEpoch ' + (wa.worldEpoch === undefined ? '—' : wa.worldEpoch)
+        + (wa.lastSeenAt ? ' · 最近进入 ' + relTime(wa.lastSeenAt) : ''), 'ok'));
+    } else if (w) {
+      cards.push(metricCard('当前世界', '无活动世界', '没有活动账户时无法查看世界存档', 'warn'));
+    } else {
+      cards.push(metricCard('当前世界', '—', '等待加载', 'muted'));
+    }
+    if (wa && wa.save) {
+      cards.push(metricCard('世界存档', wa.save.exists ? fmtBytes(wa.save.bytes) : '无存档',
+        wa.save.exists
+          ? ('阶段 ' + (wa.save.phase || '—') + ' · facts ' + (saveFactsCount(wa.save) === null ? '—' : saveFactsCount(wa.save))
+            + ' · 保存于 ' + fmtShort(wa.save.savedAt))
+          : '玩家尚未产生存档', wa.save.exists ? 'ok' : 'muted'));
+    } else {
+      cards.push(metricCard('世界存档', '—', '等待加载', 'muted'));
+    }
+    if (wa && wa.persona) {
+      var memN = personaMemCount(wa.persona);
+      cards.push(metricCard('人格状态', wa.persona.exists ? (wa.persona.mood || '存在') : '不存在',
+        wa.persona.exists
+          ? ('memories ' + (memN === null ? '—' : memN) + ' · turns ' + (wa.persona.turns === undefined ? '—' : wa.persona.turns)
+            + ' · ' + fmtBytes(wa.persona.bytes))
+          : '尚未生成人格状态', wa.persona.exists ? 'ok' : 'warn'));
+    } else {
+      cards.push(metricCard('人格状态', '—', '等待加载', 'muted'));
+    }
+    if (r) {
+      cards.push(metricCard('运行驱动', r.driver === undefined || r.driver === null ? '—' : String(r.driver),
+        '端口 ' + portsText(r.ports || (s && s.ports)), r.driver === 'off' ? 'warn' : 'ok'));
+    } else {
+      cards.push(metricCard('运行驱动', '—', '等待加载', 'muted'));
+    }
+    $('ov-stats').innerHTML = cards.join('');
+
+    // 活动账户卡
+    var ses = $('ov-session');
+    if (!s) {
+      ses.innerHTML = '<div class="loading">加载中…</div>';
+    } else if (!s.active) {
+      var na = $('ov-noactive');
+      na.className = 'banner info';
+      na.innerHTML = '当前没有活动账户：世界与 Nori 现状视图会是空的。玩家登录后自动占用活动位；残留锁可在有活动账户时解除。';
+      ses.innerHTML = '<div class="empty">当前没有活动账户。<br>玩家登录后，这里会显示邮箱、uuid、worldId 与 worldEpoch。'
+        + '<br><a class="btn small" href="#/accounts">去账户管理</a> <button class="btn small" data-act="refresh-all" type="button">刷新</button></div>';
+    } else {
+      $('ov-noactive').className = 'banner info hidden';
+      var a = s.active;
+      ses.innerHTML = '<div class="card">'
+        + '<dl class="kv">'
+        + '<dt>邮箱</dt><dd>' + esc(a.email || '—') + '</dd>'
+        + '<dt>uuid</dt><dd class="uuid">' + esc(a.uuid || '—') + '</dd>'
+        + '<dt>worldId</dt><dd class="mono">' + esc(a.worldId || '—') + ' <span class="muted">· epoch ' + esc(a.worldEpoch === undefined ? '—' : a.worldEpoch) + '</span></dd>'
+        + '<dt>最近进入</dt><dd>' + esc(relTime(a.lastSeenAt)) + ' <span class="muted">' + esc(fmtTime(a.lastSeenAt)) + '</span></dd>'
+        + '<dt>会话开始</dt><dd>' + esc(fmtTime(s.startedAt)) + '</dd>'
+        + '<dt>端口</dt><dd>' + esc(portsText(s.ports)) + '</dd>'
+        + '</dl>'
+        + '<div class="row-actions" style="margin-top:12px">'
+        + '<a class="btn small" href="#/accounts/' + encodeURIComponent(a.uuid) + '">查看账户详情</a>'
+        + '<a class="btn small" href="#/world">世界与存档</a>'
+        + '<button class="btn small danger" data-act="unlock" type="button">解除活动锁</button>'
+        + '</div></div>';
+    }
+
+    // 上游健康明细
+    var oh = $('ov-health');
+    if (h && (Array.isArray(h.items) || Array.isArray(h.upstreams))) {
+      var items = h.items || h.upstreams;
+      if (!items.length) {
+        oh.innerHTML = '<div class="empty">没有配置上游健康检查。</div>';
+      } else {
+        oh.innerHTML = '<div class="list">' + items.map(function (i) {
+          var status = i.up ? tag('正常', 'ok') : tag(i.note === '未配置' ? '未配置' : '异常', i.note === '未配置' ? 'muted' : 'bad');
+          return '<div class="list-item">' + dot(i.up ? 'ok' : 'bad') + ' <b>' + esc(i.name || '?') + '</b> ' + status
+            + (i.ms !== undefined && i.ms !== null ? ' <span class="meta">' + esc(i.ms) + ' ms</span>' : '')
+            + '<div class="facts mono">' + esc(i.url || '') + '</div>'
+            + (i.note ? '<div class="facts">' + esc(i.note) + '</div>' : '')
+            + '</div>';
+        }).join('') + '</div>'
+        + (h.at ? '<div class="small muted" style="margin-top:6px">探测时间 ' + esc(fmtTime(h.at)) + '</div>' : '');
+      }
+    } else if (h) {
+      oh.innerHTML = '<div class="empty">健康探测返回了未知结构。</div>';
+    } else {
+      oh.innerHTML = '<div class="loading">加载中…</div>';
+    }
+  }
+
+  // ── 账户列表 ──────────────────────────────────────────────────
+  async function loadAccounts(quiet) {
+    if (state.loading.accounts) return;
+    state.loading.accounts = true;
+    if (!state.loaded.accounts) $('acc-table').innerHTML = '<div class="loading">加载中…</div>';
+    try {
+      var list = await api('/api/admin/accounts');
+      if (Array.isArray(list)) state.accounts = list;
+      else if (list && Array.isArray(list.accounts)) state.accounts = list.accounts;
+      else state.accounts = [];
+      state.accountsAt = Date.now();
+      state.loaded.accounts = true;
+      clearErr('accounts');
+      markUpdated();
+      renderAccounts();
+    } catch (e) {
+      if (!(e && e.status === 401)) {
+        showErr('accounts', e);
+        if (!state.loaded.accounts) {
+          $('acc-table').innerHTML = '<div class="empty">账户列表加载失败：' + esc((e && e.message) || '') + '</div>';
+        }
+      }
+    } finally {
+      state.loading.accounts = false;
+    }
+  }
+
+  function matchesFilter(a, q, kind) {
+    if (q) {
+      var hay = [a.email, a.uuid, a.slug].map(function (x) { return String(x == null ? '' : x).toLowerCase(); }).join(' ');
+      if (hay.indexOf(q) < 0) return false;
+    }
+    if (kind === 'active') return !!a.active;
+    if (kind === 'hasSave') return !!a.hasSave;
+    if (kind === 'noSave') return !a.hasSave;
+    if (kind === 'archived') return !!a.archived;
+    if (kind === 'locked') return !!a.locked;
+    return true;
+  }
+
+  function accountSort(a, b) {
+    if (!!a.active !== !!b.active) return a.active ? -1 : 1;
+    if (!!a.archived !== !!b.archived) return a.archived ? 1 : -1;
+    var ta = toDate(a.lastSeenAt); var tb = toDate(b.lastSeenAt);
+    var va = ta ? ta.getTime() : 0; var vb = tb ? tb.getTime() : 0;
+    return vb - va;
+  }
+
+  function renderAccounts() {
+    var list = state.accounts || [];
+    var q = state.filter.q.trim().toLowerCase();
+    var kind = state.filter.kind;
+    var filtered = list.filter(function (a) { return matchesFilter(a, q, kind); }).sort(accountSort);
+    $('acc-count').textContent = '共 ' + list.length + ' 个账户 · 显示 ' + filtered.length + ' 个';
+    if (!list.length) {
+      $('acc-table').innerHTML = '<div class="empty">还没有任何账户。玩家首次用邮箱登录后会自动创建。</div>';
+      return;
+    }
+    if (!filtered.length) {
+      $('acc-table').innerHTML = '<div class="empty">没有匹配的账户。<br><button class="btn small" data-act="acc-clear-filter" type="button">清空搜索与筛选</button></div>';
+      return;
+    }
+    var rows = filtered.map(function (a) {
+      var uid = String(a.uuid || '');
+      var tags = [];
+      if (a.active) tags.push(tag('活动', 'accent'));
+      if (a.locked) tags.push(tag('锁定', 'warn'));
+      if (a.archived) tags.push(tag('已归档', 'muted'));
+      if (a.hasSave) tags.push(tag('有存档', 'ok'));
+      else if (!a.archived) tags.push(tag('无存档', 'muted'));
+      if (a.personaExists) tags.push(tag('有人格', 'ok'));
+      var saveCell = a.hasSave
+        ? '<div>' + esc(fmtShort(a.savedAt)) + '</div><div class="row-sub">阶段 ' + esc(a.phase || '—')
+          + ' · facts ' + esc(a.facts === undefined || a.facts === null ? '—' : a.facts)
+          + ' · ' + esc(fmtBytes(a.bytes)) + '</div>'
+        : '<span class="muted">无存档</span>';
+      var personaCell = '<div>人格 ' + esc(fmtBytes(a.personaBytes)) + '</div>'
+        + '<div class="row-sub">记忆 ' + esc(fmtBytes(a.memoryBytes)) + ' · 世界 ' + esc(fmtBytes(a.worldBytes)) + '</div>';
+      return '<tr>'
+        + '<td class="wrap"><div><a href="#/accounts/' + encodeURIComponent(uid) + '">' + esc(a.email || '(无邮箱)') + '</a></div>'
+        + '<div class="row-sub">slug ' + esc(a.slug || '—') + ' · <span class="uuid" title="' + esc(uid) + '">' + esc(shortUuid(uid)) + '</span></div></td>'
+        + '<td class="wrap"><div class="mono">' + esc(a.worldId || '—') + '</div><div class="row-sub">epoch ' + esc(a.worldEpoch === undefined ? '—' : a.worldEpoch) + '</div></td>'
+        + '<td class="nowrap">' + (tags.length ? tags.join(' ') : '<span class="muted">—</span>') + '</td>'
+        + '<td class="nowrap"><div>' + esc(relTime(a.lastSeenAt)) + '</div><div class="row-sub">' + esc(fmtShort(a.lastSeenAt)) + '</div></td>'
+        + '<td class="nowrap">' + saveCell + '</td>'
+        + '<td class="nowrap">' + personaCell + '</td>'
+        + '<td class="num">' + esc(a.backups === undefined || a.backups === null ? '—' : a.backups) + '</td>'
+        + '<td><div class="row-actions">'
+        + '<a class="btn small" href="#/accounts/' + encodeURIComponent(uid) + '">详情</a>'
+        + '<button class="btn small" data-act="account-backup" data-uuid="' + esc(uid) + '" data-email="' + esc(a.email || '') + '" type="button">备份</button>'
+        + '<button class="btn small" data-act="account-archive" data-uuid="' + esc(uid) + '" data-email="' + esc(a.email || '') + '" type="button">归档</button>'
+        + '<button class="btn small danger" data-act="account-delete" data-uuid="' + esc(uid) + '" data-email="' + esc(a.email || '') + '" type="button">删除存档</button>'
+        + '</div></td></tr>';
+    }).join('');
+    $('acc-table').innerHTML = '<div class="table-wrap"><table><thead><tr>'
+      + '<th>账户</th><th>世界</th><th>状态</th><th>最近进入</th><th>存档</th><th>人格 / 记忆</th><th>备份</th><th>操作</th>'
+      + '</tr></thead><tbody>' + rows + '</tbody></table></div>';
+  }
+
+  // ── 账户详情抽屉 ──────────────────────────────────────────────
+  function openDetail(uuid) {
+    if (!uuid) return;
+    var same = state.detailUuid === uuid && state.detail;
+    state.detailUuid = uuid;
+    $('drawer-layer').hidden = false;
+    syncBodyScroll();
+    if (!same) {
+      state.detail = null;
+      $('drawer-title').textContent = uuid;
+      $('drawer-sub').textContent = uuid;
+      $('drawer-body').innerHTML = '<div class="loading">读取账户详情…</div>';
+    }
+    loadDetail(uuid);
+  }
+
+  function closeDrawer(silent) {
+    if ($('drawer-layer').hidden) return;
+    $('drawer-layer').hidden = true;
+    state.detailUuid = null;
+    state.detail = null;
+    syncBodyScroll();
+    if (!silent && state.view === 'accounts' && parseHash().uuid) {
+      history.replaceState(null, '', '#/accounts');
+    }
+  }
+
+  async function loadDetail(uuid) {
+    try {
+      var d = await api('/api/admin/accounts/' + encodeURIComponent(uuid));
+      if (state.detailUuid !== uuid || $('drawer-layer').hidden) return;
+      state.detail = d;
+      renderDetail(d, uuid);
+    } catch (e) {
+      if (e && e.status === 401) return;
+      if (state.detailUuid !== uuid) return;
+      var msg = (e && e.status === 404) ? '账户不存在（可能已被归档）：' + uuid : ((e && e.message) || '读取失败');
+      $('drawer-body').innerHTML = '<div class="empty">' + esc(msg)
+        + '<br><button class="btn small" data-act="drawer-reload" data-uuid="' + esc(uuid) + '" type="button">重试</button></div>';
+    }
+  }
+
+  function kv(k, vHtml) {
+    return '<dt>' + esc(k) + '</dt><dd>' + vHtml + '</dd>';
+  }
+  function detailSection(title, inner) {
+    return '<div class="section"><h2>' + esc(title) + '</h2>' + inner + '</div>';
+  }
+  function actionRow(uuid, email, d) {
+    return '<div class="card"><div class="row-actions">'
+      + '<button class="btn small" data-act="account-backup" data-uuid="' + esc(uuid) + '" data-email="' + esc(email) + '" type="button">备份存档</button>'
+      + '<button class="btn small" data-act="account-archive" data-uuid="' + esc(uuid) + '" data-email="' + esc(email) + '" type="button">归档账户</button>'
+      + '<button class="btn small danger" data-act="account-delete" data-uuid="' + esc(uuid) + '" data-email="' + esc(email) + '" type="button">删除存档</button>'
+      + '<button class="btn small danger" data-act="account-erase" data-uuid="' + esc(uuid) + '" data-email="' + esc(email) + '" type="button">抹除记忆</button>'
+      + (d && d.active ? '<button class="btn small danger" data-act="unlock" type="button">解除活动锁</button>' : '')
+      + '</div>'
+      + '<div class="small muted" style="margin-top:8px">备份可逆、可多份；归档把整个账户目录移走；删除存档只删 save.json（记忆保留）；抹除记忆清世界与人格并让 worldEpoch +1，不可恢复。操作前都会要求二次确认。</div></div>';
+  }
+
+  function renderDetail(d, fallbackUuid) {
+    var p = d.profile || {};
+    var uuid = p.uuid || d.uuid || fallbackUuid;
+    var email = p.email || '';
+    $('drawer-title').textContent = email || '(无邮箱)';
+    $('drawer-sub').textContent = uuid;
+    var world = d.world || { id: d.worldId, epoch: d.worldEpoch };
+    var save = d.save || {};
+    var persona = d.persona || {};
+    var files = Array.isArray(d.files) ? d.files : [];
+    var backups = Array.isArray(d.backups) ? d.backups : [];
+    var memCount = personaMemCount(persona);
+    var factsCount = saveFactsCount(save);
+
+    var html = '';
+    var tags = [];
+    if (d.active) tags.push(tag('活动账户', 'accent'));
+    if (save.exists) tags.push(tag('有存档', 'ok'));
+    if (persona.exists) tags.push(tag('有人格', 'ok'));
+    if (tags.length) html += '<div class="row-actions" style="margin-bottom:10px">' + tags.join(' ') + '</div>';
+    html += actionRow(uuid, email, d);
+
+    html += detailSection('档案 profile', '<div class="card"><dl class="kv">'
+      + kv('邮箱', esc(p.email || '—'))
+      + kv('uuid', '<span class="uuid">' + esc(uuid) + '</span>')
+      + kv('slug', esc(p.slug || '—'))
+      + kv('创建时间', esc(fmtTime(p.createdAt)))
+      + kv('最近进入', esc(fmtTime(p.lastSeenAt)))
+      + kv('worldEpoch', esc(p.worldEpoch === undefined ? (world.epoch === undefined ? '—' : world.epoch) : p.worldEpoch))
+      + '</dl></div>');
+
+    html += detailSection('世界 world', '<div class="card"><dl class="kv">'
+      + kv('worldId', '<span class="mono">' + esc(world.id || '—') + '</span>')
+      + kv('worldEpoch', esc(world.epoch === undefined ? '—' : world.epoch))
+      + kv('活动锁', d.active ? tag('被占用', 'warn') + ' 当前进程正在服务该账户' : '<span class="muted">未占用</span>')
+      + '</dl></div>');
+
+    var saveInner = '<div class="card"><dl class="kv">'
+      + kv('存档', save.exists ? tag('存在', 'ok') : tag('不存在', 'muted'))
+      + kv('保存时间', esc(fmtTime(save.savedAt)))
+      + kv('大小', esc(fmtBytes(save.bytes)))
+      + kv('阶段', esc(save.phase === undefined ? '—' : save.phase))
+      + kv('卡带 cartridgeId', esc(save.cartridgeId === undefined ? '—' : save.cartridgeId))
+      + kv('ended / seq', esc(save.ended === undefined ? '—' : String(save.ended)) + ' / ' + esc(save.seq === undefined ? '—' : String(save.seq)))
+      + kv('facts', esc(factsCount === null ? '—' : factsCount + ' 条'))
+      + kv('待播语音 pendingSpeech', esc(save.pendingSpeech === undefined || save.pendingSpeech === null ? '—' : String(save.pendingSpeech) + ' 条'))
+      + '</dl>';
+    if (Array.isArray(save.facts) && save.facts.length) {
+      saveInner += '<details class="panel" style="margin-top:10px"><summary>查看 facts（' + save.facts.length + ' 条）</summary><pre>' + esc(JSON.stringify(save.facts, null, 2)) + '</pre></details>';
+    }
+    if (save.script !== undefined && save.script !== null) {
+      saveInner += '<details class="panel" style="margin-top:10px"><summary>台词进度 script</summary><pre>' + esc(JSON.stringify(save.script, null, 2)) + '</pre></details>';
+    }
+    saveInner += '</div>';
+    html += detailSection('存档 save', saveInner);
+
+    var personaInner = '<div class="card"><dl class="kv">'
+      + kv('人格状态', persona.exists ? tag('存在', 'ok') : tag('不存在', 'muted'))
+      + kv('大小', esc(fmtBytes(persona.bytes)))
+      + kv('心情 mood', esc(persona.mood === undefined || persona.mood === null || persona.mood === '' ? '—' : String(persona.mood)))
+      + kv('信任 / 亲密', esc(fmtNum(persona.trust)) + ' / ' + esc(fmtNum(persona.intimacy)))
+      + kv('回合 turns / act', esc(persona.turns === undefined ? '—' : persona.turns) + ' / ' + esc(persona.act === undefined ? '—' : persona.act))
+      + kv('记忆卡 memories', esc(memCount === null ? '—' : memCount + ' 条'))
+      + kv('人格事实 personaFacts', esc(Array.isArray(persona.personaFacts) ? persona.personaFacts.length + ' 条' : (persona.personaFacts === undefined || persona.personaFacts === null ? '—' : String(persona.personaFacts))))
+      + kv('最后活动', esc(fmtTime(persona.lastAt)))
+      + '</dl>';
+    if (persona.card !== undefined && persona.card !== null && String(persona.card) !== '') {
+      personaInner += '<div class="card" style="margin-top:10px"><div class="k">自我认知卡 card</div><div style="white-space:pre-wrap;word-break:break-word">' + esc(typeof persona.card === 'object' ? JSON.stringify(persona.card, null, 2) : String(persona.card)) + '</div></div>';
+    }
+    if (Array.isArray(persona.memories) && persona.memories.length) {
+      personaInner += '<details class="panel" style="margin-top:10px"><summary>记忆卡明细（' + persona.memories.length + ' 条）</summary><pre>' + esc(JSON.stringify(persona.memories, null, 2)) + '</pre></details>';
+    }
+    if (Array.isArray(persona.personaFacts) && persona.personaFacts.length) {
+      personaInner += '<details class="panel" style="margin-top:10px"><summary>人格事实明细（' + persona.personaFacts.length + ' 条）</summary><pre>' + esc(JSON.stringify(persona.personaFacts, null, 2)) + '</pre></details>';
+    }
+    personaInner += '</div>';
+    html += detailSection('人格 persona/state.json', personaInner);
+
+    var backupsInner = backups.length
+      ? '<div class="list">' + backups.map(function (b) {
+          var label = typeof b === 'string' ? b : (b && (b.name || b.file || b.id)) || JSON.stringify(b);
+          return '<div class="list-item"><span class="mono">' + esc(label) + '</span></div>';
+        }).join('') + '</div>'
+      : '<div class="empty">还没有备份。点「备份存档」会把当前 save.json 复制到 backups/save-&lt;ts&gt;.json。</div>';
+    html += detailSection('备份时间线（' + backups.length + '）', backupsInner);
+
+    var filesInner = files.length
+      ? '<div class="table-wrap"><table><thead><tr><th>文件</th><th>存在</th><th>大小</th></tr></thead><tbody>'
+        + files.map(function (f) {
+          return '<tr><td class="mono wrap">' + esc(f.name || '—') + '</td><td class="nowrap">'
+            + (f.exists ? tag('存在', 'ok') : tag('缺失', 'muted'))
+            + '</td><td class="num">' + esc(fmtBytes(f.bytes)) + '</td></tr>';
+        }).join('') + '</tbody></table></div>'
+      : '<div class="empty">没有文件清单。</div>';
+    html += detailSection('文件 files', filesInner);
+
+    $('drawer-body').innerHTML = html;
+  }
+
+  // 账户动作成功后统一刷新
+  async function refreshAccountViews(uuid) {
+    loadShell();
+    loadAccounts(true);
+    if (state.view === 'overview') loadOverview(true);
+    if (state.view === 'world') loadWorld(true);
+    if (state.view === 'ops') loadOps(true);
+    if (uuid && state.detailUuid === uuid && !$('drawer-layer').hidden) loadDetail(uuid);
+  }
+
+  // 手动直接执行的操作（备份）
+  async function doBackupAccount(btn, uuid) {
+    if (btn.disabled) return;
+    btn.disabled = true;
+    try {
+      var res = await api('/api/admin/accounts/' + encodeURIComponent(uuid) + '/backup', { method: 'POST', body: {} });
+      toast((res && res.message) || '已备份存档');
+      await refreshAccountViews(uuid);
+    } catch (e) {
+      if (!(e && e.status === 401)) toast('备份失败：' + ((e && e.message) || '未知错误'), 'bad');
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  // 归档：L2 输入 ARCHIVE
+  function archiveAccountModal(uuid, email) {
+    openModal({
+      title: '归档账户',
+      sub: '账户 ' + (email || '(无邮箱)') + ' · ' + uuid,
+      lines: [
+        '把整个账户目录 accounts/<uuid>/（profile、save、人格状态、记忆）移到 _bak/accounts/<uuid>-<时间戳>/。',
+        '归档后该账户会从列表消失；同一 uuid 再次登录时会重建空档（空世界 + 新人格）。',
+        '可以恢复：目录仍在 _bak/accounts/ 下，手工移回即可。',
+        '活动账户会返回 409；请先让玩家退出或解除活动锁。'
+      ],
+      requireText: 'ARCHIVE',
+      confirmLabel: '归档账户',
+      danger: true,
+      onConfirm: async function () {
+        var res = await api('/api/admin/accounts/' + encodeURIComponent(uuid) + '/archive', { method: 'POST', body: {} });
+        toast((res && res.message) || '账户已归档');
+        if (parseHash().uuid === uuid) history.replaceState(null, '', '#/accounts');
+        closeDrawer(true);
+        state.detail = null;
+        await refreshAccountViews(null);
+      }
+    });
+  }
+
+  // 删除存档：L2 输入 DELETE（记忆保留）
+  function deleteSaveModal(uuid, email) {
+    openModal({
+      title: '删除存档（记忆保留）',
+      sub: '账户 ' + (email || '(无邮箱)') + ' · ' + uuid,
+      lines: [
+        '先把 save.json 复制到 _bak/accounts/deleted/，再删除 save.json。',
+        '世界进度清空：阶段、facts、台词进度随存档一起删除；人格状态与记忆保留。',
+        '副本还在 _bak 里，可手工恢复；活动账户会返回 409。',
+        '想连同人格与记忆一起清空请用「抹除记忆」。'
+      ],
+      requireText: 'DELETE',
+      confirmLabel: '删除存档',
+      danger: true,
+      onConfirm: async function () {
+        var res = await api('/api/admin/accounts/' + encodeURIComponent(uuid) + '/delete', { method: 'POST', body: {} });
+        toast((res && res.message) || '存档已删除');
+        await refreshAccountViews(uuid);
+      }
+    });
+  }
+
+  // 抹除记忆：L3 输入完整 uuid
+  function eraseMemoryModal(uuid, email) {
+    openModal({
+      title: '抹除记忆（不可恢复）',
+      sub: '账户 ' + (email || '(无邮箱)') + ' · ' + uuid,
+      lines: [
+        '将清除：persona/**（人格状态、情绪、印象卡、记忆卡）、save.json、save.bak.json、backups/、旧 memory/**。',
+        '将保留：profile.json（邮箱、uuid、slug、创建时间）；worldId 不变，worldEpoch 加 1。',
+        '不保留抹除前备份，不可恢复；玩家再次登录会打开空世界（ColdOpen、全新人格）。',
+        '若目标正是当前活动账号：后端会先自动存档一次再关闭世界；抹除后玩家需重新登录，从 ColdOpen 进入空世界。',
+        '若另一个账号正占用活动位：返回 409，先解除活动锁或让玩家退出。没有活动账号时也可以抹除任意账户。'
+      ],
+      requireText: uuid,
+      confirmLabel: '抹除记忆（不可恢复）',
+      danger: true,
+      onConfirm: async function () {
+        var res = await api('/api/admin/accounts/' + encodeURIComponent(uuid) + '/erase-memory', {
+          method: 'POST',
+          body: { confirm: 'YES', confirmUuid: uuid }
+        });
+        var msg = (res && res.message) || '已抹除记忆';
+        toast(msg, 'warn');
+        await refreshAccountViews(uuid);
+      }
+    });
+  }
+
+  // 解除活动锁：L2 输入 UNLOCK
+  function unlockModal() {
+    var active = state.session && state.session.active;
+    openModal({
+      title: '解除活动锁',
+      sub: active ? ('当前活动账户：' + (active.email || '') + ' · ' + (active.uuid || '')) : '当前没有活动账户',
+      lines: [
+        '只清空进程内的「当前活动账户」锁，不删除任何存档、人格或记忆。',
+        '玩家会被退出当前会话，需要重新登录；重新登录后仍是同一个世界。',
+        '用于卡在 409「已有账户在使用」，或玩家异常掉线后锁没有释放的情况。'
+      ],
+      requireText: 'UNLOCK',
+      confirmLabel: '解除活动锁',
+      danger: true,
+      onConfirm: async function () {
+        var res = await api('/api/admin/session/unlock', { method: 'POST', body: {} });
+        var was = res && res.wasActive;
+        var msg = (res && res.message) || (was ? '已解除活动锁' : '当前没有活动账户，锁本来就是空的');
+        toast(msg);
+        await refreshAccountViews(state.detailUuid);
+        if (state.view === 'overview') loadOverview(true);
+        if (state.view === 'world') loadWorld(true);
+        loadShell();
+      }
+    });
+  }
+
+  // ── 旧布局迁移 ────────────────────────────────────────────────
+  async function doMigrate(dry) {
+    var res = await api('/api/admin/accounts/migrate?dry=' + (dry ? '1' : '0'), { method: 'POST', body: {} });
+    state.migration = res;
+    renderMigration(res);
+    if (!dry) {
+      await refreshAccountViews(null);
+    }
+    return res;
+  }
+
+  function renderMigration(res) {
+    var el = $('mig-result');
+    if (!res) { el.innerHTML = ''; return; }
+    var warnings = Array.isArray(res.warnings) ? res.warnings : [];
+    var plans = Array.isArray(res.plans) ? res.plans : [];
+    var html = '<div class="card"><dl class="kv">'
+      + kv('结果', res.applied ? tag('已应用', 'ok') : (res.needed ? tag('需要迁移', 'warn') : tag('无需迁移', 'muted')))
+      + kv('summary', esc(res.summary || '—'))
+      + kv('needed / applied', esc(String(res.needed)) + ' / ' + esc(String(res.applied)))
+      + (res.backup ? kv('备份目录', '<span class="mono">' + esc(res.backup) + '</span>') : '')
+      + '</dl>';
+    if (warnings.length) {
+      html += '<div class="banner" style="margin:10px 0 0"><span class="b-title">warnings（' + warnings.length + '）</span><br>'
+        + warnings.map(function (w) { return '· ' + esc(typeof w === 'string' ? w : JSON.stringify(w)); }).join('<br>') + '</div>';
+    }
+    if (plans.length) {
+      html += '<details class="panel" style="margin-top:10px"><summary>迁移计划（' + plans.length + ' 条）</summary><pre>'
+        + esc(JSON.stringify(plans, null, 2)) + '</pre></details>';
+    }
+    html += '</div>';
+    el.innerHTML = html;
+  }
+
+  // ── 世界视图 ──────────────────────────────────────────────────
+  async function loadWorld(quiet) {
+    if (state.loading.world) return;
+    state.loading.world = true;
+    if (!quiet && !state.loaded.world) $('world-body').innerHTML = '<div class="loading">加载中…</div>';
+    try {
+      var w = await api('/api/admin/world/overview');
+      state.world = w;
+      state.loaded.world = true;
+      clearErr('world');
+      markUpdated();
+      renderWorld();
+    } catch (e) {
+      if (!(e && e.status === 401)) {
+        showErr('world', e);
+        if (!state.loaded.world) $('world-body').innerHTML = '<div class="empty">世界视图加载失败：' + esc((e && e.message) || '') + '</div>';
+      }
+    } finally {
+      state.loading.world = false;
+    }
+  }
+
+  function renderWorld() {
+    var w = state.world;
+    var body = $('world-body');
+    if (!w) { body.innerHTML = '<div class="loading">加载中…</div>'; return; }
+    var a = w.active;
+    if (!a) {
+      body.innerHTML = '<div class="empty">当前没有活动账户，无法展示世界状态。<br>'
+        + '玩家登录后，活动账户与它的世界会出现在这里。'
+        + '<br><a class="btn small" href="#/accounts">去账户管理</a> <button class="btn small" data-act="refresh-all" type="button">刷新</button></div>';
+      return;
+    }
+    var save = a.save || {};
+    var persona = a.persona || {};
+    var memN = personaMemCount(persona);
+    var factsN = saveFactsCount(save);
+    var backupsN = a.backups;
+
+    var html = '';
+    html += '<div class="card" style="margin-bottom:10px"><dl class="kv">'
+      + kv('账户', esc(a.email || '—') + ' <span class="muted">·</span> <span class="uuid">' + esc(a.uuid || '—') + '</span>')
+      + kv('关联', '<a href="#/accounts/' + encodeURIComponent(a.uuid || '') + '">查看账户详情</a>')
+      + kv('最近进入', esc(relTime(a.lastSeenAt)) + ' <span class="muted">' + esc(fmtTime(a.lastSeenAt)) + '</span>')
+      + '</dl><div class="row-actions" style="margin-top:10px">'
+      + '<button class="btn small danger" data-act="unlock" type="button">解除活动锁</button>'
+      + '<button class="btn small" data-act="refresh-all" type="button">刷新</button>'
+      + '</div></div>';
+
+    html += '<div class="grid">'
+      + '<div class="card"><div class="k">世界 ID</div><div class="v mono">' + esc(a.worldId || '—') + '</div>'
+      + '<div class="s">与账户 uuid 绑定（w-&lt;uuid&gt;）；抹除记忆不会改变 worldId</div></div>'
+      + '<div class="card"><div class="k">worldEpoch</div><div class="v">' + esc(a.worldEpoch === undefined ? '—' : a.worldEpoch) + '</div>'
+      + '<div class="s">新建为 1；每次抹除记忆加 1，前端据此重新 boot</div></div>'
+      + '<div class="card"><div class="k">备份数</div><div class="v">' + esc(backupsN === undefined || backupsN === null ? '—' : String(backupsN)) + '</div>'
+      + '<div class="s">backups/save-*.json</div></div>'
+      + '</div>';
+
+    html += '<div class="two-col" style="margin-top:10px">';
+    html += '<div class="card"><div class="k">存档 save.json</div>'
+      + '<dl class="kv" style="margin-top:6px">'
+      + kv('状态', save.exists ? tag('存在', 'ok') : tag('不存在', 'muted'))
+      + kv('保存时间', esc(fmtTime(save.savedAt)))
+      + kv('大小', esc(fmtBytes(save.bytes)))
+      + kv('阶段', esc(save.phase === undefined ? '—' : save.phase))
+      + kv('facts', esc(factsN === null ? '—' : factsN + ' 条'))
+      + kv('台词进度', save.script !== undefined && save.script !== null ? '见下方' : '—')
+      + '</dl>'
+      + (save.script !== undefined && save.script !== null
+        ? '<details class="panel" style="margin-top:8px"><summary>台词进度 script</summary><pre>' + esc(JSON.stringify(save.script, null, 2)) + '</pre></details>' : '')
+      + '</div>';
+    html += '<div class="card"><div class="k">人格 persona/state.json</div>'
+      + '<dl class="kv" style="margin-top:6px">'
+      + kv('状态', persona.exists ? tag('存在', 'ok') : tag('不存在', 'muted'))
+      + kv('大小', esc(fmtBytes(persona.bytes)))
+      + kv('心情 mood', esc(persona.mood === undefined || persona.mood === null || persona.mood === '' ? '—' : String(persona.mood)))
+      + kv('信任 / 亲密', esc(fmtNum(persona.trust)) + ' / ' + esc(fmtNum(persona.intimacy)))
+      + kv('回合 turns / act', esc(persona.turns === undefined ? '—' : persona.turns) + ' / ' + esc(persona.act === undefined ? '—' : persona.act))
+      + kv('记忆卡', esc(memN === null ? '—' : memN + ' 条'))
+      + kv('最后活动', esc(fmtTime(persona.lastAt)))
+      + '</dl></div>';
+    html += '</div>';
+    body.innerHTML = html;
+  }
+
+  // 无活动账户提示：统一刷新入口
+  async function refreshAllFromButton(btn) {
+    if (btn.disabled) return;
+    btn.disabled = true;
+    try {
+      await loadShell();
+      if (state.view === 'overview') await loadOverview(true);
+      else if (state.view === 'world') await loadWorld(true);
+      else if (state.view === 'accounts') await loadAccounts(true);
+      else if (state.view === 'peek') await loadPeek(true);
+      else if (state.view === 'ops') await loadOps(true);
+      else if (state.view === 'config') await loadConfig(true);
+      else if (state.view === 'mods') await loadMods(true);
+    } finally { btn.disabled = false; }
+  }
+
+
+  // ── 通用弹层：确认 / 结果（L2 二次确认） ───────────────────────
+  function openModal(opts) {
+    state.modal = opts || {};
+    state.modalBusy = false;
+    var m = state.modal;
+    $('modal-title').textContent = m.title || '确认操作';
+    $('modal-sub').textContent = m.sub || '';
+    $('modal-sub').hidden = !m.sub;
+    var lines = m.lines || [];
+    $('modal-lines').innerHTML = lines.map(function (l) { return '<li>' + esc(l) + '</li>'; }).join('');
+    $('modal-lines').hidden = !lines.length;
+    var req = m.requireText || null;
+    $('modal-require-wrap').hidden = !req;
+    $('modal-require-hint').textContent = req || '';
+    $('modal-require').value = '';
+    $('modal-require').placeholder = req ? ('完整输入：' + req) : '';
+    $('modal-result').hidden = true;
+    $('modal-result').innerHTML = '';
+    $('modal-error').hidden = true;
+    $('modal-error').textContent = '';
+    $('modal-ok').hidden = false;
+    $('modal-ok').disabled = !!req;
+    $('modal-ok').textContent = m.confirmLabel || '确认';
+    $('modal-ok').className = 'btn ' + (m.danger ? 'danger' : 'primary');
+    $('modal-cancel').hidden = false;
+    $('modal-cancel').disabled = false;
+    $('modal-cancel').textContent = '取消';
+    $('modal-layer').hidden = false;
+    syncBodyScroll();
+    setTimeout(function () {
+      try { (req ? $('modal-require') : $('modal-cancel')).focus(); } catch (_) {}
+    }, 30);
+  }
+
+  function closeModal() {
+    $('modal-layer').hidden = true;
+    state.modal = null;
+    state.modalBusy = false;
+    syncBodyScroll();
+  }
+
+  function modalRequireCheck() {
+    if (!state.modal || state.modalBusy) return;
+    if ($('modal-ok').hidden) return;
+    var req = state.modal.requireText || null;
+    $('modal-ok').disabled = req ? ($('modal-require').value !== req) : false;
+  }
+
+  function showModalError(msg) {
+    var el = $('modal-error');
+    el.textContent = msg;
+    el.hidden = false;
+  }
+
+  function showModalResult(html, ok) {
+    var r = $('modal-result');
+    r.className = 'result-box' + (ok === false ? ' bad' : '');
+    r.innerHTML = html;
+    r.hidden = false;
+  }
+
+  async function modalConfirm() {
+    var m = state.modal;
+    if (!m || state.modalBusy) return;
+    var req = m.requireText || null;
+    if (req && $('modal-require').value !== req) {
+      showModalError('输入不匹配：需要完整输入 ' + req);
+      return;
+    }
+    state.modalBusy = true;
+    var btn = $('modal-ok');
+    var oldLabel = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '执行中…';
+    $('modal-error').hidden = true;
+    $('modal-error').textContent = '';
+    try {
+      var out = await m.onConfirm();
+      if (out && out.resultHtml) {
+        showModalResult(out.resultHtml, out.ok !== false);
+        $('modal-require-wrap').hidden = true;
+        btn.hidden = true;
+        btn.disabled = false;
+        btn.textContent = oldLabel;
+        $('modal-cancel').textContent = '关闭';
+        $('modal-cancel').disabled = false;
+        state.modalBusy = false;
+        try { $('modal-cancel').focus(); } catch (_) {}
+        return;
+      }
+      closeModal();
+    } catch (e) {
+      if (e && e.status === 401) { state.modalBusy = false; return; }
+      showModalError((e && e.message) || '操作失败');
+      btn.disabled = req ? ($('modal-require').value !== req) : false;
+      btn.textContent = oldLabel;
+      state.modalBusy = false;
+    }
+  }
+
+  function withBusy(btn, fn) {
+    if (!btn || btn.disabled) return Promise.resolve();
+    var old = btn.textContent;
+    btn.disabled = true;
+    return Promise.resolve().then(fn).catch(function (e) {
+      if (!(e && e.status === 401)) toast((e && e.message) || '操作失败', 'bad');
+    }).then(function () {
+      btn.disabled = false;
+      if (btn.textContent !== old && old !== undefined) btn.textContent = old;
+    });
+  }
+
+  // ── Nori 现状（只读） ─────────────────────────────────────────
+  async function loadPeek(quiet) {
+    if (state.loading.peek) return;
+    state.loading.peek = true;
+    if (!quiet && !state.loaded.peek) $('peek-body').innerHTML = '<div class="loading">读取中…</div>';
+    try {
+      var p = await api('/api/admin/peek');
+      state.peek = p;
+      state.loaded.peek = true;
+      clearErr('peek');
+      markUpdated();
+      renderPeek();
+    } catch (e) {
+      if (!(e && e.status === 401)) {
+        showErr('peek', e);
+        if (!state.loaded.peek) $('peek-body').innerHTML = '<div class="empty">读取 Nori 现状失败：' + esc((e && e.message) || '') + '</div>';
+      }
+    } finally {
+      state.loading.peek = false;
+    }
+  }
+
+  function impClass(n) {
+    var x = Number(n);
+    if (!isFinite(x)) return 'imp-lo';
+    if (x >= 4) return 'imp-hi';
+    if (x >= 2.5) return 'imp-mid';
+    return 'imp-lo';
+  }
+
+  function peekMemoryItem(mem, idx) {
+    var imp = mem && mem.importance;
+    var meta = '';
+    if (imp !== undefined && imp !== null) meta += '<span class="imp ' + impClass(imp) + '">imp ' + esc(String(imp)) + '</span> ';
+    if (mem && mem.turn !== undefined && mem.turn !== null) meta += '<span class="meta">turn ' + esc(String(mem.turn)) + '</span> ';
+    if (mem && mem.at) meta += '<span class="meta">' + esc(fmtTime(mem.at)) + '</span> ';
+    var summary = mem && mem.summary !== undefined ? mem.summary : mem;
+    var factsHtml = '';
+    if (mem && Array.isArray(mem.facts) && mem.facts.length) {
+      factsHtml = '<div class="facts">facts: ' + esc(mem.facts.map(function (f) { return typeof f === 'string' ? f : JSON.stringify(f); }).join(' · ')) + '</div>';
+    }
+    return '<div class="list-item">' + meta + '<span>' + esc(typeof summary === 'object' ? JSON.stringify(summary) : String(summary === undefined || summary === null ? '' : summary)) + '</span>' + factsHtml + '</div>';
+  }
+
+  function renderPeek() {
+    var p = state.peek;
+    var body = $('peek-body');
+    if (!p) { body.innerHTML = '<div class="loading">读取中…</div>'; return; }
+    var st = p.state || null;
+    var per = (st && st.persona) || {};
+    var health = p.health || {};
+    var html = '';
+
+    if (p.personaUp === false) {
+      html += '<div class="banner bad"><span class="b-title">没有可读的账户人格</span>' + esc(p.note || '当前没有活动账户，或该账户还没有人格状态文件；登录并完成首轮对话后这里会自动出现。') + '</div>';
+    } else if (p.note) {
+      html += '<div class="banner info">' + esc(p.note) + '</div>';
+    }
+
+    // 顶部指标
+    var metrics = [];
+    metrics.push(metricCard('人格状态', p.personaUp ? '已加载' : '未加载',
+      p.personaVia ? ('via ' + p.personaVia) : (p.personaDir || ''), p.personaUp ? 'ok' : 'bad'));
+    metrics.push(metricCard('模型', (p.health && p.health.model) || health.model || '—',
+      p.personaFile ? ('人格文件 ' + p.personaFile) : '', 'muted'));
+    if (st) {
+      metrics.push(metricCard('回合 / act', String(st.turns === undefined ? '—' : st.turns) + ' / ' + String(st.act === undefined ? '—' : st.act),
+        st.lastAt ? ('最后活动 ' + relTime(st.lastAt)) : '', 'muted'));
+      metrics.push(metricCard('心情 / 目标', String(per.mood === undefined || per.mood === null ? '—' : per.mood),
+        per.goal ? ('目标：' + per.goal) : '无 goal 字段', 'muted'));
+      metrics.push(metricCard('信任 / 亲密',
+        fmtNum(per.trust) + ' / ' + fmtNum(per.intimacy),
+        '好奇 ' + fmtNum(per.curiosity) + ' · 恐惧 ' + fmtNum(per.fear) + ' · 怀疑 ' + fmtNum(per.suspicion), 'muted'));
+      metrics.push(metricCard('效价 / 唤醒', fmtNum(st.valence) + ' / ' + fmtNum(st.arousal), '情绪基调', 'muted'));
+      metrics.push(metricCard('记忆 / 事实 / 联想',
+        num(st.memoriesCount) + ' / ' + num(st.factsCount) + ' / ' + num(st.linksCount),
+        'memories 末 40 · facts 末 40 · working 末 10', 'muted'));
+    } else {
+      metrics.push(metricCard('人格状态', '不可读', '当前没有活动账户的人格文件', 'warn'));
+    }
+    html += '<div class="section"><div class="metrics">' + metrics.join('') + '</div></div>';
+
+    // 注入层 / 文件
+    html += '<div class="section"><h2>注入层与文件</h2><div class="card"><dl class="layers">'
+      + '<dt>PERSONA</dt><dd>' + esc(p.personaFile || '—') + ' <span class="muted">· ' + esc(p.personaChars === undefined || p.personaChars === null ? '—' : num(p.personaChars) + ' 字符') + '</span>'
+      + (p.personaVia ? ' <span class="tag muted">' + esc(p.personaVia) + '</span>' : '') + '</dd>'
+      + '<dt>CONTRACT</dt><dd>' + esc(p.contract ? '已读取' : '未读取') + ' <span class="muted">· ' + esc(p.contractItems && p.contractItems.length ? p.contractItems.length + ' 条' : '—') + '</span></dd>'
+      + '<dt>标准记忆</dt><dd>' + esc(p.standardFile || '—') + ' <span class="muted">· ' + esc(p.standardChars === undefined || p.standardChars === null ? '—' : num(p.standardChars) + ' 字符') + '</span></dd>'
+      + '<dt>人格目录</dt><dd class="mono">' + esc(p.personaDir || '—') + '</dd>'
+      + '</dl></div></div>';
+
+    if (!st) {
+      html += '<div class="empty">没有可展示的人格状态（state 为空）。'
+        + '<br>若未登录、刚登录，或玩家刚抹除记忆，需要等该账户完成首轮对话后再看。</div>';
+      body.innerHTML = html;
+      return;
+    }
+
+    // 自我认知卡
+    if (st.card !== undefined && st.card !== null && String(st.card) !== '') {
+      html += '<div class="section"><h2>自我认知卡</h2><div class="card" style="white-space:pre-wrap;word-break:break-word">'
+        + esc(typeof st.card === 'object' ? JSON.stringify(st.card, null, 2) : String(st.card)) + '</div></div>';
+    }
+    if (st.digest !== undefined && st.digest !== null && String(st.digest) !== '') {
+      html += '<div class="section"><h2>最近摘要 digest</h2><div class="card" style="white-space:pre-wrap;word-break:break-word">'
+        + esc(typeof st.digest === 'object' ? JSON.stringify(st.digest, null, 2) : String(st.digest)) + '</div></div>';
+    }
+
+    // 记忆卡
+    var mems = Array.isArray(st.memories) ? st.memories.slice() : [];
+    mems.reverse();
+    html += '<div class="section"><h2>记忆卡（最新在前，显示 ' + mems.length + ' 条 / 共 ' + esc(num(st.memoriesCount)) + ' 条）</h2>';
+    html += mems.length
+      ? '<div class="list">' + mems.map(peekMemoryItem).join('') + '</div>'
+      : '<div class="empty">还没有记忆卡。</div>';
+    html += '</div>';
+
+    // 长期事实
+    var facts = Array.isArray(st.facts) ? st.facts.slice() : [];
+    facts.reverse();
+    html += '<div class="section"><h2>长期事实（最新在前，显示 ' + facts.length + ' 条 / 共 ' + esc(num(st.factsCount)) + ' 条）</h2>';
+    html += facts.length
+      ? '<div class="list">' + facts.map(function (f) {
+          if (f && typeof f === 'object') {
+            return '<div class="list-item">' + (f.turn !== undefined ? '<span class="meta">turn ' + esc(String(f.turn)) + '</span>' : '')
+              + '<span>' + esc(f.text !== undefined ? String(f.text) : JSON.stringify(f)) + '</span></div>';
+          }
+          return '<div class="list-item">' + esc(String(f)) + '</div>';
+        }).join('') + '</div>'
+      : '<div class="empty">还没有长期事实。</div>';
+    html += '</div>';
+
+    // 最近上下文 working
+    var working = Array.isArray(st.working) ? st.working : [];
+    html += '<div class="section"><h2>最近上下文 working（' + working.length + ' 条）</h2>';
+    html += working.length
+      ? '<div class="list">' + working.map(function (w) {
+          if (w && typeof w === 'object') {
+            var meta = '';
+            if (w.src) meta += '<span class="meta">' + esc(String(w.src)) + '</span> ';
+            if (w.u) meta += '<span class="meta">user</span> ';
+            if (w.at) meta += '<span class="meta">' + esc(fmtTime(w.at)) + '</span> ';
+            return '<div class="list-item">' + meta + '<span>' + esc(w.a !== undefined ? String(w.a) : (w.text !== undefined ? String(w.text) : JSON.stringify(w))) + '</span></div>';
+          }
+          return '<div class="list-item">' + esc(String(w)) + '</div>';
+        }).join('') + '</div>'
+      : '<div class="empty">没有最近上下文。</div>';
+    html += '</div>';
+
+    // 原始 state / health / CONTRACT 折叠
+    html += '<div class="section"><h2>原始数据（只读）</h2><div class="stack">';
+    html += '<details class="panel"><summary>state 原始 JSON（已裁剪：memories 末 40、facts 末 40、working 末 10）</summary><pre>' + esc(JSON.stringify(st, null, 2)) + '</pre></details>';
+    if (p.health) {
+      html += '<details class="panel"><summary>人格摘要（服务端从账户文件合成）</summary><pre>' + esc(JSON.stringify(p.health, null, 2)) + '</pre></details>';
+    }
+    if (p.contract) {
+      html += '<details class="panel"><summary>CONTRACT 模板' + (p.contractItems && p.contractItems.length ? '（' + p.contractItems.length + ' 条）' : '') + '</summary>';
+      if (Array.isArray(p.contractItems) && p.contractItems.length) {
+        html += '<div class="list" style="margin-bottom:8px">' + p.contractItems.map(function (it) {
+          return '<div class="list-item mono">' + esc(typeof it === 'string' ? it : JSON.stringify(it)) + '</div>';
+        }).join('') + '</div>';
+      }
+      html += '<pre>' + esc(String(p.contract)) + '</pre></details>';
+    }
+    html += '</div></div>';
+    body.innerHTML = html;
+  }
+
+  // ── 运维操作 ──────────────────────────────────────────────────
+  async function loadOps(quiet) {
+    if (state.loading.ops) return;
+    state.loading.ops = true;
+    if (!quiet && !state.loaded.ops) $('ops-body').innerHTML = '<div class="loading">加载中…</div>';
+    try {
+      var list = await api('/api/admin/ops');
+      state.ops = list;
+      state.opsAt = Date.now();
+      state.loaded.ops = true;
+      clearErr('ops');
+      markUpdated();
+      renderOps();
+    } catch (e) {
+      if (!(e && e.status === 401)) {
+        showErr('ops', e);
+        if (!state.loaded.ops) $('ops-body').innerHTML = '<div class="empty">运维动作列表加载失败：' + esc((e && e.message) || '') + '</div>';
+      }
+    } finally {
+      state.loading.ops = false;
+    }
+  }
+
+  function opsList() {
+    if (Array.isArray(state.ops)) return state.ops;
+    if (state.ops && Array.isArray(state.ops.ops)) return state.ops.ops;
+    if (state.ops && Array.isArray(state.ops.actions)) return state.ops.actions;
+    return [];
+  }
+
+  function renderOps() {
+    var ops = opsList();
+    var active = state.session && state.session.active;
+    var empty = $('ops-empty');
+    if (state.session && !active) {
+      empty.className = 'banner info';
+      empty.innerHTML = '当前没有活动账户：运维动作作用于当前活动账户，没有活动账户时多数动作会失败或空转。请先让玩家登录。';
+    } else {
+      empty.className = 'banner info hidden';
+      empty.textContent = '';
+    }
+    if (!ops.length) {
+      $('ops-body').innerHTML = '<div class="empty">后端没有返回运维动作。</div>';
+      return;
+    }
+    var html = '<div class="stack">';
+    if (active) {
+      html += '<div class="card"><div class="k">作用域（当前活动账户）</div><div class="v">' + esc(active.email || '—')
+        + ' <span class="uuid">' + esc(active.uuid || '') + '</span></div><div class="s">worldId ' + esc(active.worldId || '—')
+        + ' · worldEpoch ' + esc(active.worldEpoch === undefined ? '—' : active.worldEpoch) + '</div></div>';
+    }
+    html += ops.map(function (o) {
+      var action = o && o.action ? String(o.action) : '';
+      if (!action) return '';
+      return '<div class="card"><div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px">'
+        + '<b>' + esc(o.label || action) + '</b> ' + tag(action, 'muted') + (o.destructive ? ' ' + tag('破坏性', 'bad') : '')
+        + '<span style="flex:1"></span>'
+        + '<button class="btn small ' + (o.destructive ? 'danger' : '') + '" data-op="' + esc(action) + '" type="button">执行…</button>'
+        + '</div><div class="small muted" style="margin-top:6px">' + esc(o.hint || '（无说明）') + '</div></div>';
+    }).join('');
+    html += '</div>';
+    $('ops-body').innerHTML = html;
+  }
+
+  function runOp(action) {
+    var ops = opsList();
+    var info = null;
+    ops.forEach(function (o) { if (o && o.action === action) info = o; });
+    var active = state.session && state.session.active;
+    var opExtra = action === 'erase-world'
+      ? ['直接删除当前活动账户的 save、人格与旧记忆并推进 worldEpoch，不保留备份、不可恢复；活动锁不释放，玩家需重新登录后进入 ColdOpen。']
+      : (action === 'reset-memory'
+        ? ['会先把人格状态（nori_llm_state.json / nori_memory.md）归档到 _bak/<时间戳>/ 再重置人格；世界存档保留，需要活动账户。']
+        : (action === 'reset-facts'
+          ? ['只清空状态文件里的 facts 数组并重载世界；记忆卡与人格保留，需要活动账户。']
+          : (action === 'reset-scriptstate'
+            ? ['只清空台词闸门（已播剧情进度标记），不改存档与人格。']
+            : (action === 'reset-coldopen'
+              ? ['把人格切到 act 1 并清空台词闸门，保留记忆与存档。']
+              : ['把状态文件复制到 _bak/<时间戳>/ 归档，不删除任何东西。']))));
+    openModal({
+      title: '执行运维：' + ((info && info.label) || action),
+      sub: 'POST /api/admin/ops/' + action + ' · 作用域：当前活动账户'
+        + (active ? ('（' + (active.email || active.uuid || '') + '）') : '（当前没有活动账户）'),
+      lines: [
+        (info && info.hint) || '（该动作没有说明，请先确认语义）'
+      ].concat(opExtra).concat([
+        '这是排障/运维入口，不是玩家入口：会直接修改当前活动账户的人格或世界状态。',
+        '执行前请核对副标题里的「活动账户」是不是你要操作的那个。',
+        '动作执行后页面会自动刷新账户、世界与 Nori 现状；结果保留在弹层里，关闭后可在列表重新执行。'
+      ]),
+      requireText: action,
+      confirmLabel: '执行 ' + action,
+      danger: true,
+      onConfirm: async function () {
+        var res = await api('/api/admin/ops/' + encodeURIComponent(action), { method: 'POST', body: { confirm: 'YES' } });
+        var ok = res && res.ok !== false;
+        var linesHtml = '';
+        if (res && Array.isArray(res.details) && res.details.length) {
+          linesHtml = '<ul>' + res.details.map(function (d) { return '<li>' + esc(typeof d === 'string' ? d : JSON.stringify(d)) + '</li>'; }).join('') + '</ul>';
+        }
+        var scopeHtml = '';
+        if (active) {
+          scopeHtml = '<div class="t-meta" style="margin-top:6px">作用域：活动账户 ' + esc(active.email || active.uuid || '') + '</div>';
+        } else if (res && res.scope !== undefined && res.scope !== null) {
+          scopeHtml = '<div class="t-meta" style="margin-top:6px">scope: ' + esc(typeof res.scope === 'object' ? JSON.stringify(res.scope) : String(res.scope)) + '</div>';
+        }
+        var resultHtml = '<div class="r-title">' + (ok ? '执行成功' : '执行失败') + ' · ' + esc(action) + '</div>'
+          + '<div>' + esc((res && res.message) || (ok ? '（无返回消息）' : '后端返回 ok=false')) + '</div>' + linesHtml + scopeHtml;
+
+        // 刷新受影响的视图（不阻塞结果展示）
+        state.peek = null;
+        loadShell();
+        if (state.view === 'ops') loadOps(true);
+        if (state.view === 'overview') loadOverview(true);
+        if (state.view === 'world') loadWorld(true);
+        if (state.view === 'accounts') loadAccounts(true);
+        if (state.detailUuid) loadDetail(state.detailUuid);
+        return { resultHtml: resultHtml, ok: ok };
+      }
+    });
+  }
+
+  // ── 生效配置 ──────────────────────────────────────────────────
+  async function loadConfig(quiet) {
+    if (state.loading.config) return;
+    state.loading.config = true;
+    if (!quiet && !state.loaded.config) {
+      $('cfg-runtime').innerHTML = '<div class="loading">加载中…</div>';
+      $('cfg-meta').innerHTML = '<div class="loading">加载中…</div>';
+      $('cfg-tree').innerHTML = '<div class="loading">加载中…</div>';
+    }
+    try {
+      var rs = await Promise.all([
+        api('/api/admin/config'), api('/api/admin/config/meta'), api('/api/admin/runtime')
+      ]);
+      state.config = rs[0];
+      state.configMeta = rs[1];
+      state.runtime = rs[2];
+      state.loaded.config = true;
+      clearErr('config');
+      markUpdated();
+      renderTopbar();
+      renderConfigRuntime();
+      renderConfigMeta();
+      renderConfigTree();
+    } catch (e) {
+      if (!(e && e.status === 401)) {
+        showErr('config', e);
+        if (!state.loaded.config) {
+          $('cfg-tree').innerHTML = '<div class="empty">配置加载失败：' + esc((e && e.message) || '') + '</div>';
+          $('cfg-runtime').innerHTML = '';
+          $('cfg-meta').innerHTML = '';
+        }
+      }
+    } finally {
+      state.loading.config = false;
+    }
+  }
+
+  function renderConfigRuntime() {
+    var r = state.runtime;
+    var el = $('cfg-runtime');
+    if (!r) { el.innerHTML = '<div class="empty">没有运行时信息。</div>'; return; }
+    var props = (r.properties && typeof r.properties === 'object') ? r.properties : {};
+    var keys = Object.keys(props);
+    el.innerHTML = '<div class="grid">'
+      + '<div class="card"><div class="k">驱动 driver</div><div class="v">' + esc(r.driver === undefined || r.driver === null ? '—' : String(r.driver)) + '</div><div class="s">-Dnori.game.driver</div></div>'
+      + '<div class="card"><div class="k">端口 ports</div><div class="v">' + esc(portsText(r.ports)) + '</div><div class="s">game / admin</div></div>'
+      + '</div>'
+      + '<details class="panel" style="margin-top:10px"><summary>properties（nori.* 系统属性，' + keys.length + ' 项）</summary>'
+      + (keys.length ? '<pre>' + esc(JSON.stringify(props, null, 2)) + '</pre>' : '<div class="small muted">无</div>')
+      + '</details>';
+  }
+
+  function renderConfigMeta() {
+    var meta = state.configMeta;
+    var el = $('cfg-meta');
+    if (!meta) { el.innerHTML = '<div class="card small muted">没有配置元信息。</div>'; return; }
+    var unknown = Array.isArray(meta.unknownKeys) ? meta.unknownKeys : [];
+    el.innerHTML = '<div class="card"><dl class="kv">'
+      + kv('source', esc(meta.source === undefined || meta.source === null ? '—' : String(meta.source)))
+      + kv('unknownKeys', unknown.length ? unknown.map(function (k) { return tag(String(k), 'warn'); }).join(' ') : '<span class="muted">无</span>')
+      + '</dl></div>';
+  }
+
+  function cfgValHtml(v) {
+    if (v === null) return '<span class="t-null">null</span>';
+    if (typeof v === 'string') return '<span class="t-str">' + esc(JSON.stringify(v)) + '</span>';
+    if (typeof v === 'number') return '<span class="t-num">' + esc(String(v)) + '</span>';
+    if (typeof v === 'boolean') return '<span class="t-bool">' + esc(String(v)) + '</span>';
+    return '<span class="t-val">' + esc(JSON.stringify(v)) + '</span>';
+  }
+
+  function renderCfgNode(key, val, depth, forceOpen) {
+    var isObj = val !== null && typeof val === 'object';
+    if (!isObj) {
+      return '<div class="t-leaf"><span class="t-key">' + esc(key) + '</span>: ' + cfgValHtml(val) + '</div>';
+    }
+    var pairs = Array.isArray(val)
+      ? val.map(function (v, i) { return [String(i), v]; })
+      : Object.keys(val).map(function (k) { return [k, val[k]]; });
+    if (!pairs.length) {
+      return '<div class="t-leaf"><span class="t-key">' + esc(key) + '</span>: <span class="t-meta">'
+        + (Array.isArray(val) ? '[]' : '{}') + '</span></div>';
+    }
+    var open = forceOpen || depth < 2;
+    var meta = Array.isArray(val) ? ('[' + pairs.length + ']') : ('{' + pairs.length + '}');
+    return '<details' + (open ? ' open' : '') + '><summary><span class="t-key">' + esc(key) + '</span> <span class="t-meta">' + esc(meta) + '</span></summary>'
+      + '<div class="t-children">'
+      + pairs.map(function (p) { return renderCfgNode(p[0], p[1], depth + 1, forceOpen); }).join('')
+      + '</div></details>';
+  }
+
+  function filterCfg(key, val, q) {
+    if (String(key).toLowerCase().indexOf(q) >= 0) return { value: val };
+    if (val === null || typeof val !== 'object') {
+      var s = val === null ? 'null' : String(val);
+      if (s.toLowerCase().indexOf(q) >= 0) return { value: val };
+      return undefined;
+    }
+    var any = false;
+    if (Array.isArray(val)) {
+      var arr = [];
+      val.forEach(function (v, i) {
+        var r = filterCfg(String(i), v, q);
+        if (r !== undefined) { arr.push(r.value); any = true; }
+      });
+      return any ? { value: arr } : undefined;
+    }
+    var obj = {};
+    Object.keys(val).forEach(function (k) {
+      var r2 = filterCfg(k, val[k], q);
+      if (r2 !== undefined) { obj[k] = r2.value; any = true; }
+    });
+    return any ? { value: obj } : undefined;
+  }
+
+  function renderConfigTree() {
+    var el = $('cfg-tree');
+    var info = $('cfg-search-info');
+    if (state.config === undefined || state.config === null) {
+      el.innerHTML = '<div class="loading">加载中…</div>';
+      return;
+    }
+    var q = state.cfgSearch.trim().toLowerCase();
+    if (!q) {
+      info.textContent = '';
+      el.innerHTML = renderCfgNode('config', state.config, 0, false);
+      return;
+    }
+    var r = filterCfg('', state.config, q);
+    if (r === undefined) {
+      info.textContent = '没有匹配「' + state.cfgSearch.trim() + '」的键或值';
+      el.innerHTML = '<div class="empty">没有匹配的配置项。试试更短的片段，或清空搜索看全量。</div>';
+      return;
+    }
+    info.textContent = '已按「' + state.cfgSearch.trim() + '」过滤（匹配分支已展开）';
+    el.innerHTML = renderCfgNode('config', r.value, 0, true);
+  }
+
+  // ── 模组 ──────────────────────────────────────────────────────
+  async function loadMods(quiet) {
+    if (state.loading.mods) return;
+    state.loading.mods = true;
+    if (!quiet && !state.loaded.mods) $('mods-body').innerHTML = '<div class="loading">加载中…</div>';
+    try {
+      var m = await api('/api/admin/mods');
+      state.mods = m;
+      state.loaded.mods = true;
+      clearErr('mods');
+      markUpdated();
+      renderMods();
+    } catch (e) {
+      if (!(e && e.status === 401)) {
+        showErr('mods', e);
+        if (!state.loaded.mods) $('mods-body').innerHTML = '<div class="empty">模组列表加载失败：' + esc((e && e.message) || '') + '</div>';
+      }
+    } finally {
+      state.loading.mods = false;
+    }
+  }
+
+  function fmtModItem(x) {
+    if (x === null || x === undefined) return '—';
+    if (typeof x === 'string' || typeof x === 'number' || typeof x === 'boolean') return String(x);
+    if (Array.isArray(x)) return x.map(fmtModItem).join(' / ');
+    if (x.id !== undefined && x.version !== undefined) return String(x.id) + ' @ ' + String(x.version);
+    if (x.mod !== undefined && x.dir !== undefined) return String(x.mod) + ' → ' + String(x.dir);
+    if (x.source !== undefined && x.reason !== undefined) return String(x.source) + '：' + String(x.reason);
+    try { return JSON.stringify(x); } catch (_) { return String(x); }
+  }
+
+  function renderListCard(title, arr, mono) {
+    var items = Array.isArray(arr) ? arr : [];
+    if (!items.length) {
+      return '<div class="card"><h3>' + esc(title) + '</h3><div class="small muted">无</div></div>';
+    }
+    return '<div class="card"><h3>' + esc(title) + ' <span class="muted small">(' + items.length + ')</span></h3>'
+      + '<div class="list">' + items.map(function (it) {
+        return '<div class="list-item' + (mono ? ' mono' : '') + '" style="word-break:break-word">' + esc(fmtModItem(it)) + '</div>';
+      }).join('') + '</div></div>';
+  }
+
+  function renderMods() {
+    var m = state.mods;
+    var el = $('mods-body');
+    if (!m) { el.innerHTML = '<div class="loading">加载中…</div>'; return; }
+    var failures = Array.isArray(m.failures) ? m.failures : [];
+    var html = '';
+    html += '<div class="card" style="margin-bottom:10px"><dl class="kv">'
+      + kv('apiVersion', esc(m.apiVersion === undefined ? '—' : String(m.apiVersion)))
+      + kv('模组', esc(Array.isArray(m.mods) ? m.mods.length + ' 个' : '—'))
+      + kv('加载失败', failures.length ? tag(failures.length + ' 项', 'bad') : tag('无', 'ok'))
+      + '</dl></div>';
+    if (failures.length) {
+      html += '<div class="banner bad"><span class="b-title">模组加载失败</span><br>'
+        + failures.map(function (f) { return '· ' + esc(fmtModItem(f)); }).join('<br>') + '</div>';
+    }
+    html += '<div class="grid wide">'
+      + renderListCard('mods（id @ version）', m.mods)
+      + renderListCard('cartridges', m.cartridges)
+      + renderListCard('turnPolicies', m.turnPolicies)
+      + renderListCard('staticRoots（mod → dir）', m.staticRoots, true)
+      + '</div>';
+    // 未知字段兜底：把剩余字段折叠展示，避免后端加字段后界面沉默
+    var known = { apiVersion: 1, mods: 1, cartridges: 1, turnPolicies: 1, staticRoots: 1, failures: 1 };
+    var rest = {};
+    Object.keys(m).forEach(function (k) { if (!known[k]) rest[k] = m[k]; });
+    if (Object.keys(rest).length) {
+      html += '<details class="panel" style="margin-top:12px"><summary>其他字段（' + Object.keys(rest).join('、') + '）</summary><pre>'
+        + esc(JSON.stringify(rest, null, 2)) + '</pre></details>';
+    }
+    el.innerHTML = html;
+  }
+
+  // ── AI 与语音 ──────────────────────────────────────────────────
+  async function loadAi(quiet) {
+    if (state.loading.ai) return;
+    state.loading.ai = true;
+    if (!quiet && !state.loaded.ai) $('ai-body').innerHTML = '<div class="loading">加载中…</div>';
+    try {
+      var d = await api('/api/admin/ai');
+      state.ai = d;
+      state.loaded.ai = true;
+      clearErr('ai');
+      markUpdated();
+      renderAi();
+    } catch (e) {
+      if (!(e && e.status === 401)) {
+        showErr('ai', e);
+        if (!state.loaded.ai) {
+          $('ai-body').innerHTML = '<div class="empty">AI 配置加载失败：' + esc((e && e.message) || '') + '</div>';
+        }
+      }
+    } finally {
+      state.loading.ai = false;
+    }
+  }
+
+  function aiField(id, label, value, type, attrs) {
+    return '<div class="field"><label for="' + id + '">' + esc(label) + '</label>'
+      + '<input id="' + id + '" type="' + (type || 'text') + '" value="'
+      + esc(value === undefined || value === null ? '' : value) + '"'
+      + (attrs ? ' ' + attrs : '') + '></div>';
+  }
+
+  function aiSelect(id, label, value, opts) {
+    var cur = String(value === undefined || value === null ? '' : value).toUpperCase();
+    return '<div class="field"><label for="' + id + '">' + esc(label) + '</label><select id="' + id + '">'
+      + opts.map(function (o) {
+        return '<option value="' + esc(o[0]) + '"' + (cur === String(o[0]).toUpperCase() ? ' selected' : '') + '>'
+          + esc(o[1]) + '</option>';
+      }).join('') + '</select></div>';
+  }
+
+  function aiKeyRow(label, k) {
+    var present = !!(k && k.present);
+    var env = (k && k.env) ? k.env : '—';
+    var src = (k && k.source) ? k.source : 'none';
+    return '<div class="ai-key"><span class="muted">' + esc(label) + ' 密钥</span>'
+      + (present ? tag('已设置', 'ok') : tag('未设置', 'bad'))
+      + '<span class="mono">' + esc(env) + '</span>'
+      + '<span class="small muted">来源：' + esc(src) + '（只显示环境变量名，不显示明文）</span></div>';
+  }
+
+  function renderAi() {
+    var d = state.ai;
+    var el = $('ai-body');
+    if (!d) { el.innerHTML = '<div class="loading">加载中…</div>'; return; }
+    var llm = d.llm || {};
+    var tts = d.tts || {};
+    var keys = d.keys || {};
+    var dk = keys.deepseek || {};
+    var ik = keys.inworld || {};
+    var overridden = Array.isArray(state.aiOverridden) ? state.aiOverridden : [];
+
+    var html = '';
+    html += '<div class="banner info" style="margin-bottom:12px">'
+      + '<span class="b-title">配置文件</span><span class="mono">' + esc(d.configFile || '—') + '</span><br>'
+      + '保存会写入该文件，写入前自动备份为同目录 <span class="mono">.before-admin-ai-&lt;时间戳&gt;</span>。'
+      + '环境变量（<span class="mono">NORI_*</span>、<span class="mono">DEEPSEEK_API_KEY</span>、<span class="mono">INWORLD_API_KEY</span>）优先级高于文件，'
+      + '保存后若被覆盖会在下方黄色提示条列出。标 <span class="tag warn">重启生效</span> 的字段改完需重启 4183。'
+      + (state.aiBackup ? '<br>上次保存的备份：<span class="mono">' + esc(state.aiBackup) + '</span>' : '')
+      + '</div>';
+
+    if (overridden.length) {
+      html += '<div class="banner" style="margin-bottom:12px"><span class="b-title">环境变量覆盖了以下字段</span>'
+        + esc(overridden.join('、')) + ' —— 保存已写入文件，但当前进程仍以环境变量为准。</div>';
+    }
+
+    html += '<div class="ai-card">'
+      + '<h3>对话模型（LLM）<span class="tag accent">热生效</span></h3>'
+      + '<p class="ai-sub">baseUrl / model / timeoutMs 保存后立即生效，无需重启。</p>'
+      + '<div class="ai-grid">'
+      + aiField('ai-llm-baseurl', 'baseUrl', llm.baseUrl, 'text', 'spellcheck="false" placeholder="https://api.deepseek.com"')
+      + aiField('ai-llm-model', 'model', llm.model, 'text', 'spellcheck="false" placeholder="deepseek-chat"')
+      + aiField('ai-llm-timeout', 'timeoutMs（1000–600000）', llm.timeoutMs, 'number', 'min="1000" max="600000" step="1000"')
+      + '</div>'
+      + aiKeyRow('DeepSeek', dk)
+      + '<div class="ai-grid">'
+      + aiField('ai-llm-keyenv', 'DeepSeek 密钥环境变量名（secrets.deepseekKeyEnv，只填变量名）', dk.env || 'DEEPSEEK_API_KEY', 'text', 'spellcheck="false"')
+      + '</div>'
+      + '<div class="ai-actions">'
+      + '<button class="btn small" type="button" data-ai-act="test-llm">测试连接</button>'
+      + '<span class="small muted">POST /api/admin/ai/test-llm（用当前已保存的配置发一次最小请求）</span>'
+      + '</div>'
+      + '<div class="ai-out" id="ai-llm-out"></div>'
+      + '</div>';
+
+    html += '<div class="ai-card">'
+      + '<h3>语音合成（TTS）<span class="tag warn">部分字段重启生效</span></h3>'
+      + '<p class="ai-sub">provider / parallel / gapMs / prefetch 标「重启生效」，其余字段热生效。</p>'
+      + '<div class="ai-grid">'
+      + aiSelect('ai-tts-provider', 'provider（重启生效）', tts.provider, [['inworld', 'inworld'], ['http', 'http']])
+      + aiField('ai-tts-voice', 'voice', tts.voice, 'text', 'spellcheck="false" placeholder="Xinyi"')
+      + aiField('ai-tts-model', 'model', tts.model, 'text', 'spellcheck="false" placeholder="inworld-tts-2"')
+      + aiField('ai-tts-lang', 'language', tts.language, 'text', 'spellcheck="false" placeholder="zh-CN"')
+      + aiSelect('ai-tts-delivery', 'deliveryMode', tts.deliveryMode, [['STABLE', 'STABLE'], ['BALANCED', 'BALANCED'], ['CREATIVE', 'CREATIVE']])
+      + aiField('ai-tts-rate', 'speakingRate（0.5–1.5）', tts.speakingRate, 'number', 'min="0.5" max="1.5" step="0.01"')
+      + aiField('ai-tts-temp', 'temperature（0–2）', tts.temperature, 'number', 'min="0" max="2" step="0.01"')
+      + aiField('ai-tts-timeout', 'timeoutMs（1000–120000）', tts.timeoutMs, 'number', 'min="1000" max="120000" step="1000"')
+      + aiField('ai-tts-baseurl', 'inworldBaseUrl', tts.inworldBaseUrl, 'text', 'spellcheck="false" placeholder="https://api.inworld.ai"')
+      + aiField('ai-tts-parallel', 'parallel（1–8，重启生效）', tts.parallel, 'number', 'min="1" max="8" step="1"')
+      + aiField('ai-tts-gap', 'gapMs（0–5000，重启生效）', tts.gapMs, 'number', 'min="0" max="5000" step="10"')
+      + '</div>'
+      + '<div class="ai-key"><label class="chk"><input id="ai-tts-prefetch" type="checkbox"' + (tts.prefetch ? ' checked' : '') + '> prefetch（预取，重启生效）</label></div>'
+      + aiKeyRow('Inworld', ik)
+      + '<div class="ai-grid">'
+      + aiField('ai-tts-keyenv', 'Inworld 密钥环境变量名（secrets.inworldKeyEnv，只填变量名）', ik.env || 'INWORLD_API_KEY', 'text', 'spellcheck="false"')
+      + '</div>'
+      + '<div class="ai-grid">'
+      + '<div class="field"><label for="ai-tts-text">试听文本</label><input id="ai-tts-text" type="text" value="你好，我是 Nori。" spellcheck="false"></div>'
+      + '</div>'
+      + '<div class="ai-actions">'
+      + '<button class="btn small" type="button" data-ai-act="test-tts">试听</button>'
+      + '<span class="small muted">POST /api/admin/ai/test-tts（用当前已保存的配置合成并播放）</span>'
+      + '</div>'
+      + '<div class="ai-out" id="ai-tts-out"></div>'
+      + '</div>';
+
+    html += '<div class="ai-save">'
+      + '<button class="btn primary" type="button" data-ai-act="save">保存配置</button>'
+      + '<span class="small muted">POST /api/admin/ai · 只提交改动过的字段</span>'
+      + '<span class="spacer"></span>'
+      + '<button class="btn small ghost" type="button" data-ai-act="reload">放弃改动并重新读取</button>'
+      + '</div>'
+      + '<div class="ai-out" id="ai-errors"></div>';
+
+    el.innerHTML = html;
+  }
+
+  function showAiErrors(errs) {
+    var el = $('ai-errors');
+    if (!el) return;
+    if (!errs || !errs.length) { el.innerHTML = ''; return; }
+    el.innerHTML = '<div class="inline-error">' + errs.map(function (s) { return '· ' + esc(s); }).join('<br>') + '</div>';
+  }
+
+  function readAiForm() {
+    var cur = state.ai || {};
+    var curLlm = cur.llm || {};
+    var curTts = cur.tts || {};
+    var curKeys = cur.keys || {};
+    var curDk = curKeys.deepseek || {};
+    var curIk = curKeys.inworld || {};
+    function val(id) {
+      var el = $(id);
+      return el ? String(el.value === undefined || el.value === null ? '' : el.value) : '';
+    }
+    function chk(id) { var el = $(id); return !!(el && el.checked); }
+    var errs = [];
+    var body = { llm: {}, tts: {}, secrets: {} };
+    var changed = 0;
+
+    var llm = {
+      baseUrl: val('ai-llm-baseurl').trim(),
+      model: val('ai-llm-model').trim(),
+      timeoutMs: Number(val('ai-llm-timeout'))
+    };
+    if (!llm.model) errs.push('llm.model 不能为空');
+    if (!isFinite(llm.timeoutMs)) errs.push('llm.timeoutMs 必须是数字');
+    else if (llm.timeoutMs < 1000 || llm.timeoutMs > 600000) errs.push('llm.timeoutMs 需在 1000–600000 之间');
+
+    var tts = {
+      provider: val('ai-tts-provider'),
+      voice: val('ai-tts-voice').trim(),
+      model: val('ai-tts-model').trim(),
+      language: val('ai-tts-lang').trim(),
+      deliveryMode: val('ai-tts-delivery'),
+      speakingRate: Number(val('ai-tts-rate')),
+      temperature: Number(val('ai-tts-temp')),
+      timeoutMs: Number(val('ai-tts-timeout')),
+      inworldBaseUrl: val('ai-tts-baseurl').trim(),
+      parallel: Number(val('ai-tts-parallel')),
+      gapMs: Number(val('ai-tts-gap')),
+      prefetch: chk('ai-tts-prefetch')
+    };
+    if (!tts.voice) errs.push('tts.voice 不能为空');
+    if (!tts.model) errs.push('tts.model 不能为空');
+    if (!tts.language) errs.push('tts.language 不能为空');
+    if (!isFinite(tts.speakingRate) || tts.speakingRate < 0.5 || tts.speakingRate > 1.5) errs.push('tts.speakingRate 需在 0.5–1.5 之间');
+    if (!isFinite(tts.temperature) || tts.temperature < 0 || tts.temperature > 2) errs.push('tts.temperature 需在 0–2 之间');
+    if (!isFinite(tts.timeoutMs) || tts.timeoutMs < 1000 || tts.timeoutMs > 120000) errs.push('tts.timeoutMs 需在 1000–120000 之间');
+    if (!isFinite(tts.parallel) || tts.parallel < 1 || tts.parallel > 8) errs.push('tts.parallel 需在 1–8 之间');
+    if (!isFinite(tts.gapMs) || tts.gapMs < 0 || tts.gapMs > 5000) errs.push('tts.gapMs 需在 0–5000 之间');
+
+    var secrets = {
+      deepseekKeyEnv: val('ai-llm-keyenv').trim(),
+      inworldKeyEnv: val('ai-tts-keyenv').trim()
+    };
+    if (!secrets.deepseekKeyEnv) errs.push('secrets.deepseekKeyEnv（DeepSeek 密钥环境变量名）不能为空');
+    if (!secrets.inworldKeyEnv) errs.push('secrets.inworldKeyEnv（Inworld 密钥环境变量名）不能为空');
+
+    if (errs.length) return { errs: errs, body: null };
+
+    Object.keys(llm).forEach(function (k) {
+      if (curLlm[k] !== llm[k]) { body.llm[k] = llm[k]; changed++; }
+    });
+    Object.keys(tts).forEach(function (k) {
+      if (curTts[k] !== tts[k]) { body.tts[k] = tts[k]; changed++; }
+    });
+    Object.keys(secrets).forEach(function (k) {
+      var curV = k === 'deepseekKeyEnv' ? curDk.env : curIk.env;
+      if (curV !== secrets[k]) { body.secrets[k] = secrets[k]; changed++; }
+    });
+    if (!Object.keys(body.llm).length) delete body.llm;
+    if (!Object.keys(body.tts).length) delete body.tts;
+    if (!Object.keys(body.secrets).length) delete body.secrets;
+    return { errs: [], body: changed ? body : null };
+  }
+
+  async function saveAi(btn) {
+    var form = readAiForm();
+    if (form.errs.length) {
+      showAiErrors(form.errs);
+      toast('校验未通过，请检查输入', 'bad');
+      return;
+    }
+    if (!form.body) {
+      showAiErrors([]);
+      toast('没有改动，未提交');
+      return;
+    }
+    showAiErrors([]);
+    await withBusy(btn, async function () {
+      try {
+        var r = await api('/api/admin/ai', { method: 'POST', body: form.body, timeout: 30000 });
+        if (!r || r.ok === false) {
+          showAiErrors((r && Array.isArray(r.errors) && r.errors.length) ? r.errors : ['保存失败']);
+          toast('保存失败', 'bad');
+          return;
+        }
+        state.aiOverridden = Array.isArray(r.overriddenByEnv) ? r.overriddenByEnv : [];
+        state.aiBackup = r.backup || '';
+        var live = Array.isArray(r.liveApplied) ? r.liveApplied : [];
+        var restart = Array.isArray(r.restartRequired) ? r.restartRequired : [];
+        var saved = Array.isArray(r.saved) ? r.saved : [];
+        if (r.effective && typeof r.effective === 'object') {
+          state.ai = r.effective;
+          state.loaded.ai = true;
+          markUpdated();
+          renderAi();
+        } else {
+          await loadAi(true);
+        }
+        var msg = '已保存 ' + saved.length + ' 项；热生效 ' + live.length + ' 项；需重启 ' + restart.length + ' 项';
+        if (restart.length) msg += '（' + restart.join('、') + '）';
+        toast(msg, (restart.length || state.aiOverridden.length) ? 'warn' : undefined);
+      } catch (e) {
+        if (!(e && e.status === 401)) {
+          showAiErrors([(e && e.message) || '保存失败']);
+          toast('保存失败', 'bad');
+        }
+      }
+    });
+  }
+
+  async function testAiLlm(btn) {
+    var out = $('ai-llm-out');
+    if (!out) return;
+    out.innerHTML = '<div class="result-box">正在测试连接…</div>';
+    await withBusy(btn, async function () {
+      try {
+        var r = await api('/api/admin/ai/test-llm', { method: 'POST', body: {}, timeout: 70000 });
+        if (r && r.ok) {
+          var ms = (r.ms !== undefined && r.ms !== null) ? '（' + r.ms + ' ms）' : '';
+          out.innerHTML = '<div class="result-box"><div class="r-title">连接成功' + esc(ms) + '</div>'
+            + esc(r.content === undefined || r.content === null ? '' : String(r.content)) + '</div>';
+        } else {
+          out.innerHTML = '<div class="result-box bad"><div class="r-title">连接失败</div>'
+            + esc((r && (r.error || r.message)) || '未知错误') + '</div>';
+        }
+      } catch (e) {
+        out.innerHTML = '<div class="result-box bad"><div class="r-title">连接失败</div>'
+          + esc((e && e.message) || '请求失败') + '</div>';
+      }
+    });
+  }
+
+  async function testAiTts(btn) {
+    var out = $('ai-tts-out');
+    if (!out) return;
+    var textEl = $('ai-tts-text');
+    var text = textEl ? String(textEl.value || '') : '';
+    if (!text.trim()) { toast('先填写要试听的文字', 'warn'); return; }
+    out.innerHTML = '<div class="result-box">正在合成语音…</div>';
+    await withBusy(btn, async function () {
+      try {
+        var r = await api('/api/admin/ai/test-tts', { method: 'POST', body: { text: text }, timeout: 45000 });
+        if (r && r.ok && r.audioBase64) {
+          var mime = r.mime || 'audio/wav';
+          var bytes = (r.bytes !== undefined && r.bytes !== null) ? r.bytes : Math.round(r.audioBase64.length * 3 / 4);
+          out.innerHTML = '<div class="result-box"><div class="r-title">合成成功</div>'
+            + esc(mime) + ' · ' + esc(String(bytes)) + ' 字节'
+            + '<audio controls style="width:100%;margin-top:8px" src="data:' + esc(mime) + ';base64,' + esc(r.audioBase64) + '"></audio></div>';
+          try {
+            var audio = new Audio('data:' + mime + ';base64,' + r.audioBase64);
+            var p = audio.play();
+            if (p && p.catch) p.catch(function () { toast('浏览器阻止了自动播放，请点结果里的播放器', 'warn'); });
+          } catch (_) {
+            toast('播放失败，请点结果里的播放器', 'warn');
+          }
+        } else {
+          out.innerHTML = '<div class="result-box bad"><div class="r-title">合成失败</div>'
+            + esc((r && (r.error || r.message)) || '未知错误') + '</div>';
+        }
+      } catch (e) {
+        out.innerHTML = '<div class="result-box bad"><div class="r-title">合成失败</div>'
+          + esc((e && e.message) || '请求失败') + '</div>';
+      }
+    });
+  }
+
+  // ── 提示词 ────────────────────────────────────────────────────
+  function promptUrl(name) {
+    return '/api/admin/prompts/' + encodeURIComponent(name);
+  }
+
+  function pickDefaultPrompt(files) {
+    var list = Array.isArray(files) ? files : [];
+    var pref = null;
+    for (var i = 0; i < list.length; i++) {
+      if (list[i] && list[i].name === 'personality_prompt.md' && list[i].exists) { pref = list[i]; break; }
+    }
+    if (!pref) {
+      for (var j = 0; j < list.length; j++) {
+        if (list[j] && list[j].exists) { pref = list[j]; break; }
+      }
+    }
+    if (!pref) pref = list[0] || null;
+    return pref ? pref.name : '';
+  }
+
+  async function loadPrompts(quiet) {
+    if (state.loading.prompts) return;
+    state.loading.prompts = true;
+    if (!quiet && !state.loaded.prompts) $('prompts-body').innerHTML = '<div class="loading">加载中…</div>';
+    try {
+      var d = await api('/api/admin/prompts');
+      state.prompts = d;
+      state.loaded.prompts = true;
+      clearErr('prompts');
+      markUpdated();
+      var files = Array.isArray(d.files) ? d.files : [];
+      var keep = !!(state.promptName && files.some(function (x) { return x && x.name === state.promptName; }));
+      if (!keep) {
+        state.promptName = pickDefaultPrompt(files);
+        state.promptSaveResult = null;
+        state.promptDirty = false;
+        if (state.promptName) await fetchPromptDoc(state.promptName, true);
+        else { state.promptDoc = null; state.promptText = ''; state.promptBaseline = ''; }
+      } else if (state.promptDirty && quiet) {
+        toast('提示词有未保存改动，已保留编辑器内容', 'warn');
+      } else if (!state.promptDirty && (!state.promptDoc || state.promptDoc.name !== state.promptName)) {
+        await fetchPromptDoc(state.promptName, true);
+      }
+      renderPrompts();
+    } catch (e) {
+      if (!(e && e.status === 401)) {
+        showErr('prompts', e);
+        if (!state.loaded.prompts) {
+          $('prompts-body').innerHTML = '<div class="empty">提示词列表加载失败：' + esc((e && e.message) || '') + '</div>';
+        }
+      }
+    } finally {
+      state.loading.prompts = false;
+    }
+  }
+
+  async function fetchPromptDoc(name, silent) {
+    try {
+      var d = await api(promptUrl(name), { timeout: 30000 });
+      if (!d || d.ok === false) throw new Error((d && (d.error || d.message)) || '读取失败');
+      state.promptDoc = d;
+      state.promptText = typeof d.content === 'string' ? d.content : '';
+      state.promptBaseline = state.promptText;
+      state.promptDirty = false;
+      if (d.name) state.promptName = d.name;
+      return true;
+    } catch (e) {
+      if (!(e && e.status === 401) && !silent) toast('读取提示词失败：' + ((e && e.message) || ''), 'bad');
+      state.promptDoc = null;
+      state.promptText = '';
+      state.promptBaseline = '';
+      state.promptDirty = false;
+      return false;
+    }
+  }
+
+  function promptTag(f) {
+    if (!f || f.exists === false) return tag('文件缺失', 'bad');
+    return f.active ? tag('生效中', 'ok') : tag('未接入', 'warn');
+  }
+
+  function renderPrompts() {
+    var d = state.prompts;
+    var el = $('prompts-body');
+    if (!d) { el.innerHTML = '<div class="loading">加载中…</div>'; return; }
+    if (d.dirConfigured === false) {
+      el.innerHTML = '<div class="empty">' + esc(d.note || '未配置提示词目录（paths.personaDir / NORI_PERSONA_DIR），没有提示词可编辑。') + '</div>';
+      return;
+    }
+    var files = Array.isArray(d.files) ? d.files : [];
+    var html = '<div class="banner info" style="margin-bottom:12px">'
+      + '<span class="b-title">提示词目录</span><span class="mono">' + esc(d.personaDir || '—') + '</span>'
+      + '<span class="mono">/prompts/public</span><br>'
+      + esc(d.note || '')
+      + '</div>';
+    html += '<div class="prompt-layout"><div class="prompt-list">';
+    if (!files.length) {
+      html += '<div class="empty">没有可编辑的提示词文件。</div>';
+    } else {
+      html += files.map(function (x) {
+        var on = x.name === state.promptName;
+        return '<button class="prompt-item' + (on ? ' active' : '') + '" type="button" data-prompt-act="pick" data-prompt-name="' + esc(x.name) + '"'
+          + (on ? ' aria-current="true"' : '') + '>'
+          + '<span class="p-role">' + esc(x.role || x.name) + ' ' + promptTag(x) + '</span>'
+          + '<span class="p-name">' + esc(x.name) + '</span>'
+          + '<span class="p-meta">' + (x.exists ? esc(fmtBytes(x.bytes)) + (x.modifiedAt ? ' · ' + esc(x.modifiedAt) : '') : '文件不存在') + '</span>'
+          + '</button>';
+      }).join('');
+    }
+    html += '</div><div class="prompt-editor" id="prompt-editor">';
+    if (!state.promptDoc) {
+      html += '<div class="empty">' + (state.promptName ? '未能读取 ' + esc(state.promptName) : '请选择左侧文件')
+        + '。<br><button class="btn small" type="button" data-prompt-act="reload">重新读取</button></div>';
+    } else {
+      var doc = state.promptDoc;
+      html += '<h3>' + esc(doc.role || doc.name) + ' <span class="mono">' + esc(doc.name) + '</span> '
+        + promptTag({ exists: true, active: doc.active }) + '</h3>'
+        + '<p class="p-note">' + esc(doc.note || '') + '</p>';
+      if (doc.active === false) {
+        html += '<div class="banner" style="margin-bottom:10px"><span class="b-title">当前 Java 未加载此文件</span>'
+          + '保存后对对话暂无影响，接入后才生效。</div>';
+      }
+      if (state.promptSaveResult) {
+        var r = state.promptSaveResult;
+        html += '<div class="result-box" style="margin-bottom:10px"><div class="r-title">上次保存结果</div>'
+          + esc(r.message || '已保存') + '<br>'
+          + '文件：<span class="mono">' + esc(r.name || '') + '</span> · ' + esc(fmtBytes(r.bytes)) + '<br>'
+          + (r.backup ? '备份：<span class="mono">' + esc(r.backup) + '</span>' : '没有生成备份（保存前文件不存在）')
+          + '<br>' + (r.liveApplied ? tag('已立即生效', 'ok') : tag('未立即生效', 'warn'))
+          + '</div>';
+      }
+      html += '<div class="prompt-meta">'
+        + '<span id="prompt-chars">' + esc(num(state.promptText.length)) + ' 字符</span>'
+        + '<span>修改时间：' + esc(doc.modifiedAt || '—') + '</span>'
+        + '<span id="prompt-dirty">' + (state.promptDirty ? '<span class="p-dirty">● 有未保存改动</span>' : '<span class="p-clean">已保存</span>') + '</span>'
+        + '</div>'
+        + '<textarea id="prompt-text" spellcheck="false" aria-label="' + esc(doc.name) + ' 内容">' + esc(state.promptText) + '</textarea>'
+        + '<div class="prompt-tools">'
+        + '<button class="btn primary" type="button" data-prompt-act="save">保存</button>'
+        + '<button class="btn small ghost" type="button" data-prompt-act="reload">重新加载（丢弃未保存改动）</button>'
+        + '<span class="small muted">保存前自动备份旧文件</span>'
+        + '</div>'
+        + '<div class="small muted">POST ' + esc(promptUrl(doc.name)) + '</div>';
+    }
+    html += '</div></div>';
+    el.innerHTML = html;
+    var ta = $('prompt-text');
+    if (ta) ta.addEventListener('input', onPromptInput);
+  }
+
+  function onPromptInput() {
+    var ta = $('prompt-text');
+    if (!ta) return;
+    state.promptText = ta.value;
+    state.promptDirty = ta.value !== state.promptBaseline;
+    var chars = $('prompt-chars');
+    if (chars) chars.textContent = num(ta.value.length) + ' 字符';
+    var dirty = $('prompt-dirty');
+    if (dirty) {
+      dirty.innerHTML = state.promptDirty
+        ? '<span class="p-dirty">● 有未保存改动</span>'
+        : '<span class="p-clean">已保存</span>';
+    }
+  }
+
+  function promptPick(name) {
+    if (!name || name === state.promptName) return;
+    if (state.promptDirty) {
+      openModal({
+        title: '切换提示词文件',
+        sub: '当前 ' + state.promptName + ' 有未保存改动',
+        lines: ['切换后会丢弃编辑器里未保存的改动；已保存到磁盘的内容不受影响。'],
+        confirmLabel: '丢弃并切换',
+        danger: true,
+        onConfirm: async function () { await switchPrompt(name); }
+      });
+      return;
+    }
+    switchPrompt(name);
+  }
+
+  async function switchPrompt(name) {
+    state.promptName = name;
+    state.promptSaveResult = null;
+    await fetchPromptDoc(name);
+    renderPrompts();
+  }
+
+  async function doPromptReload() {
+    if (!state.promptName) return;
+    state.promptSaveResult = null;
+    await fetchPromptDoc(state.promptName);
+    renderPrompts();
+  }
+
+  function promptReload() {
+    if (!state.promptName) return;
+    if (state.promptDirty) {
+      openModal({
+        title: '重新加载提示词',
+        sub: state.promptName,
+        lines: ['会用磁盘上的内容覆盖编辑器，当前未保存的改动将被丢弃。'],
+        confirmLabel: '丢弃并重新加载',
+        danger: true,
+        onConfirm: async function () { await doPromptReload(); }
+      });
+      return;
+    }
+    doPromptReload();
+  }
+
+  function promptSave() {
+    var doc = state.promptDoc;
+    if (!doc || !state.promptName) { toast('没有选中的提示词文件，未保存', 'bad'); return; }
+    if (!state.promptDirty) { toast('没有改动，未保存'); return; }
+    var empty = state.promptText.trim() === '';
+    var lines = empty
+      ? ['内容为空：保存后该提示词文件将变成空文件，对话可能失去对应设定；除非确实要清空，请先取消。',
+         '保存前会在同目录自动备份旧文件（' + doc.name + '.before-admin-prompt-<时间戳>）。',
+         '若文件处于「生效中」且当前有登录账号，保存后会尝试立即生效。']
+      : ['保存前会在同目录自动备份旧文件（' + doc.name + '.before-admin-prompt-<时间戳>）。',
+         '只覆盖 ' + doc.name + '，不会动其他提示词文件。',
+         '若文件处于「生效中」且当前有登录账号，保存后会尝试立即生效；否则在下次登录或重启后生效。'];
+    openModal({
+      title: '保存提示词 ' + doc.name,
+      sub: 'POST ' + promptUrl(doc.name),
+      lines: lines,
+      requireText: empty ? '清空' : null,
+      confirmLabel: empty ? '清空并保存' : '保存并覆盖',
+      danger: true,
+      onConfirm: async function () { await savePrompt(); }
+    });
+  }
+
+  async function savePrompt() {
+    var name = state.promptName;
+    if (!name) return;
+    var content = state.promptText;
+    var oldDoc = state.promptDoc;
+    var r;
+    try {
+      r = await api(promptUrl(name), { method: 'POST', body: { content: content }, timeout: 30000 });
+      if (!r || r.ok === false) throw new Error((r && (r.error || r.message)) || '保存失败');
+    } catch (e) {
+      if (!(e && e.status === 401)) toast('保存失败：' + ((e && e.message) || ''), 'bad');
+      throw e;
+    }
+    state.promptSaveResult = r;
+    var ok = await fetchPromptDoc(name, true);
+    if (!ok && oldDoc) {
+      state.promptDoc = {
+        name: oldDoc.name, role: oldDoc.role, active: oldDoc.active, note: oldDoc.note,
+        bytes: r.bytes, modifiedAt: oldDoc.modifiedAt, content: content
+      };
+      state.promptText = content;
+      state.promptBaseline = content;
+      state.promptDirty = false;
+    }
+    renderPrompts();
+    var msg = r.message || '已保存';
+    if (r.backup) msg += '\n备份：' + r.backup;
+    toast(msg, r.liveApplied ? undefined : 'warn');
+  }
+
+  // ── 事件绑定与启动 ────────────────────────────────────────────
+  function bindStaticEvents() {
+    $('login-form').addEventListener('submit', doLogin);
+    $('btn-logout').addEventListener('click', doLogout);
+    $('btn-refresh').addEventListener('click', function () {
+      var btn = $('btn-refresh');
+      withBusy(btn, function () {
+        return refreshCurrent().then(function () { toast('已刷新'); });
+      });
+    });
+
+    // 账户列表筛选
+    $('acc-search').addEventListener('input', function () {
+      state.filter.q = this.value || '';
+      if (state.loaded.accounts) renderAccounts();
+    });
+    $('acc-filter').addEventListener('change', function () {
+      state.filter.kind = this.value || 'all';
+      if (state.loaded.accounts) renderAccounts();
+    });
+    $('acc-reload').addEventListener('click', function () {
+      withBusy($('acc-reload'), function () { return loadAccounts(true); });
+    });
+
+    // 旧布局迁移
+    $('mig-check').addEventListener('click', function () {
+      withBusy($('mig-check'), function () {
+        return doMigrate(true).then(function (res) {
+          if (res && res.needed) toast('dry-run：需要迁移，详见下方计划', 'warn');
+          else toast('dry-run：检查完成');
+        });
+      });
+    });
+    $('mig-apply').addEventListener('click', function () {
+      openModal({
+        title: '执行旧布局迁移',
+        sub: 'POST /api/admin/accounts/migrate?dry=0',
+        lines: [
+          '后端会先做全量备份，再把旧 accounts 布局迁到新布局（dry-run 不会执行）。',
+          '迁移期间最好没有玩家在线；活动账户建议先退出或解除活动锁。',
+          '结果会显示在页面「旧布局迁移」卡片里：备份目录、迁移计划与 warnings。',
+          '建议先点「检查（dry-run）」看清计划再执行。'
+        ],
+        requireText: 'MIGRATE',
+        confirmLabel: '执行迁移',
+        danger: true,
+        onConfirm: async function () {
+          var res = await doMigrate(false);
+          toast(res && res.applied ? '迁移已执行' : '迁移请求完成', 'warn');
+        }
+      });
+    });
+
+    // 重新读取按钮
+    $('peek-reload').addEventListener('click', function () {
+      withBusy($('peek-reload'), function () { return loadPeek(true); });
+    });
+    $('config-reload').addEventListener('click', function () {
+      withBusy($('config-reload'), function () { return loadConfig(true); });
+    });
+    $('mods-reload').addEventListener('click', function () {
+      withBusy($('mods-reload'), function () { return loadMods(true); });
+    });
+    $('ai-reload').addEventListener('click', function () {
+      withBusy($('ai-reload'), function () { return loadAi(true); });
+    });
+    $('prompts-reload').addEventListener('click', function () {
+      withBusy($('prompts-reload'), function () { return loadPrompts(true); });
+    });
+
+    // 配置搜索
+    $('cfg-search').addEventListener('input', function () {
+      state.cfgSearch = this.value || '';
+      if (state.loaded.config) renderConfigTree();
+    });
+
+    // 抽屉 / 弹层
+    $('drawer-close').addEventListener('click', function () { closeDrawer(); });
+    $('drawer-layer').addEventListener('mousedown', function (e) {
+      if (e.target === $('drawer-layer')) closeDrawer();
+    });
+    $('modal-close').addEventListener('click', function () { if (!state.modalBusy) closeModal(); });
+    $('modal-cancel').addEventListener('click', function () { if (!state.modalBusy) closeModal(); });
+    $('modal-ok').addEventListener('click', modalConfirm);
+    $('modal-require').addEventListener('input', modalRequireCheck);
+    $('modal-require').addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        if (!$('modal-ok').disabled) modalConfirm();
+      }
+    });
+    $('modal-layer').addEventListener('mousedown', function (e) {
+      if (e.target === $('modal-layer') && !state.modalBusy) closeModal();
+    });
+
+    // 全局事件委托：data-act / data-op
+    document.addEventListener('click', function (e) {
+      var t = e.target;
+      if (!t || !t.closest) return;
+      var opBtn = t.closest('[data-op]');
+      if (opBtn) {
+        e.preventDefault();
+        var action = opBtn.getAttribute('data-op');
+        if (action) runOp(action);
+        return;
+      }
+      var promptBtn = t.closest('[data-prompt-act]');
+      if (promptBtn) {
+        e.preventDefault();
+        var promptAct = promptBtn.getAttribute('data-prompt-act');
+        if (promptAct === 'pick') promptPick(promptBtn.getAttribute('data-prompt-name') || '');
+        else if (promptAct === 'save') promptSave();
+        else if (promptAct === 'reload') promptReload();
+        return;
+      }
+      var aiBtn = t.closest('[data-ai-act]');
+      if (aiBtn) {
+        e.preventDefault();
+        var aiAct = aiBtn.getAttribute('data-ai-act');
+        if (aiAct === 'save') saveAi(aiBtn);
+        else if (aiAct === 'test-llm') testAiLlm(aiBtn);
+        else if (aiAct === 'test-tts') testAiTts(aiBtn);
+        else if (aiAct === 'reload') { state.aiOverridden = []; state.aiBackup = ''; withBusy(aiBtn, function () { return loadAi(true); }); }
+        return;
+      }
+      var btn = t.closest('[data-act]');
+      if (!btn) return;
+      var act = btn.getAttribute('data-act');
+      var uuid = btn.getAttribute('data-uuid') || '';
+      var email = btn.getAttribute('data-email') || '';
+      if (act === 'refresh-all') {
+        e.preventDefault();
+        refreshAllFromButton(btn);
+      } else if (act === 'unlock') {
+        e.preventDefault();
+        unlockModal();
+      } else if (act === 'account-backup') {
+        e.preventDefault();
+        doBackupAccount(btn, uuid);
+      } else if (act === 'account-archive') {
+        e.preventDefault();
+        archiveAccountModal(uuid, email);
+      } else if (act === 'account-delete') {
+        e.preventDefault();
+        deleteSaveModal(uuid, email);
+      } else if (act === 'account-erase') {
+        e.preventDefault();
+        eraseMemoryModal(uuid, email);
+      } else if (act === 'acc-clear-filter') {
+        e.preventDefault();
+        state.filter = { q: '', kind: 'all' };
+        $('acc-search').value = '';
+        $('acc-filter').value = 'all';
+        if (state.loaded.accounts) renderAccounts();
+        $('acc-search').focus();
+      } else if (act === 'drawer-reload') {
+        e.preventDefault();
+        $('drawer-body').innerHTML = '<div class="loading">读取账户详情…</div>';
+        if (uuid) loadDetail(uuid);
+      }
+    });
+
+    // 键盘 Esc
+    document.addEventListener('keydown', function (e) {
+      if (e.key !== 'Escape') return;
+      if (!$('modal-layer').hidden) {
+        if (!state.modalBusy) closeModal();
+        e.preventDefault();
+      } else if (!$('drawer-layer').hidden) {
+        closeDrawer();
+        e.preventDefault();
+      }
+    });
+
+    window.addEventListener('hashchange', route);
+    document.addEventListener('visibilitychange', function () {
+      syncPolling();
+      if (!document.hidden && state.authenticated && state.view === 'overview') loadOverview(true);
+    });
+  }
+
+  // 启动
+  boot();
+
+
+})();
 </script>
 </body>
 </html>

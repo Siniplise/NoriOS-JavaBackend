@@ -157,9 +157,9 @@ public class AccountSaveController {
                         life.seq(), List.copyOf(life.facts())),
                 SaveGame.Script.from(script),
                 speech,
-                // 记忆不在存档里：只留一句指路（按用户决定，记忆仍归 25503）
-                new SaveGame.PersonaRef(loaded.config().upstreams().persona(), "",
-                        "记忆归人格服务统一持有，本存档只含 world 与 fact",
+                // E9：人格/记忆由本进程按账户持有（accounts/<uuid>/persona/state.json），存档里只留指针
+                new SaveGame.PersonaRef("in-process", "",
+                        "记忆归本进程人格（按账户）持有，本存档只含 world 与 fact",
                         store.profile(uuid).map(AccountStore.Profile::memoryId).orElse(null)));
     }
 

@@ -192,6 +192,34 @@ public class LocalStaticHandler {
     }
 
     /**
+     * 页面类请求的 SPA 兜底：上游不可用时退回前端入口 `index.html`。
+     *
+     * <p>官方 exe 对未知路径（例如浏览器页面里的 `/door`）本来就回 index.html，
+     * 前端再按 URL 去拉 `browser_page` 工件。这里照同样的语义 —— 不 502，让 SPA 接管。
+     */
+    public Mono<Boolean> serveSpaFallback(ServerWebExchange exchange) {
+        if (!enabled()) {
+            return Mono.just(false);
+        }
+        Path index = root.resolve("index.html");
+        if (!Files.isRegularFile(index)) {
+            return Mono.just(false);
+        }
+        byte[] body;
+        try {
+            body = Files.readAllBytes(index);
+        } catch (IOException e) {
+            log.warn("static: 读不了 SPA 入口 {}: {}", index, e.toString());
+            return Mono.just(false);
+        }
+        ServerHttpResponse response = exchange.getResponse();
+        response.setStatusCode(org.springframework.http.HttpStatus.OK);
+        response.getHeaders().setContentType(org.springframework.http.MediaType.TEXT_HTML);
+        response.getHeaders().setCacheControl("no-cache");
+        return response.writeWith(Mono.just(response.bufferFactory().wrap(body))).thenReturn(true);
+    }
+
+    /**
      * 尝试本地返回。
      *
      * @return 已处理返回 {@code true}；**没法处理返回 {@code false}**（调用方回退反代）。

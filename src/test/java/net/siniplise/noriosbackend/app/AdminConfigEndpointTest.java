@@ -3,6 +3,7 @@ package net.siniplise.noriosbackend.app;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.time.Duration;
+import java.util.Map;
 import net.siniplise.noriosbackend.config.ConfigLoader;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -25,6 +26,8 @@ class AdminConfigEndpointTest {
         ConfigLoader.Loaded loaded = ConfigLoader.load();
 
         SpringApplication app = NoriBackendApplication.newApplication(loaded);
+        // 管理端默认要登录（AdminAuthFilter）；这个冒烟只验证端点能答，显式关掉鉴权。
+        app.setDefaultProperties(Map.of("NORI_ADMIN_AUTH", "off"));
         // 随机端口：测试不抢占开发端口。必须走命令行参数——这台机器的环境里有 SERVER__PORT=8942，
         // 默认属性会被环境变量压过去（见 NoriBackendApplication#withConfigPort 的说明）
         try (ConfigurableApplicationContext context = app.run("--server.port=0")) {

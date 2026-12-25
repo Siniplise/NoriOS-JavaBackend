@@ -184,6 +184,21 @@ class LocalArcadeWebSocketTest {
     }
 
     @Test
+    @DisplayName("reset_my_web_world：未登录回 error(unauthenticated)，不假装重置成功")
+    void resetWorldWithoutLoginIsRejected() {
+        LocalArcadeWebSocket ws = new LocalArcadeWebSocket();
+        List<String> replies = new ArrayList<>();
+        ws.dispatch("""
+                {"type":"reset_my_web_world"}
+                """, "grant-1", replies::add);
+
+        JsonNode err = json(replies.get(0));
+        assertThat(err.path("type").asString()).isEqualTo("error");
+        assertThat(err.path("code").asString()).isEqualTo("unauthenticated");
+        assertThat(err.path("worldId").asString()).isNotEmpty();
+    }
+
+    @Test
     @DisplayName("护栏归属：manifold.web=player，其余=ui")
     void fenceIds() {
         assertThat(LocalArcadeWebSocket.fenceIdFor("manifold.web")).isEqualTo("player");

@@ -7,6 +7,7 @@ import java.util.function.Supplier;
 import net.siniplise.noriosbackend.config.ConfigLoader;
 import net.siniplise.noriosbackend.config.NoriConfig;
 import net.siniplise.noriosbackend.persona.game.PersonaGameTurn;
+import net.siniplise.noriosbackend.persona.game.PersonaStateGameAffect;
 import net.siniplise.noriosbackend.persona.llm.LlmClient;
 import net.siniplise.noriosbackend.persona.prompt.PromptBuilder;
 import net.siniplise.noriosbackend.persona.prompt.PromptText;
@@ -210,7 +211,7 @@ public class PersonaGameController {
 
         Runnable persist = store::save;
         PersonaGameTurn built = new PersonaGameTurn(state, persona,
-                request -> client.chat(request).block(), persist, null,
+                request -> client.chat(request).block(), persist, new PersonaStateGameAffect(state, persist),
                 PersonaGameTurn.Settings.fromEnv(System::getenv));
         log.info("persona-game: 就绪（budget={}ms, personaBrief={}, gameMemory={}）",
                 built.settings().budgetMs(), built.settings().personaBrief(), built.settings().gameMemory());

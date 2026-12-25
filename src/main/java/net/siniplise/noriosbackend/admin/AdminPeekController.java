@@ -7,8 +7,11 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import net.siniplise.noriosbackend.app.SessionRuntime;
 import net.siniplise.noriosbackend.config.ConfigLoader;
 import net.siniplise.noriosbackend.obs.logging.Critical;
+import net.siniplise.noriosbackend.persona.prompt.StandardMemory;
+import net.siniplise.noriosbackend.save.AccountStore;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
@@ -27,10 +30,11 @@ import tools.jackson.databind.json.JsonMapper;
  *
  * <h2>数据来源与优先级</h2>
  * <ol>
- *   <li><b>线上 {@code 25503/state}</b> —— 最权威（就是正在跑的那份内存）；</li>
+ *   <li><b>当前活动账户的 {@code accounts/<uuid>/persona/state.json}</b> —— 账户 × 世界 1:1 之后，
+ *       这才是正在生效的那份人格；</li>
  *   <li>人格目录里的文件 —— 只在配置了 {@code paths.personaDir} 时才读，用来回答
- *       "她在读哪份人格 / 标准记忆有多少字"（这些不在 {@code /state} 里）；</li>
- *   <li>都没有 ⇒ 相关字段返回 {@code null}，页面显示"未配置"，**不编造**。</li>
+ *       "她在读哪份人格 / 标准记忆有多少字"（这些不在 state 里）；</li>
+ *   <li>都没有（未登录 / 账户还没有对话）⇒ 相关字段返回 {@code null}，页面显示"未登录"或空态，**不编造**。</li>
  * </ol>
  *
  * <h2>为什么不把整份 {@code /state} 直接转给页面</h2>
@@ -67,13 +71,19 @@ public class AdminPeekController {
     private static final int MAX_WORKING = 10;
 
     private final ConfigLoader.Loaded loaded;
+    private final AccountStore store;
+    private final SessionRuntime session;
     private final java.net.http.HttpClient http = java.net.http.HttpClient.newBuilder()
             .connectTimeout(java.time.Duration.ofMillis(600))
             .followRedirects(java.net.http.HttpClient.Redirect.NEVER)
             .build();
 
-    public AdminPeekController(ObjectProvider<ConfigLoader.Loaded> configProvider) {
+    public AdminPeekController(ObjectProvider<ConfigLoader.Loaded> configProvider,
+                               ObjectProvider<AccountStore> storeProvider,
+                               ObjectProvider<SessionRuntime> sessionProvider) {
         this.loaded = configProvider.getIfAvailable(ConfigLoader::load);
+        this.store = storeProvider.getIfAvailable();
+        this.session = sessionProvider.getIfAvailable();
     }
 
     /** 面板要的全部数据（一次取完，避免页面连打四个请求）。 */
@@ -90,25 +100,42 @@ public class AdminPeekController {
     }
 
     private Peek collect() {
-        String base = loaded.config().upstreams().persona();
-        JsonNode health = getJson(base + "/health");
-        JsonNode state = getJson(base + "/state");
-        boolean up = health != null;
+        // 数据源：当前活动账户的 persona/state.json（账户 × 世界 1:1）。
+        // 25503 的 /state 只对应旧全局人格，已经不再代表某个账户，这里不再访问。
+        String uuid = session == null ? null : session.activeAccount();
+        Path accountState = null;
+        JsonNode state = null;
+        if (uuid != null && store != null) {
+            accountState = store.personaStateFile(uuid);
+            if (Files.isRegularFile(accountState)) {
+                state = readJson(accountState);
+            }
+        }
+        boolean up = state != null;
+        JsonNode health = up ? synthesizeHealth(state) : null;
 
         String dirConfig = loaded.config().paths().personaDir();
         Path dir = (dirConfig == null || dirConfig.isBlank()) ? null : Path.of(dirConfig);
-        String note = null;
+        String note;
+        if (uuid == null) {
+            note = "当前没有活动账户（未登录）。人格状态按账户存放（accounts/<uuid>/persona/state.json），登录后这里会直接显示该账户的数据。";
+        } else if (state == null) {
+            note = "活动账户 " + uuid + " 还没有人格状态文件（" + accountState + "）；玩家首次对话后会自动生成。";
+        } else {
+            note = "数据来源：账户人格文件 " + accountState + "（不再读取 25503 /state）。";
+        }
         if (dir == null) {
-            note = "未配置 paths.personaDir（或环境变量 NORI_PERSONA_DIR）⇒ "
-                    + "只看线上 /state，「她在读哪份人格 / 标准记忆多少字」读不到。";
+            note += " 未配置 paths.personaDir（或环境变量 NORI_PERSONA_DIR）⇒ 只看账户人格，"
+                    + "「她在读哪份人格 / 标准记忆多少字」读不到。";
         } else if (!Files.isDirectory(dir)) {
-            note = "paths.personaDir 指向的目录不存在：" + dir + " ⇒ 只显示线上状态。";
+            note += " paths.personaDir 指向的目录不存在：" + dir + " ⇒ 只显示账户人格状态。";
             dir = null;
         }
 
         PersonaSlot slot = dir == null ? PersonaSlot.EMPTY : readPersonaSlot(dir);
-        String standardFile = health == null ? null
-                : textOrNull(health.get("stdFile"));
+        int act = state == null ? 0 : state.path("act").asInt(0);
+        String standardFile = (dir == null || state == null) ? null
+                : StandardMemory.fromEnv(dir).standardFileFor(act).getFileName().toString();
         long standardChars = 0;
         if (dir != null && standardFile != null) {
             Path f = dir.resolve("prompts").resolve("public").resolve(standardFile);
@@ -122,7 +149,7 @@ public class AdminPeekController {
         return new Peek(
                 System.currentTimeMillis(),
                 up,
-                trim(health),
+                up ? health : null,
                 trim(state),
                 dir == null ? null : dir.toString(),
                 slot.file(),
@@ -133,6 +160,28 @@ public class AdminPeekController {
                 contract,
                 contract == null ? 0 : countItems(contract),
                 note);
+    }
+
+    private JsonNode synthesizeHealth(JsonNode state) {
+        var out = MAPPER.createObjectNode();
+        out.put("ok", true);
+        out.put("source", "account-persona");
+        String model = loaded.config().llm().model();
+        out.put("model", model == null || model.isBlank() ? "—" : model.trim());
+        out.put("turns", state.path("turns").asLong(0));
+        out.put("act", state.path("act").asInt(0));
+        out.put("memories", sizeOf(state.get("memories")));
+        out.put("links", sizeOf(state.get("links")));
+        return out;
+    }
+
+    private static JsonNode readJson(Path file) {
+        try {
+            return MAPPER.readTree(Files.readString(file, StandardCharsets.UTF_8));
+        } catch (IOException | RuntimeException e) {
+            log.error(Critical.CRITICAL, "admin: 读取账户人格文件失败 " + file, e);
+            return null;
+        }
     }
 
     // ── 线上 ──────────────────────────────────────────────────────────────

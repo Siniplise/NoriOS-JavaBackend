@@ -260,7 +260,7 @@ PromptBlocks 10、PromptBuilder 7、StandardMemory 7、Consolidator 10）。
 3. 自答模式丢掉了 `ChatGate` 的摸头/摸尾巴固定台词（`PersonaService` 没有等价分支）。
 4. 自答模式的 `usage` 恒 0（见 `docs/WaitingTest.md` H15）。
 
-### 8.6 S5 清单：删 25503 要动哪些地方（未执行，等实测）
+### 8.6 S5 清单：删 25503 要动哪些地方（2026-12-25 已执行，见 §8.7）
 
 现在默认仍是"转发 25503"，所以下面每一处都还在用。切默认之前先跑够一轮真实使用，
 然后按这个顺序改（从外到内，每步都能单独回滚）：
@@ -281,3 +281,10 @@ PromptBlocks 10、PromptBuilder 7、StandardMemory 7、Consolidator 10）。
 `app/SessionConfig` 的装配、`game/HttpGameBrain` 的 `game-turn`。
 
 **不建议一次全删**：先跑 `self-chat=true` 一周，再删脚本；否则出问题连回退路径都没了。
+
+### 8.7 S5 实施状态（2026-12-25，E9 已执行）
+
+- 已做：新增 `persona/LocalPersonaClient`（默认 `nori.persona.client=local`，进程内调 `PersonaStateController` 的 `/nori-scriptline` / `/act` / `/game-note`，与对话共用 `PersonaService.locked` 锁）；`HttpPersonaClient` 改为 `nori.persona.client=http` 才装配（回退开关）；`nori-backend.json` 的 `upstreams.persona` 默认空；`tools/start-all.sh` 删除 25503 段；`AdminConfigController` 健康项改「人格（进程内）」；启动日志与 `AccountSaveController` 文案改 in-process；`AdminOpsController` 删除访问 25503 的死代码。
+- 未做/遗留：`chat/NoriChatController` 与 `PersonaChatController` 的默认切换未动（对话默认仍看 `nori.persona.self-chat` 开关）；`data/nori-memory.db` 仍由 `SqliteScriptStateStore` 建立（全局诊断/旧状态库，行情独立于账户存档）；`AdminPeekController` 已改读账户人格，不再访问 25503。
+- 验证：全量测试 894/0/51；4302 隔离实例剧情回放 96/96，日志 0 次 25503 连接、无相关 WARN。
+

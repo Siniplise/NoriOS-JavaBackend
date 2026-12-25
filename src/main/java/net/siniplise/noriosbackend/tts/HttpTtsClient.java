@@ -33,8 +33,9 @@ public class HttpTtsClient implements TtsClient {
     private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(3);
     private static final Duration RESPONSE_TIMEOUT = Duration.ofSeconds(30);
 
-    private final URI endpoint;
-    private final String defaultVoice;
+    // 管理页 AI/TTS 配置热重载：保存后重新指向新的桥地址/默认音色
+    private volatile URI endpoint;
+    private volatile String defaultVoice;
     private final WebClient client;
 
     /** 生产装配：从配置读外部桥地址与默认音色（provider=http 的回退路径）。 */
@@ -43,9 +44,14 @@ public class HttpTtsClient implements TtsClient {
     }
 
     public HttpTtsClient(String ttsBaseUrl, String defaultVoice) {
+        this.client = WebClient.builder().build();
+        reload(ttsBaseUrl, defaultVoice);
+    }
+
+    /** 热重载（管理页保存 AI/TTS 配置后调用）：桥地址与默认音色。 */
+    public synchronized void reload(String ttsBaseUrl, String defaultVoice) {
         this.endpoint = URI.create(ttsBaseUrl.replaceAll("/+$", "") + "/tts");
         this.defaultVoice = defaultVoice;
-        this.client = WebClient.builder().build();
         log.info("tts: 外部桥合成端点 {}（provider=http）", endpoint);
     }
 

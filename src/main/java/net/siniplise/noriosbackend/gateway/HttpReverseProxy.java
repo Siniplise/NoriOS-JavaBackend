@@ -128,6 +128,12 @@ public class HttpReverseProxy implements WebFilter, Ordered {
                 || path.startsWith("/admin/") || path.equals("/error")) {
             return chain.filter(exchange);
         }
+        // 浏览器会自己请求站点图标：本地没有图标文件，也不该把它转给上游 4174
+        // （那会在日志里留下一条无意义的转发失败）。直接回 204。
+        if ("/favicon.ico".equals(path)) {
+            exchange.getResponse().setStatusCode(HttpStatus.NO_CONTENT);
+            return exchange.getResponse().setComplete();
+        }
         // 自有端点交给注解控制器；没实现的会自然 404（比 501 更贴近"路径不存在"的真相）
         if (isOwnEndpoint(path)) {
             return chain.filter(exchange);
@@ -151,7 +157,8 @@ public class HttpReverseProxy implements WebFilter, Ordered {
 
     /** 本地 arcade 模式下由 {@code LocalArcadeController} 应答的路径。 */
     static boolean isLocalArcadePath(String path) {
-        return "/api/arcade/ws-ticket".equals(path) || "/api/entry-status".equals(path);
+        return "/api/arcade/ws-ticket".equals(path) || "/api/entry-status".equals(path)
+                || "/api/query".equals(path);
     }
 
     private Mono<Void> forward(ServerWebExchange exchange) {
@@ -185,9 +192,44 @@ public class HttpReverseProxy implements WebFilter, Ordered {
                 })
                 .onErrorResume(error -> {
                     log.error("gateway: 转发 {} 失败: {}", target, error.toString());
+                    // 上游不在时，页面类 GET 退回前端入口（官方 exe 对未知路径也这么回）：
+                    // 浏览器页面里的 `/door` 之类导航打到我们这里，不能 502，要让 SPA 接管。
+                    LocalStaticHandler local = staticHandler == null ? null : staticHandler.getIfAvailable();
+                    if (local != null && isSpaFallback(request)) {
+                        return local.serveSpaFallback(exchange)
+                                .flatMap(served -> served
+                                        ? Mono.empty()
+                                        : fail(exchange, HttpStatus.BAD_GATEWAY,
+                                                "{\"error\":\"upstream unreachable\",\"upstream\":\"" + upstream + "\"}"));
+                    }
                     return fail(exchange, HttpStatus.BAD_GATEWAY,
                             "{\"error\":\"upstream unreachable\",\"upstream\":\"" + upstream + "\"}");
                 });
+    }
+
+    /**
+     * 页面类请求（浏览器导航/SPA 路由）判断：上游失败时走 SPA 兜底，不回 502。
+     *
+     * <p>排除 `/api/`、`/webAssets/`、`/nori-`、`/_mods/`：这些是接口或资源，不能拿 index.html 顶。
+     * 带扩展名且 `Accept` 不是 HTML 的也排除（下载/媒体继续走反代失败）。
+     */
+    static boolean isSpaFallback(ServerHttpRequest request) {
+        HttpMethod method = request.getMethod();
+        if (method != HttpMethod.GET && method != HttpMethod.HEAD) {
+            return false;
+        }
+        String path = request.getURI().getRawPath();
+        if (path == null || path.isEmpty()) {
+            return false;
+        }
+        if (path.startsWith("/api/") || path.startsWith("/webAssets/")
+                || path.startsWith("/nori-") || path.startsWith("/_mods/")) {
+            return false;
+        }
+        int dot = path.lastIndexOf('.');
+        boolean hasExtension = dot > path.lastIndexOf('/');
+        String accept = request.getHeaders().getFirst("Accept");
+        return !hasExtension || (accept != null && accept.contains("text/html"));
     }
 
     /**

@@ -28,10 +28,14 @@ class WorldGenControllerTest {
     }
 
     private static WorldGenController controller(Path packPath) {
-        Path p = packPath;
+        return controller(packPath, "w-test@1");
+    }
+
+    /** 给一份固定的世界印记（w-<uuid>@<epoch>），模拟“已登录某账号第 N 代世界”。 */
+    private static WorldGenController controller(Path packPath, String stamp) {
         // 借用公开构造器：用 withWorldPack 造一份只改了路径的配置
         ConfigLoader.Loaded base = ConfigLoader.load();
-        return new WorldGenController(withPack(base, p));
+        return new WorldGenController(withPack(base, packPath), () -> stamp);
     }
 
     private static ConfigLoader.Loaded withPack(ConfigLoader.Loaded loaded, Path pack) {
@@ -47,15 +51,36 @@ class WorldGenControllerTest {
     }
 
     @Test
-    @DisplayName("读得到 T0_ms ⇒ 返回 {gen,t0,mt}，gen 用 t0")
+    @DisplayName("读得到 T0_ms ⇒ 返回 {gen,t0,mt}，gen = t0 + 账号世界印记的稳定偏移")
     void readsT0(@TempDir Path dir) throws Exception {
-        Path f = pack(dir, 1_760_000_000_000L);
-        var body = controller(f).gen().block();
+        long t0 = 1_760_000_000_000L;
+        Path f = pack(dir, t0);
+        var body = controller(f, "w-acc-a@1").gen().block();
 
         assertThat(body).isNotNull();
-        assertThat(body.get("t0")).isEqualTo(1_760_000_000_000L);
-        assertThat(body.get("gen")).isEqualTo(1_760_000_000_000L);
+        assertThat(body.get("t0")).isEqualTo(t0);
+        // gen 偏移来自世界印记（w-<uuid>@<epoch>）的哈希，落在 1 .. 2^40-1；跨重启不变。
+        long gen = (Long) body.get("gen");
+        assertThat(gen - t0).as("gen 偏移 = 世界印记哈希").isBetween(1L, (1L << 40));
+        assertThat(controller(f, "w-acc-a@1").gen().block().get("gen"))
+                .as("同一账号同一代 gen 固定").isEqualTo(gen);
+        assertThat(controller(f, "w-acc-b@1").gen().block().get("gen"))
+                .as("换账号 gen 必须变").isNotEqualTo(gen);
+        assertThat(controller(f, "w-acc-a@2").gen().block().get("gen"))
+                .as("抹除后（epoch+1）gen 必须变").isNotEqualTo(gen);
         assertThat((Long) body.get("mt")).isPositive();
+    }
+
+    @Test
+    @DisplayName("未登录 ⇒ gen 恒为 0（前端不清档也不启动游戏）")
+    void unauthenticatedReturnsZero(@TempDir Path dir) throws Exception {
+        long t0 = 1_760_000_000_000L;
+        Path f = pack(dir, t0);
+        var body = new WorldGenController(withPack(ConfigLoader.load(), f)).gen().block();
+
+        assertThat(body).isNotNull();
+        assertThat(body.get("gen")).isEqualTo(0);
+        assertThat(body.get("note").toString()).contains("未登录");
     }
 
     @Test
@@ -93,7 +118,8 @@ class WorldGenControllerTest {
     void genChangesWhenT0Changes(@TempDir Path dir) throws Exception {
         Path f = pack(dir, 111L);
         var c = controller(f);
-        assertThat(c.gen().block().get("gen")).isEqualTo(111L);
+        long gen1 = (Long) c.gen().block().get("gen");
+        assertThat(gen1 - 111L).as("gen 偏移 = 世界印记哈希").isBetween(1L, (1L << 40));
 
         // 内容变了但 mtime 推到"现在"，确保缓存判据能命中
         try {
@@ -111,6 +137,8 @@ class WorldGenControllerTest {
                     "本机不允许改文件 mtime，无法构造 T0 变化场景，跳过：" + e.getMessage());
         }
 
-        assertThat(c.gen().block().get("gen")).as("重置后代号必须变").isEqualTo(222L);
+        long gen2 = (Long) c.gen().block().get("gen");
+        assertThat(gen2).as("重置后代号必须变").isNotEqualTo(gen1);
+        assertThat(gen2 - gen1).as("世界印记不变，差值就是 T0 的变化").isEqualTo(222L - 111L);
     }
 }

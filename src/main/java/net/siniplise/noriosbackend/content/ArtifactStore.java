@@ -148,7 +148,25 @@ public final class ArtifactStore {
             return hit;
         }
         // 大小写不敏感再试一次：URL 主机名大小写不该决定 404
-        return keys.get(lookupKey.toLowerCase(Locale.ROOT));
+        hit = keys.get(lookupKey.toLowerCase(Locale.ROOT));
+        if (hit != null) {
+            return hit;
+        }
+        // Doodle 搜索这类页面把 query 放在同一个 URL 上（`https://doodle.search/?q=xi`），
+        // 页面数据只登记了不带 query 的地址；剥掉 query 再匹配一次，让页面脚本
+        // 拿 `window.arcade.url` 自己读 q（官方就是这样渲染搜索结果的）。
+        int q = lookupKey.indexOf('?');
+        if (q > 0) {
+            String base = lookupKey.substring(0, q);
+            hit = keys.get(base);
+            if (hit == null) {
+                hit = keys.get(base.toLowerCase(Locale.ROOT));
+            }
+            if (hit != null) {
+                return hit;
+            }
+        }
+        return null;
     }
 
     /** 端到端可见的类型（有内容的）。 */

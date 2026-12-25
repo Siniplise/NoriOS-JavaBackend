@@ -1,12 +1,21 @@
 package net.siniplise.noriosbackend.admin;
 
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+
 import net.siniplise.noriosbackend.config.ConfigLoader;
+import net.siniplise.noriosbackend.config.NoriConfig;
+import net.siniplise.noriosbackend.persona.llm.LlmClient;
+import net.siniplise.noriosbackend.tts.InworldTtsClient;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Schedulers;
 import tools.jackson.databind.JsonNode;
 
 /**
@@ -23,11 +32,37 @@ import tools.jackson.databind.JsonNode;
 @RequestMapping("/api/admin")
 public class AdminConfigController {
 
-    private final ConfigLoader.Loaded loaded;
+    /** 健康探测结果缓存：页面每 5 秒轮询一次，不能每次都真去调一次 LLM/TTS（要花钱、也慢）。 */
+    static final long HEALTH_CACHE_MS = 30_000L;
 
-    public AdminConfigController(ObjectProvider<ConfigLoader.Loaded> configProvider) {
+    /** 编译目标（build.gradle.kts 的 --release）：运行时低于这个版本就不兼容。 */
+    static final int REQUIRED_JAVA = 21;
+
+    private final ConfigLoader.Loaded loaded;
+    private final LlmClient llm;
+    private final InworldTtsClient inworld;
+    /** 管理页「AI 与语音」那份热生效配置；有它就以它为准，别拿启动快照误报。 */
+    private final AdminAiConfigController aiConfig;
+
+    private volatile HealthReport cachedHealth;
+    private volatile long cachedHealthAt;
+
+    public AdminConfigController(ObjectProvider<ConfigLoader.Loaded> configProvider,
+                                 ObjectProvider<LlmClient> llmProvider,
+                                 ObjectProvider<InworldTtsClient> inworldProvider,
+                                 ObjectProvider<AdminAiConfigController> aiConfigProvider) {
         // 正常情况下由 main() 注册；万一没注册（比如单测直接起容器），自己读一份兜底
         this.loaded = configProvider.getIfAvailable(ConfigLoader::load);
+        this.llm = llmProvider.getIfAvailable();
+        this.inworld = inworldProvider.getIfAvailable();
+        this.aiConfig = aiConfigProvider.getIfAvailable();
+    }
+
+    /** 健康探测读的配置：优先用管理页热生效的那份（保存后会换），没有才用启动快照。 */
+    private ConfigLoader.Loaded liveConfig() {
+        AdminAiConfigController a = this.aiConfig;
+        ConfigLoader.Loaded c = a == null ? null : a.currentConfig();
+        return c != null ? c : loaded;
     }
 
     /** 生效中的完整配置。 */
@@ -49,28 +84,33 @@ public class AdminConfigController {
     }
 
     /**
-     * 上游健康探测（给管理网页用）。
+     * 健康探测（给管理网页用）：不再只是「端口通不通」，而是四个真实项。
      *
-     * <p><b>为什么必须由后端代探</b>：浏览器的 fetch 受同源限制，从 {@code 4183} 探不到
-     * {@code 4174/8880/25503}（它们没有 CORS 头）。所以只能在这里探完，把结果交给页面。
+     * <ul>
+     *   <li><b>LLM API</b>：真发一条极短对话，量端到端延迟；</li>
+     *   <li><b>TTS API</b>：inworld 直连时真合成一句短语音（含 WAV 字节数）；http 外部桥时退回端口探活；</li>
+     *   <li><b>人格（进程内）</b>：本进程承接，恒正常；</li>
+     *   <li><b>Java 运行时</b>：当前版本 + 是否满足编译目标 Java 21。</li>
+     * </ul>
      *
-     * <p>判据故意宽松：**连得上就算 up**（哪怕返回 404）。因为这几个服务的根路径不一定有内容，
-     * 404 只说明"路径不对"，不说明"服务没起"。真正要区分的是"端口没人监听"。
-     *
-     * <p>全程 800ms 超时、串行探测（最坏 2.4s）：管理页偶尔点一下，不需要为它上并发。
-     * 用 {@code boundedElastic} 而不是默认调度器——JDK HttpClient 的 {@code send} 是阻塞的，
-     * 放在事件循环线程上会卡住整个应用。
+     * <p>不暴露旧 Node 代理 / 游戏 exe：两者都已退场，留着只会被误读成「服务没起」。
+     * 结果缓存 {@link #HEALTH_CACHE_MS} 毫秒，避免页面轮询反复触发真实计费调用。
      */
     @GetMapping(value = "/health", produces = MediaType.APPLICATION_JSON_VALUE)
-    public Mono<HealthReport> health() {
-        return Mono.fromCallable(() -> {
-            var u = loaded.config().upstreams();
-            return new HealthReport(System.currentTimeMillis(), java.util.List.of(
-                    probe("游戏 exe", u.gameExe()),
-                    probe("TTS", u.tts()),
-                    probe("人格 (25503)", u.persona()),
-                    probe("旧 Node 代理（对照）", u.legacyProxy())));
-        }).subscribeOn(reactor.core.scheduler.Schedulers.boundedElastic());
+    public Mono<HealthReport> health(@org.springframework.web.bind.annotation.RequestParam(name = "fresh", required = false, defaultValue = "false") boolean fresh) {
+        long now = System.currentTimeMillis();
+        HealthReport c = cachedHealth;
+        if (!fresh && c != null && now - cachedHealthAt < HEALTH_CACHE_MS) {
+            return Mono.just(c);
+        }
+        return Mono.zip(probeLlm(), probeTts(), Mono.just(inProcessItem()), Mono.just(javaItem()))
+                .map(t -> {
+                    HealthReport r = new HealthReport(System.currentTimeMillis(),
+                            List.of(t.getT1(), t.getT2(), t.getT3(), t.getT4()));
+                    cachedHealth = r;
+                    cachedHealthAt = System.currentTimeMillis();
+                    return r;
+                });
     }
 
     /**
@@ -83,7 +123,7 @@ public class AdminConfigController {
      */
     @GetMapping(value = "/runtime", produces = MediaType.APPLICATION_JSON_VALUE)
     public Mono<RuntimeInfo> runtime() {
-        var props = new java.util.TreeMap<String, String>();
+        var props = new TreeMap<String, String>();
         for (String k : System.getProperties().stringPropertyNames()) {
             if (k.startsWith("nori.")) {
                 props.put(k, System.getProperty(k, ""));
@@ -102,22 +142,103 @@ public class AdminConfigController {
                               java.util.Map<String, String> properties) {
     }
 
-    /** 一个上游的探测结果。 */
-    public record HealthItem(String name, String url, boolean up, long ms, String note) {
+    /** 一个健康项的结果。 */
+    public record HealthItem(String name, String url, boolean up, Long ms, String note) {
     }
 
     /** 健康报告。 */
     public record HealthReport(long at, java.util.List<HealthItem> upstreams) {
     }
 
+    // ---------------------------------------------------------------- 四项探测
+
+    private static HealthItem inProcessItem() {
+        return new HealthItem("人格（进程内）", "in-process", true, null,
+                "由本进程 PersonaStateController 承接，不访问 25503");
+    }
+
+    private static HealthItem javaItem() {
+        int feature = Runtime.version().feature();
+        String version = System.getProperty("java.version", "?");
+        String vendor = System.getProperty("java.vendor", "?");
+        boolean compatible = feature >= REQUIRED_JAVA;
+        String note = compatible
+                ? "兼容：编译目标 Java " + REQUIRED_JAVA + "（构建工具链 25），当前 " + feature + " · " + vendor
+                : "不兼容：需要 Java " + REQUIRED_JAVA + "+，当前 " + feature + "（请换 Java 21 或 25 运行）";
+        return new HealthItem("Java 运行时", "Java " + version, compatible, null, note);
+    }
+
+    /** LLM：发一条 8 token 上限的短对话，量端到端延迟。 */
+    private Mono<HealthItem> probeLlm() {
+        LlmClient c = this.llm;
+        if (c == null) {
+            return Mono.just(new HealthItem("LLM API", "-", false, null, "LlmClient 未装配"));
+        }
+        Map<String, Object> diag = c.diagnostics();
+        String endpoint = String.valueOf(diag.getOrDefault("endpoint", "-"));
+        String model = String.valueOf(diag.getOrDefault("model", "-"));
+        String keyEnv = loaded.config().secrets().deepseekKeyEnv();
+        if (!c.configured()) {
+            return Mono.just(new HealthItem("LLM API", endpoint, false, null, "密钥未配置（环境变量 " + keyEnv + "）"));
+        }
+        long t0 = System.currentTimeMillis();
+        LlmClient.Request req = new LlmClient.Request(
+                List.of(Map.of("role", "user", "content", "请只回复两个字：正常")),
+                0.1, 8, false, false, false, 8_000, null);
+        return c.chat(req)
+                .timeout(Duration.ofMillis(9_000))
+                .map(reply -> new HealthItem("LLM API", endpoint, true,
+                        System.currentTimeMillis() - t0,
+                        model + " · 回复「" + shorten(reply.content(), 20) + "」"))
+                .onErrorResume(e -> Mono.just(new HealthItem("LLM API", endpoint, false,
+                        System.currentTimeMillis() - t0, rootMessage(e))))
+                .defaultIfEmpty(new HealthItem("LLM API", endpoint, false,
+                        System.currentTimeMillis() - t0, "上游无回复"));
+    }
+
+    /** TTS：inworld 直连时真合成一句；http 外部桥时探端口。读热生效配置，不读启动快照。 */
+    private Mono<HealthItem> probeTts() {
+        ConfigLoader.Loaded live = liveConfig();
+        NoriConfig.Tts tts = live.config().tts();
+        if ("http".equalsIgnoreCase(tts.provider())) {
+            String url = live.config().upstreams().tts();
+            return Mono.fromCallable(() -> probe("TTS API（外部桥）", url))
+                    .subscribeOn(Schedulers.boundedElastic());
+        }
+        InworldTtsClient c = this.inworld;
+        if (c == null) {
+            return Mono.just(new HealthItem("TTS API", "-", false, null, "InworldTtsClient 未装配"));
+        }
+        Map<String, Object> diag = c.diagnostics();
+        String baseUrl = String.valueOf(diag.getOrDefault("baseUrl", "-"));
+        String voice = String.valueOf(diag.getOrDefault("voice", tts.voice()));
+        String model = String.valueOf(diag.getOrDefault("model", "-"));
+        String keyEnv = live.config().secrets().inworldKeyEnv();
+        if (!Boolean.TRUE.equals(diag.get("keyConfigured"))) {
+            return Mono.just(new HealthItem("TTS API", baseUrl, false, null, "密钥未配置（环境变量 " + keyEnv + "）"));
+        }
+        long t0 = System.currentTimeMillis();
+        // 超时跟 tts.timeoutMs 对齐（以前固定 12s，比客户端 20s 还短，慢一点就误报 down）
+        long probeTimeout = Math.max(12_000L, tts.timeoutMs() + 2_000L);
+        return c.wav48kBytes("你好", voice)
+                .timeout(Duration.ofMillis(probeTimeout))
+                .map(bytes -> new HealthItem("TTS API", baseUrl, true,
+                        System.currentTimeMillis() - t0,
+                        model + " · voice " + voice + " · " + bytes.length + " B WAV"))
+                .onErrorResume(e -> Mono.just(new HealthItem("TTS API", baseUrl, false,
+                        System.currentTimeMillis() - t0, rootMessage(e))))
+                .defaultIfEmpty(new HealthItem("TTS API", baseUrl, false,
+                        System.currentTimeMillis() - t0, "上游无回复"));
+    }
+
     private static HealthItem probe(String name, String url) {
         if (url == null || url.isBlank()) {
-            return new HealthItem(name, "-", false, 0, "未配置");
+            return new HealthItem(name, "-", false, null, "未配置");
         }
         long t0 = System.currentTimeMillis();
         try {
             java.net.http.HttpRequest req = java.net.http.HttpRequest.newBuilder(java.net.URI.create(url))
-                    .timeout(java.time.Duration.ofMillis(800))
+                    .timeout(Duration.ofMillis(800))
                     .GET()
                     .build();
             java.net.http.HttpResponse<Void> resp = HTTP.send(req,
@@ -136,9 +257,29 @@ public class AdminConfigController {
         }
     }
 
+    private static String rootMessage(Throwable e) {
+        Throwable t = e;
+        while (t.getCause() != null && t.getCause() != t) {
+            t = t.getCause();
+        }
+        String m = t.getMessage();
+        if (m == null || m.isBlank()) {
+            m = t.getClass().getSimpleName();
+        } else if (!(t instanceof java.util.concurrent.TimeoutException)) {
+            m = t.getClass().getSimpleName() + " · " + m;
+        }
+        return shorten(m, 160);
+    }
+
+    private static String shorten(String s, int max) {
+        if (s == null) return "";
+        String one = s.replace('\n', ' ').replace('\r', ' ').trim();
+        return one.length() <= max ? one : one.substring(0, max) + "…";
+    }
+
     /** 探活用的 HTTP 客户端：**必须连 127.0.0.1 不走系统代理**（本机有代理时会连不上）。 */
     private static final java.net.http.HttpClient HTTP = java.net.http.HttpClient.newBuilder()
-            .connectTimeout(java.time.Duration.ofMillis(600))
+            .connectTimeout(Duration.ofMillis(600))
             .followRedirects(java.net.http.HttpClient.Redirect.NEVER)
             .build();
 }

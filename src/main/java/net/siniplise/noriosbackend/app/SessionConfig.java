@@ -98,19 +98,25 @@ public class SessionConfig {
     @Bean
     public SessionRuntime sessionRuntime(TtsClient tts, MediaHub media, ScriptTable table,
                                          PersonaClient persona, ScriptStateStore scriptStore,
+                                         net.siniplise.noriosbackend.persona.PersonaService personaService,
                                          net.siniplise.noriosbackend.gateway.UpstreamChannels upstream,
                                          net.siniplise.noriosbackend.game.GameBrain gameBrain,
                                          ConfigLoader.Loaded loaded,
                                          net.siniplise.noriosbackend.save.AccountStore accounts,
                                          net.siniplise.noriosbackend.save.MemoryStore memories,
                                          net.siniplise.noriosbackend.content.WorldPack pack) {
-        SessionRuntime runtime = new SessionRuntime("main", tts, media, table, persona, scriptStore,
+        // 账户=世界 重设计：台词闸门随账户的 save.json 走（restoreInLoop 恢复、autosave 落盘），
+        // 不再读写全局 data/nori-memory.db —— 那个 sqlite 是所有账户共享的，会串档；
+        // 启动未登录时也不该把上一个账户的闸门读出来。所以这里传 null（scriptStore 单元测试照旧直接注入）。
+        SessionRuntime runtime = new SessionRuntime("main", tts, media, table, persona, null,
                 upstream, gameBrain);
         var script = loaded.config().script();
         runtime.configureScript(script.resetOnNewRun(), script.runResetCooldownMs());
         // 自动存档靠它：登录接口写 activeAccount，这里给"往哪写"的能力
         runtime.attachAccounts(accounts);
         runtime.attachMemories(memories);
+        // 人格状态按账户 load/unload（登录 → switchAccount；登出 → unload）
+        runtime.attachPersonaService(personaService);
         // 内容层：工件失效通知 + 归档卷恢复。世界包没配就等于这两件事不做（不报错）
         if (pack.loaded()) {
             runtime.attachContent(new net.siniplise.noriosbackend.content.ArtifactHooks(pack));

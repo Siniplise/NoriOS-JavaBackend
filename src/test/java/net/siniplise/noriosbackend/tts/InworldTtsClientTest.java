@@ -45,6 +45,8 @@ class InworldTtsClientTest {
     private static final AtomicInteger maxInFlight = new AtomicInteger();
 
     private static volatile int nextStatus = 200;
+    /** 接下来 n 次请求强制返回 502（模拟瞬时上游/握手抖动），用于重试用例。 */
+    private static final AtomicInteger failNext = new AtomicInteger();
     private static volatile byte[] nextBody = new byte[0];
     private static volatile String nextContentType = "application/json";
 
@@ -66,7 +68,8 @@ class InworldTtsClientTest {
             }
             byte[] payload = nextBody;
             exchange.getResponseHeaders().add("content-type", nextContentType);
-            exchange.sendResponseHeaders(nextStatus, payload.length);
+            int status = failNext.getAndUpdate(n -> Math.max(0, n - 1)) > 0 ? 502 : nextStatus;
+            exchange.sendResponseHeaders(status, payload.length);
             try (OutputStream out = exchange.getResponseBody()) {
                 out.write(payload);
             }
@@ -214,6 +217,36 @@ class InworldTtsClientTest {
                 .collectList()
                 .block(Duration.ofSeconds(5));
         assertThat(lines).containsExactly("{\"a\":1}", "{\"b\":2}", "{\"c\":3}");
+    }
+
+    @Test
+    @DisplayName("上游瞬时 502：自动重试一次后拿到音频（不再整句静音）")
+    void retriesTransientUpstreamFailure() {
+        nextStatus = 200;
+        nextContentType = "application/json";
+        nextBody = jsonResponse(pcm16le(320));
+        failNext.set(1);
+        int before = calls.get();
+
+        short[] samples = client().synthesize32k("重试一次", null).block(Duration.ofSeconds(10));
+
+        assertThat(samples).hasSize(320);
+        assertThat(calls.get() - before).as("首请求 502，重试成功").isEqualTo(2);
+    }
+
+    @Test
+    @DisplayName("上游 4xx：不重试，直接失败")
+    void doesNotRetryClientError() {
+        nextStatus = 400;
+        nextContentType = "text/plain";
+        nextBody = "bad request".getBytes(StandardCharsets.UTF_8);
+        int before = calls.get();
+
+        Throwable error = catchThrowable(() -> client().synthesize32k("不要重试", null).block(Duration.ofSeconds(10)));
+
+        assertThat(error).isInstanceOf(TtsException.class);
+        assertThat(error.getMessage()).contains("400");
+        assertThat(calls.get() - before).isEqualTo(1);
     }
 
     @Test

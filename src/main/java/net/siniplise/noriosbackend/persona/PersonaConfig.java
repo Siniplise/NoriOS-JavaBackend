@@ -49,10 +49,11 @@ public class PersonaConfig {
                     + " 要接上真实存档，设 NORI_PERSONA_DIR 指向含 nori_llm_state.json 的目录");
             return null;
         }
-        Path stateFile = Path.of(dir.trim()).resolve(STATE_FILE_NAME);
-        PersonaStore store = new PersonaStore(stateFile);
-        store.load();
-        log.info("persona: 共享 PersonaStore -> {}（内存态单例）", stateFile);
+        // 账户=世界 重设计：人格状态按账户存放在 data/accounts/<uuid>/persona/state.json，
+        // 进程启动时还没有登录过任何人，所以这里只出「未绑定」的共享 store，
+        // 登录/切换账号由 PersonaService.switchAccount 绑到对应账户文件（不再读全局 nori_llm_state.json）。
+        PersonaStore store = new PersonaStore();
+        log.info("persona: 共享 PersonaStore（未绑定账户，登录后按账户绑定）");
         return store;
     }
 

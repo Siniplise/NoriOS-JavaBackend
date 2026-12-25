@@ -22,6 +22,7 @@ import net.siniplise.noriosbackend.persona.llm.LlmClient;
 import net.siniplise.noriosbackend.persona.memory.EmotionSpace;
 import net.siniplise.noriosbackend.persona.memory.MemoryCards;
 import net.siniplise.noriosbackend.persona.prompt.PromptBuilder;
+import net.siniplise.noriosbackend.persona.prompt.StandardMemory;
 import net.siniplise.noriosbackend.persona.state.PersonaState;
 import net.siniplise.noriosbackend.persona.state.PersonaStore;
 
@@ -165,10 +166,12 @@ public class PersonaService implements AutoCloseable {
     private final Executor consolidatePool;
 
     private final Path personaDir;
-    private final String modelName;
+    /** 管理页热改 llm.model 后会重设，所以不是 final。 */
+    private volatile String modelName;
     private final PersonaStore store;
-    private final PromptBuilder prompt;
-    private final Consolidator consolidator;
+    /** 随账户重建：人格切换后 prompt/consolidator 必须指向新账户的 PersonaState。 */
+    private volatile PromptBuilder prompt;
+    private volatile Consolidator consolidator;
     private final LlmCall llm;
     private final java.util.function.BooleanSupplier configured;
     private final ExecutorService ownedPool;
@@ -244,17 +247,19 @@ public class PersonaService implements AutoCloseable {
             return;
         }
         // 共享实例优先（PersonaConfig 出的唯一 store / llm）；没有才自建。
+        // 账户=世界 重设计：启动未登录，store 必须保持未绑定（不读全局 nori_llm_state.json）；
+        // 真正的人格在 openWorld → switchAccount(账户人格文件) 时才载入。
         PersonaStore shared = storeProvider.getIfAvailable();
         LlmClient provided = llmProvider.getIfAvailable();
         final LlmClient client = provided != null ? provided : new LlmClient(loaded);
-        this.store = shared != null ? shared : new PersonaStore(personaDir.resolve(STATE_FILE_NAME));
-        PersonaState state = shared != null ? shared.state() : store.load();
+        this.store = shared != null ? shared : new PersonaStore();
+        PersonaState state = store.state();   // 未绑定 ⇒ 临时 fresh 占位
         this.prompt = PromptBuilder.create(state, personaDir);
         this.consolidator = Consolidator.create(state, client, store::save);
         this.llm = req -> client.chat(req).block();
         this.configured = client::configured;
-        log.info("persona: state={} shared={} model={} configured={}",
-                personaDir.resolve(STATE_FILE_NAME), shared != null, modelName, client.configured());
+        log.info("persona: 启动未绑定账户；登录后按账户加载人格（dir={}） model={} configured={}",
+                personaDir, modelName, client.configured());
     }
 
     /** 单测装配：时钟、执行器、模型调用都可注入。 */
@@ -274,7 +279,150 @@ public class PersonaService implements AutoCloseable {
         this.consolidator = new Consolidator(state, llm::call, store::save, clock, () -> 0.5);
     }
 
+    // ── 账户切换 ───────────────────────────────────────────────────────────
+
+    /**
+     * 切到某个账户的人格文件（登录 / 读档时调）。
+     *
+     * <p>顺序：先等上一账户排队的记忆合并跑完（它们绑的是旧 state）→ 锁内 rebind（旧数据先落盘）→
+     * load 新账户 → 重建 prompt / consolidator，保证这两者永远指向当前账户的 PersonaState。
+     */
+    public void switchAccount(Path stateFile) {
+        if (store == null || stateFile == null) {
+            return;
+        }
+        drainConsolidate();
+        synchronized (lock) {
+            store.rebind(stateFile);
+            PersonaState state = store.load();
+            // 标准记忆（notes）不随账户存档走：新账号 / 空 notes 的账号登录后要补上，
+            // 否则 prompt 里【你本来就记得的事】整块为空（失忆）
+            if (personaDir != null) {
+                StandardMemory.fromEnv(personaDir).load(state, state.act());
+                store.save();
+                store.flush();
+            }
+            this.prompt = PromptBuilder.create(state, personaDir);
+            this.consolidator = new Consolidator(state, llm::call, store::save, clock, () -> 0.5);
+        }
+        log.info("persona: 已切换账户人格 -> {}", stateFile);
+    }
+
+    /**
+     * 管理端改完提示词文件后热重载（不重启、不重新登录）。
+     *
+     * <p>重新读 standard_memory.md 写进当前账号 notes，并重建 prompt / consolidator。
+     * 当前没有绑定的账号（未登录 / 已登出）时返回 false —— 不偷偷写临时占位状态。
+     *
+     * @return true = 已重载当前人格；false = 没有活动账号或没配置人格目录
+     */
+    public boolean reloadPrompts() {
+        if (store == null || personaDir == null) {
+            return false;
+        }
+        drainConsolidate();
+        synchronized (lock) {
+            if (!store.isBound()) {
+                return false;
+            }
+            PersonaState state = store.state();
+            StandardMemory.fromEnv(personaDir).load(state, state.act());
+            store.save();
+            store.flush();
+            this.prompt = PromptBuilder.create(state, personaDir);
+            this.consolidator = new Consolidator(state, llm::call, store::save, clock, () -> 0.5);
+        }
+        log.info("persona: 已热重载提示词（当前账号）");
+        return true;
+    }
+
+    /** 卸下当前账户人格（登出 / 关世界）：落盘后解绑，内存回临时 fresh 占位。 */
+    public void unload() {
+        if (store == null) {
+            return;
+        }
+        drainConsolidate();
+        synchronized (lock) {
+            store.unload();
+            PersonaState fresh = store.state();   // 解绑后是临时 fresh
+            this.prompt = PromptBuilder.create(fresh, personaDir);
+            this.consolidator = new Consolidator(fresh, llm::call, store::save, clock, () -> 0.5);
+        }
+        log.info("persona: 已卸下账户人格（登出）");
+    }
+
+    /**
+     * 清空当前账号的长期事实列表（管理端 reset-facts 用），记忆卡保留。
+     *
+     * @return {清前的事实条数, 保留的记忆卡条数}
+     */
+    public int[] clearFacts() {
+        ensureReady();
+        synchronized (lock) {
+            PersonaState state = store.state();
+            int before = state.facts().size();
+            state.facts().removeAll();
+            store.save();
+            store.flush();
+            return new int[]{before, state.memories().size()};
+        }
+    }
+
+    /**
+     * 把当前账号的幕次切到 act（管理端 reset-coldopen 用）。
+     *
+     * @return {原幕次, 新幕次}
+     */
+    public int[] setAct(int act) {
+        ensureReady();
+        synchronized (lock) {
+            PersonaState state = store.state();
+            int prev = state.act();
+            state.setAct(act);
+            store.save();
+            store.flush();
+            return new int[]{prev, act};
+        }
+    }
+
+    /**
+     * 等 consolidatePool 里已排队的任务跑完（barrier）。必须在 synchronized(lock) 之外调。
+     *
+     * <p>只对自持的串行池（{@link #ownedPool}）等：只有它保证「提交进去的任务一定按序执行完」。
+     * 构造器注入的 Executor 可能是测试里的「丢弃式」池（只收下不执行），往它塞 barrier 永远不会
+     * 完成，白等满 30 秒超时 —— 那种池里本来也没有要排空的合并任务。
+     */
+    private void drainConsolidate() {
+        Executor pool = consolidatePool;
+        if (pool == null || ownedPool == null || pool != ownedPool) {
+            return;
+        }
+        java.util.concurrent.CompletableFuture<Void> barrier = new java.util.concurrent.CompletableFuture<>();
+        try {
+            pool.execute(() -> barrier.complete(null));
+        } catch (RuntimeException e) {
+            return;   // 线程池已关（close 之后），没什么可等的
+        }
+        try {
+            barrier.get(30, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (Exception e) {
+            log.warn("persona: 等记忆合并排空超时/被中断: {}", e.toString());
+        }
+    }
+
     // ── 对外 ───────────────────────────────────────────────────────────────
+
+    /**
+     * 在人格锁内执行一段同步写操作（E9：进程内 scriptline / 切幕 / game-note 走这里）。
+     *
+     * <p>和 {@link #chat} 用同一把锁：写盘不会撞上正在拼 prompt / 正在改同一份 state 的对话。
+     * 调用方不要在本方法里再调 {@link #drainConsolidate()} 或任何再进锁的东西（不可重入）。
+     */
+    public <T> T locked(java.util.function.Supplier<T> fn) {
+        synchronized (lock) {
+            return fn.get();
+        }
+    }
 
     /** 当前人格状态（只读视图；{@code /state} 之类以后可以复用）。 */
     public PersonaState state() {
@@ -285,6 +433,11 @@ public class PersonaService implements AutoCloseable {
     /** {@code /v1/models} 里报的默认模型名（= 配置的 {@code llm.model}）。 */
     public String modelName() {
         return modelName;
+    }
+
+    /** 管理页热改 {@code llm.model} 后同步默认模型名（只影响之后发起的对话）。 */
+    public void reloadModelName(String model) {
+        this.modelName = model == null || model.isBlank() ? DEFAULT_MODEL : model.trim();
     }
 
     /** {@code n_llm.js} 的默认模型，供 {@code /v1/models} 的第二条别名用。 */

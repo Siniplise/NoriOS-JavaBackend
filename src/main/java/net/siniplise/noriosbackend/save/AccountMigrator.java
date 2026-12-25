@@ -177,7 +177,7 @@ public class AccountMigrator {
 
             // 重写 profile：uuid 落地、memoryId 收敛成 uuid、旧目录名留作可读别名
             AccountStore.Profile migrated = new AccountStore.Profile(p.email(), uuid, legacyName,
-                    p.createdAt(), p.lastSeenAt(), uuid);
+                    p.createdAt(), p.lastSeenAt(), uuid, p.worldEpoch());
             store.writeProfile(target, migrated);
             log.info("save: 迁移账号 {}：{} → {}（{}）", p.email(), legacyName, uuid,
                     memoryFrom == null ? "无记忆" : "带记忆");

@@ -1,18 +1,26 @@
 package net.siniplise.noriosbackend.arcade;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import net.siniplise.noriosbackend.arcade.cartridge.CartridgeEngine;
+import net.siniplise.noriosbackend.arcade.cartridge.ChatEngine;
 import net.siniplise.noriosbackend.arcade.cartridge.CartridgeEngine.CommandRejected;
 import net.siniplise.noriosbackend.arcade.cartridge.CartridgeRegistry;
 import net.siniplise.noriosbackend.arcade.turn.PaintingCache;
+import net.siniplise.noriosbackend.speech.MediaSink;
+import net.siniplise.noriosbackend.tts.SpeechFramer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.web.reactive.socket.WebSocketHandler;
@@ -62,7 +70,24 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
     private static final int MAX_AGENT_STEPS = 8;
 
     private final CartridgeRegistry registry;
-    private final String worldId = LocalArcadeController.newWorldId();
+    /**
+     * 未登录/无会话时的兜底 worldId（测试与单机临时连接用）。
+     *
+     * <p>正常路径按当前账户的 {@code w-<uuid>} 取（见 {@link #worldId()}）；
+     * 账户不存在时不会走到这里（未登录不允许 open_my_web_world）。
+     */
+    private final String anonWorldId = LocalArcadeController.newWorldId();
+
+    /**
+     * 当前世界的 worldId：跟着当前活动账号走（{@code w-<uuid>}，按账号稳定）。
+     *
+     * <p>没有会话（单测/未接入 SessionRuntime）时退回本实例的随机 id。
+     * 同一账号重连、重启都不变；换账号才变。
+     */
+    public String worldId() {
+        String active = observer == null ? null : observer.activeWorldId();
+        return active != null ? active : anonWorldId;
+    }
 
     /**
      * 剧情的旁路观察者（{@code SessionRuntime}）。
@@ -122,6 +147,9 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
      * 生产路径传一个单线程执行器；单元测试传 {@code Runnable::run} 保持同步断言。
      */
     private final Consumer<Runnable> agentRunner;
+
+    /** 聊天卡带的回复钩子（人格层 LLM）。null = 不接聊天（测试/无 persona）。 */
+    private volatile java.util.function.Function<String, ChatReply> chatReply;
 
     /**
      * 工件通道的数据源：{@code manifold.artifacts.request/fetch} 从这里取。
@@ -215,7 +243,37 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
         this.agentRunner = agentRunner == null ? Runnable::run : agentRunner;
         // 出生就带着这两个卡带，与上游真实行为一致（golden 的 world_joined 里就有）
         mounted.put("manifold.web", CartridgeRuntime.stateless("manifold.web", manifoldState(knownFacts)));
-        mounted.put("chat", CartridgeRuntime.stateless("chat", chatState()));
+        mounted.put("chat", CartridgeRuntime.of(new ChatEngine()));
+    }
+
+    /** 抹除世界后把挂载回退到「刚出生的两个卡带」，聊天记录和游戏状态一起清空。 */
+    private synchronized void resetMountedToBirth() {
+        mounted.clear();
+        mounted.put("manifold.web", CartridgeRuntime.stateless("manifold.web", manifoldState(knownFacts)));
+        mounted.put("chat", CartridgeRuntime.of(new ChatEngine()));
+    }
+
+    /** 人格层给的一条回复：纯文本 + 情绪（喂给 chat 卡带的 ingestBlock.emotion）。 */
+    public record ChatReply(String text, String emotion) {}
+
+    /** 接上人格层的聊天回复：null = 聊天卡带不接 LLM（测试默认）。 */
+    public void setChatReply(java.util.function.Function<String, ChatReply> chatReply) {
+        this.chatReply = chatReply;
+    }
+
+    /**
+     * 换账号/登出时把世界事实投影重置成该账号的（空集合 = 新局）。
+     *
+     * <p>knownFacts 是单例 WS 上的副本，读档/登出后必须跟着换，
+     * 否则下一个账号会继承上一个账号的 facts 差量（前端看到一串 factRetracted）。
+     */
+    public synchronized void resetFacts(java.util.Set<String> facts) {
+        // 重新赋值而不是原地 addAll：knownFacts 初始是 Set.of()（不可变），原地改会抛
+        // UnsupportedOperationException；换新集合也顺带保证读侧只看到完整集合。
+        knownFacts = facts == null
+                ? java.util.Set.of()
+                : java.util.Collections.unmodifiableSet(new java.util.LinkedHashSet<>(facts));
+        log.info("arcade: facts 投影已重置（{} 条）", knownFacts.size());
     }
 
     @Override
@@ -280,7 +338,7 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
 
     // ── 消息分发 ─────────────────────────────────────────────
 
-    private void dispatch(String text, String mediaGrant, Consumer<String> reply) {
+    void dispatch(String text, String mediaGrant, Consumer<String> reply) {
         // ★★ 先喂给剧情观察者，再做协议应答（2026-11-15 接线）。
         //
         //   顺序不能颠倒：observeUpstreamFrame 内部会把处理排进 SessionLoop 队列，
@@ -303,10 +361,58 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
         String type = node.path("type").asString("");
         switch (type) {
             case "open_my_web_world" -> {
+                // 未登录（会话在场但没有活动账号）不允许进世界：
+                // 否则未登录用户会拿到一个随机 worldId 的空世界，还能改它的 facts。
+                if (observer != null && observer.activeAccount() == null) {
+                    ObjectNode denied = MAPPER.createObjectNode();
+                    denied.put("type", "error");
+                    denied.put("code", "unauthenticated");
+                    denied.put("message", "请先登录后再进入世界");
+                    denied.put("worldId", worldId());
+                    reply.accept(denied.toString());
+                    return;
+                }
                 reply.accept(worldJoined(mediaGrant).toString());
                 // 连接建好后立刻把会话事实投影进来：world_joined 里的 facts 可能还是空的
                 // （快照是异步读的），随后的 runtime_transition 会补上。
                 requestFactsRefresh();
+                // 世界就绪（官方 sys fact）：前端的 D1 冷开场过场由它触发
+                // （session.ready → boot.completed）。本地模式没有 4174 发这条，
+                // 不发的话过场永远不播、boot.completed 也不会回来。
+                if (observer != null) {
+                    observer.acceptServerFact("session.ready");
+                }
+            }
+            case "reset_my_web_world" -> {
+                // 游戏内 设置 → 系统 → 重置系统 的唯一服务端入口。
+                // 必须是当前活动账号本人（cookie 已经由 HTTP 登录态决定），否则拒绝。
+                if (observer == null || observer.activeAccount() == null) {
+                    ObjectNode denied = MAPPER.createObjectNode();
+                    denied.put("type", "error");
+                    denied.put("code", "unauthenticated");
+                    denied.put("message", "请先登录后再重置世界");
+                    denied.put("worldId", worldId());
+                    reply.accept(denied.toString());
+                    return;
+                }
+                observer.eraseWorld("抹除 Nori 的记忆").whenComplete((newWorldId, err) -> {
+                    if (err != null) {
+                        Throwable cause = err.getCause() == null ? err : err.getCause();
+                        ObjectNode failed = MAPPER.createObjectNode();
+                        failed.put("type", "error");
+                        failed.put("code", "world_reset_failed");
+                        failed.put("message", cause.getMessage() == null ? cause.toString() : cause.getMessage());
+                        failed.put("worldId", worldId());
+                        reply.accept(failed.toString());
+                        return;
+                    }
+                    resetMountedToBirth();
+                    ObjectNode ack = MAPPER.createObjectNode();
+                    ack.put("type", "web_world_reset_ack");
+                    ack.put("worldId", newWorldId == null ? worldId() : newWorldId);
+                    reply.accept(ack.toString());
+                    requestFactsRefresh();
+                });
             }
             case "mount_cartridge" -> {
                 mount(node, reply);
@@ -327,6 +433,7 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
                 reply.accept(ack.toString());
             }
             case "dispatch" -> {
+                recordDownload(node.path("cmd"));
                 handleDispatch(node, reply);
                 requestFactsRefresh();
             }
@@ -358,9 +465,14 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
             case "manifold.artifacts.request" -> reply.accept(
                     eventFrame("manifold.artifacts.response", cartridgeId, requestId,
                             artifactsResponse(payload)).toString());
-            case "manifold.artifacts.fetch" -> reply.accept(
-                    eventFrame("manifold.artifacts.fetch.response", cartridgeId, requestId,
-                            fetchResponse(payload)).toString());
+            case "manifold.artifacts.fetch" -> {
+                ObjectNode fetchResp = fetchResponse(payload);
+                log.info("arcade: artifacts.fetch {} -> ok={}", payload.path("lookup_key").asString(""),
+                        fetchResp.path("ok").asBoolean());
+                reply.accept(
+                        eventFrame("manifold.artifacts.fetch.response", cartridgeId, requestId,
+                                fetchResp).toString());
+            }
             case "manifold.command.request" -> reply.accept(
                     eventFrame("manifold.command.response", cartridgeId, requestId,
                             commandResponse(payload)).toString());
@@ -399,13 +511,400 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
             root.put("error", "artifactType is required");
             return root;
         }
+        if ("app".equals(type)) {
+            // 封印卷（官方「密码提示」工件）：随包离线存档没抓到 app_artifacts，本地补齐。
+            // 客户端把 app_kind=password_prompt 的工件映射成「带锁的 vault 节点」；
+            // 解锁后 file.recovery_keys 真文件下发，tree builder 会让 vault 自动让位。
+            return vaultArtifactsResponse();
+        }
         List<JsonNode> list = store().list(type, payload.get("where"));
         ArrayNode arr = root.putArray("artifacts");
+        long now = System.currentTimeMillis();
         for (JsonNode artifact : list) {
-            arr.add(artifact);
+            if (visibleArtifact(type, artifact, now)) {
+                arr.add(sealedArtifact(type, artifact));
+            }
         }
         root.put("ok", true);
         return root;
+    }
+
+    /**
+     * 归档封印（Node 版 `sealArchiveFiles`）：未恢复的密封卷**剥掉正文**再下发。
+     *
+     * <p>官方服务端只在「已恢复」后才下发文件正文；演示态的 exe 把 14 份全带正文发出，
+     * 客户端把「有正文」视为已解密，QFR 面板开局 14/14。剥掉正文后客户端按
+     * `cipher` + `threshold` 显示「加密（未破解）」并按算力给进度；
+     * 恢复后（`runRecovery` 发了 `recover.*` 事实）下一轮拉包正文回归。
+     */
+    private JsonNode sealedArtifact(String type, JsonNode artifact) {
+        if (!"file".equals(type) || artifact == null) {
+            return artifact;
+        }
+        Gate gate = sealedGates().get(artifact.path("id").asString(""));
+        if (gate == null || recovered(gate)) {
+            return artifact;
+        }
+        JsonNode stripped = stripSealedBody(artifact);
+        return stripped != null ? stripped : artifact;
+    }
+
+    /** 密封卷正文键（Node 版 `SEALED_BODY_KEYS` 原样）。 */
+    private static final java.util.List<String> SEALED_BODY_KEYS = java.util.List.of(
+            "body_md", "content", "text", "md", "markdown", "trainlog",
+            "binary_asset_path", "asset_path", "imageSrc", "pdfSrc");
+
+    /** 剥掉一条密封卷的正文；没有任何可剥的键时返回 null（调用方原样下发）。 */
+    private static JsonNode stripSealedBody(JsonNode artifact) {
+        if (!artifact.isObject() || !artifact.path("data").isObject()) {
+            return null;
+        }
+        ObjectNode copy = ((ObjectNode) artifact).deepCopy();
+        ObjectNode data = (ObjectNode) copy.get("data");
+        boolean hit = false;
+        for (String key : SEALED_BODY_KEYS) {
+            if (data.has(key)) {
+                data.remove(key);
+                hit = true;
+            }
+        }
+        return hit ? copy : null;
+    }
+
+    /** 一条密封卷是否已恢复：官方 `recover.*` 事实，或「装了 QFR 且算力到阈值」（Node 版同款）。 */
+    private boolean recovered(Gate gate) {
+        if (gate.fact() != null && !gate.fact().isBlank() && knownFacts.contains(gate.fact())) {
+            return true;
+        }
+        return knownFacts.contains("qfr.installed")
+                && gate.threshold() != null && maxCompute >= gate.threshold();
+    }
+
+    /** 从世界包 file 工件读 `recover_when` / `threshold`，建密封卷表（懒构建）。 */
+    private Map<String, Gate> sealedGates() {
+        Map<String, Gate> cached = sealedGates;
+        if (cached != null) {
+            return cached;
+        }
+        Map<String, Gate> gates = new java.util.LinkedHashMap<>();
+        for (JsonNode artifact : store().list("file", null)) {
+            JsonNode data = artifact.path("data");
+            String fact = data.path("recover_when").asString("");
+            JsonNode threshold = data.get("threshold");
+            if (fact.isBlank() && threshold == null) {
+                continue;
+            }
+            Double th = threshold != null && threshold.isNumber() ? threshold.asDouble() : null;
+            gates.put(artifact.path("id").asString(""), new Gate(fact, th));
+        }
+        sealedGates = gates;
+        return gates;
+    }
+
+    /**
+     * 归档区恢复（Node 版 `runRecovery`）：装了 QFR-9000 之后，算力到阈值的密封卷
+     * 逐份「恢复」——补发官方 `recover.*` 事实（客户端据此重新拉包，正文回归）。
+     * 事实本身走 {@link #acceptServerFact}，和客户端 emit 的事实同一条路。
+     */
+    private void runRecovery() {
+        if (!knownFacts.contains("qfr.installed") || maxCompute < 0 || sealedGates().isEmpty()) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        if (now - recoverLast < 1500) {
+            return;
+        }
+        recoverLast = now;
+        for (Map.Entry<String, Gate> entry : sealedGates().entrySet()) {
+            Gate gate = entry.getValue();
+            if (gate.fact() == null || gate.fact().isBlank() || knownFacts.contains(gate.fact())) {
+                continue;
+            }
+            if (gate.threshold() == null || maxCompute < gate.threshold()) {
+                continue;
+            }
+            log.info("arcade: 归档恢复 {}（算力 {} ≥ {}）",
+                    gate.fact(), maxCompute, gate.threshold());
+            if (observer != null) {
+                observer.acceptServerFact(gate.fact());
+            }
+        }
+    }
+
+    /**
+     * 更新算力上限（Node 版 `setMaxCompute`）：只往上走；`idle.sync` 命令与
+     * 世界状态回灌都走这里。到阈值就顺手跑一次恢复。
+     */
+    private void setMaxCompute(JsonNode source) {
+        if (source == null || !source.isObject()) {
+            return;
+        }
+        JsonNode value = source.path("variables").path("idle").path("maxCompute");
+        if (!value.isNumber()) {
+            value = source.path("idle").path("maxCompute");
+        }
+        if (!value.isNumber()) {
+            value = source.path("maxComputeThisRun");
+        }
+        if (!value.isNumber()) {
+            // 前端 idle.sync 的 dispatch cmd 是扁平形状：{type:"idle.sync", maxCompute, shards, ...}
+            value = source.path("maxCompute");
+        }
+        if (!value.isNumber()) {
+            return;
+        }
+        double next = value.asDouble();
+        if (!(next > 0) || next <= maxCompute) {
+            return;
+        }
+        maxCompute = next;
+        log.info("arcade: 算力上限 -> {}", next);
+        runRecovery();
+    }
+
+    /** `artifactType:"app"`：下发封印卷占位（带锁的「账户恢复码.txt」等）。 */
+    private ObjectNode vaultArtifactsResponse() {
+        ObjectNode root = MAPPER.createObjectNode();
+        ArrayNode arr = root.putArray("artifacts");
+        arr.add(vaultArtifact("app.vault.account_key", "bookcipher", "账户恢复码.txt",
+                "文稿/账户恢复码.txt", "bookcipher.solved",
+                "输入口令", "我论文里的诗。他没能拯救的她的名字。"));
+        if (knownFacts.contains("cult.zip.downloaded")) {
+            arr.add(vaultArtifact("app.vault.cult_zip", "cult", "宇宙真相.zip",
+                    "下载/宇宙真相.zip", "cult.unpacked",
+                    "输入口令", "六位数字。祂让我看见的，都在这里。"));
+        }
+        root.put("ok", true);
+        return root;
+    }
+
+    private ObjectNode vaultArtifact(String id, String puzzle, String title, String path,
+            String unlockedWhen, String placeholder, String hint) {
+        ObjectNode a = MAPPER.createObjectNode();
+        a.put("id", id);
+        a.put("type", "app");
+        a.put("surfacedAt", 0L);
+        ObjectNode data = a.putObject("data");
+        data.put("app_kind", "password_prompt");
+        data.put("command", "vault.unlock");
+        data.put("puzzle_id", puzzle);
+        data.put("title", title);
+        data.put("vault_path", path);
+        data.put("vault_kind", "file");
+        data.put("unlocked_when", unlockedWhen);
+        data.put("placeholder", placeholder);
+        data.put("hint", hint);
+        return a;
+    }
+
+    /**
+     * `vault.unlock`：客户端弹口令框后发 `{puzzleId, tokens:[口令]}`（也有 key/password/token 变体）。
+     * 成功回 `{ok:true, result:{ok:true}}` 并补发事实；失败回 `{ok:true, result:{ok:false}}`
+     * —— 前端按 `result.ok` 判断，和 exe 的形状一致。
+     */
+    private ObjectNode vaultUnlock(JsonNode payload) {
+        ObjectNode root = MAPPER.createObjectNode();
+        JsonNode inner = payload.path("payload");
+        String pid = inner.path("puzzleId").asString("").strip();
+        java.util.List<String> tokens = new java.util.ArrayList<>();
+        if (inner.path("tokens").isArray()) {
+            for (JsonNode t : inner.path("tokens")) {
+                tokens.add(t.asString(""));
+            }
+        }
+        for (String key : new String[] {"key", "password", "token"}) {
+            String v = inner.path(key).asString("");
+            if (!v.isBlank()) {
+                tokens.add(v);
+            }
+        }
+        java.util.function.Predicate<java.util.List<String>> matches = keys -> tokens.stream()
+                .map(LocalArcadeWebSocket::normKey)
+                .anyMatch(t -> !t.isEmpty() && keys.stream().anyMatch(k -> k.contains(t)));
+        String hit = null;
+        if (VAULT_KEYS.containsKey(pid) && matches.test(VAULT_KEYS.get(pid))) {
+            hit = pid;
+        }
+        if (hit == null) {
+            for (var entry : VAULT_KEYS.entrySet()) {
+                if (matches.test(entry.getValue())) {
+                    hit = entry.getKey();
+                    break;
+                }
+            }
+        }
+        boolean ok = hit != null;
+        root.put("ok", true);
+        root.putObject("result").put("ok", ok);
+        if (ok) {
+            String fact = VAULT_FACT.get(hit);
+            var runtime = this.observer;
+            if (fact != null && runtime != null && !knownFacts.contains(fact)) {
+                runtime.acceptServerFact(fact);
+            }
+        }
+        log.info("arcade: vault.unlock puzzle={} ok={}{}", pid, ok, hit == null ? "" : " (" + hit + ")");
+        return root;
+    }
+
+    /** 口令归一化：小写、去掉非字母数字/汉字（Node `normKey`）。 */
+    private static String normKey(String raw) {
+        return raw == null ? "" : raw.toLowerCase(java.util.Locale.ROOT).replaceAll("[^0-9a-z\u4e00-\u9fff]", "");
+    }
+
+    /**
+     * 工件可见性（照 Node 版 `nori_proxy.js` 的 `visibleArtifact` 语义）。
+     *
+     * <ul>
+     *   <li><b>mail</b>：{@link #STATIC_MAIL} 四封直接可见；其余只认 `<id>.unlocked`，
+     *       不按时间轴 —— 否则开局就会看见通关邮件。</li>
+     *   <li><b>signal_thread / signal_message</b>：没登录（{@code signal_daniel.unlocked}）
+     *       一件都不给（开局是红点不是数字）；登录批次内的立刻可见；丹尼尔死信
+     *       认 {@code daniel.deadman.delivered}。</li>
+     *   <li><b>file</b>：{@link #LOCKED_FILE} 先过事实闸门；「文稿」目录常驻；
+     *       「训练日志」等 {@code arg.memory.start}；「下载」与其余按时间轴。</li>
+     * </ul>
+     */
+    private boolean visibleArtifact(String type, JsonNode a, long now) {
+        String id = a.path("id").asString("");
+        long surfacedAt = a.path("surfacedAt").asLong(0);
+        switch (type) {
+            case "mail" -> {
+                if (STATIC_MAIL.contains(id)) {
+                    return true;
+                }
+                return knownFacts.contains(id + ".unlocked");
+            }
+            case "signal_thread", "signal_message" -> {
+                if (!knownFacts.contains(SIGNAL_UNLOCKED_FACT)) {
+                    return false;
+                }
+                long batch = this.signalUnlockBatch;
+                if (batch > 0 && surfacedAt > 0 && surfacedAt <= batch) {
+                    return true;
+                }
+                if ("signal_message".equals(type)
+                        && knownFacts.contains("daniel.deadman.delivered")
+                        && "daniel".equals(a.path("data").path("thread_id").asString(""))) {
+                    return true;
+                }
+                return false;
+            }
+            case "file" -> {
+                String locked = LOCKED_FILE.get(id);
+                if (locked != null) {
+                    return knownFacts.contains(locked);
+                }
+                if (sealedGates().containsKey(id)) {
+                    // 密封卷整卷列出，锁定态由客户端按 cipher/threshold 渲染（正文在 sealedArtifact 里剥）。
+                    return true;
+                }
+                String folder = a.path("data").path("folder").asString("");
+                if (folder.startsWith("文稿")) {
+                    return true;
+                }
+                if (folder.contains("训练日志")) {
+                    return knownFacts.contains("arg.memory.start");
+                }
+                if ("下载".equals(folder)) {
+                    // 下载目录：官方是「下载过才出现」，不按时间轴（Node 版 FILE_DL/DOWNLOADED）。
+                    String fact = a.path("data").path("download_fact").asString("");
+                    if (!fact.isBlank() && knownFacts.contains(fact)) {
+                        return true;
+                    }
+                    for (java.util.Map.Entry<String, java.util.List<String>> entry
+                            : DOWNLOAD_FACT_FILES.entrySet()) {
+                        if (entry.getValue().contains(id) && knownFacts.contains(entry.getKey())) {
+                            return true;
+                        }
+                    }
+                    if (downloadedFiles.contains(id)) {
+                        return true;
+                    }
+                    // 客户端自己发的 `*.downloaded` 事实（如 qfr.downloaded → QFR-9000.exe，
+                    // Node 版 dlFactHit）：下载按钮在页面里只 emitFact，不发 dispatch。
+                    return downloadedByFact(id, a.path("data").path("display_path").asString(""));
+                }
+                return surfacedAt > 0 && surfacedAt <= now;
+            }
+            default -> {
+                return true;
+            }
+        }
+    }
+
+    /**
+     * 客户端自己发的下载事实（`qfr.downloaded`、`cult.zip.downloaded` 等）→ 放出对应文件。
+     * Node 版 `dlFactHit`：fact stem 与文件 id/文件名归一化后互相包含即命中。
+     */
+    private boolean downloadedByFact(String fileId, String displayPath) {
+        String name = displayPath.contains("/")
+                ? displayPath.substring(displayPath.lastIndexOf('/') + 1) : displayPath;
+        String normName = dlNorm(name);
+        String normId = dlNorm(fileId);
+        for (String fact : knownFacts) {
+            if (!(fact.endsWith(".downloaded") || fact.endsWith(".download"))) {
+                continue;
+            }
+            String stem = fact.substring(0, fact.lastIndexOf('.'));
+            String key = dlNorm(stem);
+            if (key.length() < 3) {
+                continue;
+            }
+            if (normName.length() >= 4 && (normName.contains(key) || key.contains(normName))) {
+                return true;
+            }
+            if (normId.length() >= 4 && normId.contains(key)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Node 版 `dlNorm`：小写、去扩展名、只留字母数字。 */
+    private static String dlNorm(String s) {
+        if (s == null) {
+            return "";
+        }
+        return s.toLowerCase(java.util.Locale.ROOT)
+                .replaceAll("\\.[a-z0-9]{2,5}$", "")
+                .replaceAll("[^a-z0-9]+", "");
+    }
+
+    /**
+     * 下载命令记账（Node 版 `DOWNLOADED`）：`download/save/export` 类命令里带的 id/文件名，
+     * 直接文件命中，或按文件名匹配到 file 工件。下载目录只放下载过的（官方语义）。
+     */
+    private void recordDownload(JsonNode cmd) {
+        if (cmd == null || !cmd.isObject()) {
+            return;
+        }
+        String type = cmd.path("type").asString("");
+        if (!type.matches(".*(download|save|export).*")) {
+            return;
+        }
+        java.util.List<String> values = new java.util.ArrayList<>();
+        for (String key : new String[]{"id", "fileId", "lookup_key", "name", "filename", "path"}) {
+            String value = cmd.path(key).asString("");
+            if (!value.isBlank()) {
+                values.add(value);
+            }
+        }
+        if (values.isEmpty()) {
+            return;
+        }
+        for (JsonNode artifact : store().list("file", null)) {
+            String fid = artifact.path("id").asString("");
+            String displayPath = artifact.path("data").path("display_path").asString("");
+            String name = displayPath.contains("/")
+                    ? displayPath.substring(displayPath.lastIndexOf('/') + 1) : displayPath;
+            for (String value : values) {
+                if (value.equals(fid) || (!name.isBlank() && (value.equals(name) || value.endsWith(name)))) {
+                    downloadedFiles.add(fid);
+                }
+            }
+        }
+        log.debug("arcade: 记录下载 {}（已下载 {} 个文件）", values, downloadedFiles.size());
     }
 
     /** `manifold.artifacts.fetch`：`{artifactType, lookup_key}` → `{ok, artifact}` / `{ok:false,status:404}`。 */
@@ -431,8 +930,16 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
     }
 
     /**
-     * `manifold.command.request`：本地只有 `client.emitFact` 是真实可执行的
-     * （它等价于一条 dispatch 的 emitFact：真正记账的是 {@code observeUpstreamFrame}）。
+     * `manifold.command.request`：本地实现的两类命令。
+     *
+     * <ul>
+     *   <li>{@code client.emitFact}：等价于一条 dispatch 的 emitFact：真正记账的是
+     *       {@code observeUpstreamFrame}。</li>
+     *   <li>{@code signal.recover} / {@code signal.login}：Signal 的账号恢复与登录。
+     *       恢复码来自世界包里的 `文稿/账户恢复码.txt`（{@code file.recovery_keys}）；
+     *       登录成功由前端自己 emit {@code signal.login} 事实（{@code signal_daniel.unlocked}），
+     *       这里只负责回执 —— 不代替前端推进剧情。</li>
+     * </ul>
      *
      * <p>其它命令（如 `signal.daniel.verify`）本地没有实现，**明确回 ok:false**，
      * 不假装成功 —— 让调用方走自己的失败分支，比回一个空 result 更难排查。
@@ -456,10 +963,265 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
             root.putObject("result").put("queued", true);
             return root;
         }
+        if ("signal.recover".equals(command)) {
+            return signalRecover(payload);
+        }
+        if ("idle.sync".equals(command)) {
+            // 算力小游戏每次同步都带上限；归档区恢复按它逐份放出来（Node 版同款）。
+            setMaxCompute(payload.path("payload"));
+            root.put("ok", true);
+            root.putObject("result").put("ok", true);
+            return root;
+        }
+        if ("signal.login".equals(command)) {
+            return signalLogin(payload);
+        }
+        if ("signal.daniel.verify".equals(command)) {
+            return signalDanVerify(payload);
+        }
+        if ("vault.unlock".equals(command)) {
+            return vaultUnlock(payload);
+        }
         log.debug("arcade: 未实现的本地命令 {}（回 ok:false）", command);
         root.put("ok", false);
         root.put("error", "local backend does not implement command: " + command);
         return root;
+    }
+
+    /** 世界包：Signal 的恢复码与临时密码都从它读（`variables.signalTempPassword`）。 */
+    private volatile net.siniplise.noriosbackend.content.WorldPack worldPack;
+
+    /** Signal 登录成功要补发的事实（官方由服务端发；本地没有上游，直接记账）。 */
+    private static final String SIGNAL_UNLOCKED_FACT = "signal_daniel.unlocked";
+
+    /**
+     * 开局不收件闸门的邮件：这四封官方从第一天就躺在收件箱里（Node 版 `STATIC_MAIL`）。
+     * 其余邮件一律只认 `<id>.unlocked` 事实 —— 按 `surfacedAt` 时间轴放行会让通关邮件
+     * 在开局就漏进来（Node 版 2026-09-25/27 已经踩过两次）。
+     */
+    private static final java.util.Set<String> STATIC_MAIL = java.util.Set.of(
+            "mail.advisory", "mail.acq_strategic", "mail.researcher_decline", "mail.journalist_apology");
+
+    /**
+     * 被锁的文件 → 解锁它的事实（Node 版 `LOCKED_FILE`）。
+     * `文稿/账户恢复码.txt` 在书页密码解开之前不出现，哪怕它在「文稿」目录里。
+     */
+    private static final java.util.Map<String, String> LOCKED_FILE = java.util.Map.of(
+            "file.recovery_keys", "bookcipher.solved");
+
+    /** Signal 登录成功那一刻（毫秒，0=未登录）。解锁批次内的短信立刻可见（Node `SIG_UNLOCK_BATCH`）。 */
+    private volatile long signalUnlockBatch;
+
+    /**
+     * 「玩家点了下载」的 fact → 文件 id（前端 `downloads-xYYIzO4D.js` 的映射表 + Node 版 FILE_DL 硬编码）。
+     *
+     * <p>下载是玩家操作，不是时间轴：页面里的下载按钮 emit 一条 `*.downloaded`，
+     * 服务端收到就把对应文件放进「下载」目录。**不要按 fact 严格门控**——玩家点了
+     * 就该看见文件（ARG 语义）；这张表只是把 fact 名字对到文件 id。
+     */
+    private static final java.util.Map<String, java.util.List<String>> DOWNLOAD_FACT_FILES = java.util.Map.of(
+            "qfr.downloaded", java.util.List.of("file.qfr_exe"),
+            "paper.downloaded", java.util.List.of("file.paper_pdf"),
+            "daniel.retraction.downloaded", java.util.List.of("file.daniel_retraction"),
+            "download.hanyue_consent", java.util.List.of("file.hanyue_consent"),
+            "ftclr.downloaded", java.util.List.of("file.ft_clr_311"),
+            "futurum.doc1.downloaded", java.util.List.of("file.futurum_si_eval"),
+            "futurum.doc2.downloaded", java.util.List.of("file.futurum_aleph_obs"),
+            "futurum.doc3.downloaded", java.util.List.of("file.futurum_unk"));
+
+    /**
+     * 算力上限（Node 版 `MAX_COMPUTE`）：`-1` = 还没收到过 `idle.sync`。
+     *
+     * <p>归档区密封卷的恢复是「装了 QFR-9000 之后，按算力阈值逐份恢复」：
+     * 阈值没到之前正文剥掉，客户端按 `cipher` + `threshold` 显示「加密（未破解）」和进度。
+     * 只认客户端上报的值（idle 小游戏 `idle.sync`），不拿世界包里的通关值——
+     * 否则开局就满足所有阈值，归档区会一次性全开（Node 版 2026-09-26 踩过）。
+     */
+    private volatile double maxCompute = -1;
+
+    /** 密封卷恢复节流（Node 版 `RECOVER_LAST`，1500ms）。 */
+    private volatile long recoverLast;
+
+    /** 密封卷：文件 id → {恢复事实, 算力阈值}（Node 版 `FILE_GATE`）。懒构建，第一次用到时读世界包。 */
+    private Map<String, Gate> sealedGates;
+
+    /** 玩家下载过的文件（Node 版 `DOWNLOADED`）：下载目录「下载过才出现」。 */
+    private final java.util.Set<String> downloadedFiles = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    /** 一条密封卷的恢复条件：`fact`（官方 `recover.*`）或 `threshold`（算力到阈值且装了 QFR）。 */
+    private record Gate(String fact, Double threshold) {
+    }
+
+    /**
+     * 封印卷口令（Node 版 `VAULT_KEYS` 原样搬）：
+     * 书页密码是诗里的名字（欧律狄刻），宇宙真相.zip 是播客里的六位数字，封印是灯塔词。
+     * 比对走 {@link #normKey}（小写、去标点），与客户端提交前自己做的归一化一致。
+     */
+    private static final java.util.Map<String, java.util.List<String>> VAULT_KEYS = java.util.Map.of(
+            "bookcipher", java.util.List.of("欧律狄刻", "欧律狄克", "eurydice", "euridice", "eurydike"),
+            "cult", java.util.List.of("978208"),
+            "seal", java.util.List.of("pharos", "法罗斯"));
+
+    /** 解开封印卷后官方会发的事实（Node 版 `VAULT_FACT`）。 */
+    private static final java.util.Map<String, String> VAULT_FACT = java.util.Map.of(
+            "bookcipher", "bookcipher.solved", "cult", "cult.unpacked", "seal", "arg.seal_released");
+
+    /**
+     * `signal.recover`：校验恢复码 → 下发世界包里的临时密码。
+     *
+     * <p>恢复码是 `文稿/账户恢复码.txt` 的 `--- 消息 ---` 段（`XXXX-XXXX-XXXX-XXXX`），
+     * 归一化后按 16 位大写与 {@link net.siniplise.noriosbackend.content.WorldPack#recoveryCodes()}
+     * 比对；临时密码是包里的 `variables.signalTempPassword`（`sig-xxxx-xxxx`），
+     * 不是本地随机生成 —— 本地产的密码在登录时必然对不上。
+     */
+    private ObjectNode signalRecover(JsonNode payload) {
+        ObjectNode root = MAPPER.createObjectNode();
+        net.siniplise.noriosbackend.content.WorldPack pack = this.worldPack;
+        if (pack == null || !pack.loaded() || pack.tempPassword().isEmpty()) {
+            root.put("ok", false);
+            root.put("error", "invalid recovery code");
+            return root;
+        }
+        String code = normalizeCode(payload.path("payload").path("recoveryCode").asString(""));
+        String dashed = code.length() == 16 ? code.replaceAll("(.{4})(?=.)", "$1-") : code;
+        if (code.length() != 16 || !pack.recoveryCodes().contains(dashed)) {
+            root.put("ok", false);
+            root.put("error", "invalid recovery code");
+            return root;
+        }
+        root.put("ok", true);
+        ObjectNode result = root.putObject("result");
+        result.put("ok", true);
+        result.put("tempPassword", pack.tempPassword());
+        return root;
+    }
+
+    /**
+     * `signal.login`：账号非空 + 密码等于世界包里的临时密码（大小写不敏感，同 Node 版）。
+     *
+     * <p>成功后若 `signal_daniel.unlocked` 还没发生过，由本地补发这条事实
+     * （官方是服务端发；本地模式没有上游）。前端只有这样才会把丹尼尔线程放到 messenger。
+     */
+    private ObjectNode signalLogin(JsonNode payload) {
+        ObjectNode root = MAPPER.createObjectNode();
+        net.siniplise.noriosbackend.content.WorldPack pack = this.worldPack;
+        String username = payload.path("payload").path("username").asString("").strip();
+        String password = payload.path("payload").path("password").asString("").strip();
+        String expected = pack == null ? "" : pack.tempPassword();
+        if (username.isEmpty() || expected.isEmpty() || !expected.equalsIgnoreCase(password)) {
+            root.put("ok", false);
+            return root;
+        }
+        var runtime = this.observer;
+        // 用 knownFacts 判断是否已发过：factsSnapshot() 只能在会话 loop 上读，
+        // 这里是 WS receive 线程，直接调用会触发 LifecycleMachine 的线程断言并断连。
+        if (runtime != null && !knownFacts.contains(SIGNAL_UNLOCKED_FACT)) {
+            runtime.acceptServerFact(SIGNAL_UNLOCKED_FACT);
+        }
+        // 解锁批次：登录那一刻的短信立刻可见（Node 的 SIG_UNLOCK_BATCH 语义）。
+        this.signalUnlockBatch = System.currentTimeMillis();
+        root.put("ok", true);
+        root.putObject("result").put("ok", true).put("username", username);
+        return root;
+    }
+
+    // ── 丹尼尔身份核验（Node `handleDanVerify`）────────────────────────
+
+    /** 三题答案（Node `VFY_STEPS` 原样）：问题 + 归一化后可接受的答案（逗号分隔）。 */
+    private static final String[][] VFY_STEPS = {
+            { "1/3 我的主人在弗图姆登记的姓氏？", "里夫,reeve,丹尼尔里夫,danielreeve" },
+            { "2/3 我的主人在长大的地方？", "阿什福德,ashford,阿什福德郡" },
+            { "3/3 我的主人养的那只猫，是什么品种？", "美国短毛猫,美短,银虎斑,虎斑,americanshorthair" },
+    };
+    private static final String VFY_DONE =
+            "核验通过，主人托付的文件已解密，见下方附件——点按即可下载保存。";
+    private static final String VFY_WRONG = "回答不正确。请再试一次。";
+
+    /** 核验状态（Node `VFY`）：按世界 id 隔离，切世界自动重来。 */
+    private int vfyStep;
+    private boolean vfyStarted;
+    private boolean vfyDone;
+    private String vfyWorldId = "";
+
+    /**
+     * `signal.daniel.verify`：丹尼尔托管文件的身份核验（三题问答）。
+     *
+     * <p>空答案 = 打开线程时恢复当前题目（进行中才回）；`/verify` = 开始/重来；
+     * 答案命中当前题 = 进下一题；答完第三题补发 `daniel.evidence_unlocked`
+     * （官方由服务端发，本地没有上游）。文案与 Node 版逐字一致。
+     */
+    private ObjectNode signalDanVerify(JsonNode payload) {
+        ObjectNode root = MAPPER.createObjectNode();
+        String answer = payload.path("payload").path("answer").asString("");
+        String normalized = normKey(answer);
+        if (vfyWorldId == null || !vfyWorldId.equals(worldId())) {
+            vfyStep = 0;
+            vfyStarted = false;
+            vfyDone = false;
+            vfyWorldId = worldId();
+        }
+        java.util.List<String> reply = new java.util.ArrayList<>();
+        if (normalized.isEmpty()) {
+            if (vfyStarted && !vfyDone) {
+                reply.add(question());
+            }
+        } else if ("verify".equals(normalized)) {
+            if (!vfyStarted || vfyDone) {
+                vfyStep = 0;
+                vfyStarted = false;
+                vfyDone = false;
+            }
+            vfyStarted = true;
+            if (observer != null && !knownFacts.contains("daniel.verify.started")) {
+                observer.acceptServerFact("daniel.verify.started");
+            }
+            reply.add(question());
+        } else {
+            int index = matchStep(normalized);
+            if (index != vfyStep) {
+                reply.add(VFY_WRONG);
+                reply.add(question());
+            } else if (vfyStep < VFY_STEPS.length - 1) {
+                vfyStep += 1;
+                reply.add("通过。");
+                reply.add(question());
+            } else {
+                vfyStep = VFY_STEPS.length;
+                vfyDone = true;
+                reply.add(VFY_DONE);
+                if (observer != null && !knownFacts.contains("daniel.evidence_unlocked")) {
+                    observer.acceptServerFact("daniel.evidence_unlocked");
+                }
+            }
+        }
+        root.put("ok", true);
+        ObjectNode result = root.putObject("result");
+        ArrayNode arr = result.putArray("reply");
+        for (String line : reply) {
+            arr.add(line);
+        }
+        return root;
+    }
+
+    private String question() {
+        int i = Math.min(vfyStep, VFY_STEPS.length - 1);
+        return VFY_STEPS[i][0];
+    }
+
+    private static int matchStep(String normalized) {
+        for (int i = 0; i < VFY_STEPS.length; i++) {
+            for (String key : VFY_STEPS[i][1].split(",")) {
+                if (normKey(key).equals(normalized)) {
+                    return i;
+                }
+            }
+        }
+        return -1;
+    }
+
+    /** 恢复码归一化：去掉 `-`/空格等非字母数字，统一大写。 */
+    private static String normalizeCode(String raw) {
+        return raw.replaceAll("[^A-Za-z0-9]", "").toUpperCase(java.util.Locale.ROOT);
     }
 
     // ── 芯片通道（manifold.chip.*）────────────────────────────
@@ -546,9 +1308,18 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
         return root;
     }
 
+    /**
+     * 世界服务回包（event 帧）。
+     *
+     * <p>必须带 {@code worldId}：前端 WS 接收入口按 {@code serverMessageSchema} 校验
+     * （{@code {worldId: z.string(), type, channel, ...}.strict()}），缺了它整帧会被
+     * {@code [arcade/client] Dropping invalid server message} 丢掉，表现是
+     * {@code manifold.artifacts.request timed out after 5000ms}（2026-12-05 定位）。
+     */
     private ObjectNode eventFrame(String channel, String cartridgeId, String requestId, ObjectNode payload) {
         ObjectNode frame = MAPPER.createObjectNode();
         frame.put("type", "event");
+        frame.put("worldId", worldId());
         frame.put("channel", channel);
         frame.put("cartridgeId", cartridgeId);
         if (requestId != null && !requestId.isEmpty()) {
@@ -563,21 +1334,17 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
     /** 世界包 → store；没配世界包时给空 store（通道照常应答）。 */
     private net.siniplise.noriosbackend.content.ArtifactStore store() {
         net.siniplise.noriosbackend.content.ArtifactStore current = artifacts;
-        return current != null ? current : net.siniplise.noriosbackend.content.ArtifactStore.empty(worldId);
+        return current != null ? current : net.siniplise.noriosbackend.content.ArtifactStore.empty(worldId());
     }
 
     /** 装配工件通道（世界包加载成功时由 `GatewayWebSocketConfig` 调）。 */
     public void attachArtifacts(net.siniplise.noriosbackend.content.WorldPack pack) {
-        attachArtifacts(net.siniplise.noriosbackend.content.ArtifactStore.from(pack, worldId));
+        this.worldPack = pack;
+        attachArtifacts(net.siniplise.noriosbackend.content.ArtifactStore.from(pack, worldId()));
     }
 
     public void attachArtifacts(net.siniplise.noriosbackend.content.ArtifactStore store) {
         this.artifacts = store;
-    }
-
-    /** 本运行时的 worldId（工件 store 按它隔离）。 */
-    public String worldId() {
-        return worldId;
     }
 
     /**
@@ -677,10 +1444,18 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
             }
             broadcast(transitionMessage("manifold.web", commit));
             broadcast(fenceMessage("manifold.web", runtime));
-            broadcast(factsChangedMessage(emitted, retracted, next));
+            // 不再广播 facts.changed：前端每收到一帧就按类型/全量重拉工件，
+            // 每步剧情都重拉一次，邮件/文件窗口就跟着闪一下（2026-12-05 实机反馈）。
+            // 只在工件可见性可能变化时发 invalidated，让前端定向重拉——Node 版也是这么做的。
+            List<String> changedTypes = changedArtifactTypes(emitted, retracted);
+            if (!changedTypes.isEmpty()) {
+                broadcast(artifactInvalidatedMessage(changedTypes));
+            }
             log.debug("arcade: facts 同步 v{}（+{} -{}，共 {}）",
                     commit.version(), emitted.size(), retracted.size(), next.size());
         }
+        // 事实变化后顺手对一遍密封卷：qfr.installed 刚到的这一轮就能把到阈值的放出来。
+        runRecovery();
     }
 
     /** `manifold.facts.changed`：客户端拿它决定要不要按类型重拉工件。 */
@@ -706,6 +1481,50 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
             types.forEach(arr::add);
         }
         return eventFrame("manifold.facts.changed", "manifold.web", "", payload);
+    }
+
+    /** 把事实变化翻译成受影响的工件类型（facts.changed 的 changedArtifactTypes 同一来源，外加本地补表）。 */
+    private static List<String> changedArtifactTypes(List<String> emitted, List<String> retracted) {
+        LinkedHashSet<String> types = new LinkedHashSet<>();
+        for (String fact : emitted) {
+            types.addAll(artifactTypesForFact(fact));
+        }
+        for (String fact : retracted) {
+            types.addAll(artifactTypesForFact(fact));
+        }
+        return List.copyOf(types);
+    }
+
+    /**
+     * 一个事实会改变哪些工件类型的可见性。
+     * 前缀规则之外，Node 版还有一张显式的 `ART_SIGNAL_HOOK` 表（解锁卷、死信、系统修复、教团压缩包），
+     * 这里照搬成 {@link #EXTRA_ARTIFACT_TYPES}。
+     */
+    private static Set<String> artifactTypesForFact(String fact) {
+        java.util.Set<String> types = new LinkedHashSet<>(
+                net.siniplise.noriosbackend.content.ArtifactHooks.artifactTypesFor(fact));
+        java.util.Set<String> extra = EXTRA_ARTIFACT_TYPES.get(fact);
+        if (extra != null) {
+            types.addAll(extra);
+        }
+        return types;
+    }
+
+    /** 前缀规则覆盖不到的事实 → 受影响的工件类型（Node `ART_SIGNAL_HOOK`）。 */
+    private static final java.util.Map<String, java.util.Set<String>> EXTRA_ARTIFACT_TYPES = java.util.Map.of(
+            "bookcipher.solved", java.util.Set.of("file"),
+            "cult.unpacked", java.util.Set.of("file"),
+            "arg.memory.start", java.util.Set.of("file"),
+            "daniel.deadman.delivered", java.util.Set.of("signal_thread"),
+            "signal_daniel.unlocked", java.util.Set.of("signal_thread", "signal_message"),
+            "cult.zip.downloaded", java.util.Set.of("app"),
+            "system.repaired", java.util.Set.of("app"));
+
+    /** `manifold.artifacts.invalidated{reason}`：前端收到后重拉工件（payload schema `{reason:string}`）。 */
+    private ObjectNode artifactInvalidatedMessage(List<String> types) {
+        ObjectNode payload = MAPPER.createObjectNode();
+        payload.put("reason", String.join(",", types));
+        return eventFrame("manifold.artifacts.invalidated", "manifold.web", "", payload);
     }
 
     void mount(JsonNode node, Consumer<String> reply) {
@@ -756,13 +1575,13 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
             mounted.remove(cartridgeId);
             ObjectNode unmounted = MAPPER.createObjectNode();
             unmounted.put("type", "cartridge_unmounted");
-            unmounted.put("worldId", worldId);
+            unmounted.put("worldId", worldId());
             unmounted.put("cartridgeId", cartridgeId);
             broadcast(unmounted);
         }
         ObjectNode ack = MAPPER.createObjectNode();
         ack.put("type", "cartridge_unmounted_ack");
-        ack.put("worldId", worldId);
+        ack.put("worldId", worldId());
         ack.put("cartridgeId", cartridgeId);
         ack.put("requestId", requestId);
         reply.accept(ack.toString());
@@ -791,9 +1610,29 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
                         "version_mismatch");
                 ArrayNode runtimes = failure.putArray("runtimes");
                 runtimes.add(runtime.snapshot());
+                log.info("arcade: {} dispatch {} version_mismatch expected={} head={}", cartridgeId,
+                        cmd == null ? "" : cmd.path("type").asString(""), expected, runtime.headVersion());
                 reply.accept(failure.toString());
                 return;
             }
+        }
+        // 算力小游戏：前端用 dispatch 发 `idle.sync`（不是卡带命令）。只更新算力上限并回
+        // `{prestige}`，不交给引擎 —— 引擎对未知 cmd 会抛 CommandRejected，前端就一直"没变化"。
+        if (cmd != null && "idle.sync".equals(cmd.path("type").asString(""))) {
+            setMaxCompute(cmd);
+            ObjectNode result = MAPPER.createObjectNode();
+            if (cmd.path("prestige").isObject()) {
+                result.set("prestige", ((ObjectNode) cmd.path("prestige")).deepCopy());
+            } else {
+                ObjectNode prestige = result.putObject("prestige");
+                prestige.put("maxCompute", Math.max(maxCompute, cmd.path("maxCompute").asDouble(0)));
+                prestige.put("shards", cmd.path("shards").asDouble(0));
+                prestige.put("abdications", cmd.path("abdications").asDouble(0));
+                prestige.put("gemPowerUnlocked", cmd.path("gemPowerUnlocked").asBoolean(false));
+                prestige.putArray("heritagesUnlocked");
+            }
+            reply.accept(dispatchSuccess(cartridgeId, requestId, runtime.headVersion(), true, result).toString());
+            return;
         }
         CartridgeRuntime.Commit commit;
         ArrayNode collected = MAPPER.createArrayNode();
@@ -826,6 +1665,21 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
         }
         reply.accept(dispatchSuccess(cartridgeId, requestId, runtime.headVersion(),
                 commit.committed(), commit.result()).toString());
+        if ("chat".equals(cartridgeId) && cmd != null) {
+            String cmdType = cmd.path("type").asString("");
+            if ("audioStarted".equals(cmdType) || "audioDone".equals(cmdType)) {
+                JsonNode st = runtime.snapshot().path("state");
+                String opId = cmd.path("operationId").asString("");
+                JsonNode op = st.path("operations").path(opId);
+                log.info("chat: ack {} block={} committed={} actor={} op={} knownOps={} opFound={} started={} presented={} pendingStarted={} pendingPresented={} mode={}",
+                        cmdType, cmd.path("blockId").asInt(-1), commit.committed(), actor,
+                        opId, collectFieldNames(st.path("operations")),
+                        op.isObject(),
+                        op.path("startedThrough").asInt(-99), op.path("presentedThrough").asInt(-99),
+                        op.path("pendingStarted").toString(), op.path("pendingPresented").toString(),
+                        st.path("presentationMode").asString("?"));
+            }
+        }
         if (commit.committed()) {
             final CartridgeRuntime target = runtime;
             final ArrayNode events = collected;
@@ -840,6 +1694,307 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
                     appendReport(cartridgeId, target, events);
                 }
             });
+        }
+        // 聊天卡带：玩家消息已经落进 state，她的回复交给后台线程（LLM 是阻塞调用）。
+        if (chatReply != null && "chat".equals(cartridgeId)
+                && "playerMessage".equals(cmd.path("type").asString(""))) {
+            String text = cmd.path("text").asString("");
+            agentRunner.accept(() -> runChatReply(text));
+        }
+    }
+
+    private static String collectFieldNames(JsonNode obj) {
+        StringBuilder sb = new StringBuilder("[");
+        for (Map.Entry<String, JsonNode> entry : obj.properties()) {
+            if (sb.length() > 1) sb.append(", ");
+            sb.append(entry.getKey());
+        }
+        return sb.append("]").toString();
+    }
+
+    /** 一次回复最多拆成几块（前端聊天面板只留最近 3 条，太多会把玩家消息挤掉）。 */
+    private static final int CHAT_MAX_BLOCKS = 6;
+
+    /** 句末标点（保留在句尾；省略号/连续点号也算一句）。 */
+    private static final Pattern CHAT_SENTENCE_END =
+            Pattern.compile("[。！？!?]+[”’」』）)]?|[.…]{2,}");
+
+    /**
+     * 异步生成她的聊天回复：后台线程调人格层 LLM（阻塞），回来后拆成数块走
+     * chat 卡带的新状态机 —— 逐块 ingestBlock，再逐块推语音帧；文字由
+     * audioStarted / audioDone 游标逐句揭示，没语音时按字长给可读的停顿。
+     */
+    private void runChatReply(String text) {
+        ChatReply reply;
+        try {
+            reply = chatReply.apply(text);
+        } catch (RuntimeException e) {
+            log.warn("chat: 回复失败（{}）", e.toString());
+            return;
+        }
+        String replyText = reply == null ? null : reply.text();
+        if (replyText == null || replyText.isBlank()) {
+            log.warn("chat: 人格层没有给出文本，跳过");
+            return;
+        }
+        String emotion = reply.emotion() == null ? "" : reply.emotion().trim();
+        if (!ChatEngine.EMOTIONS.contains(emotion)) {
+            emotion = "neutral";
+        }
+        CartridgeRuntime runtime = mounted.get(ChatEngine.ID);
+        if (runtime == null) {
+            log.warn("chat: 卡带未挂载，回复丢弃");
+            return;
+        }
+        List<String> blocks = splitReplyBlocks(replyText);
+        UUID operationId = UUID.randomUUID();
+        UUID messageId = UUID.randomUUID();
+        String opId = operationId.toString();
+        String msgId = messageId.toString();
+
+        // 1) 操作开始
+        ObjectNode started = MAPPER.createObjectNode();
+        started.put("type", "operationStarted");
+        started.put("operationId", opId);
+        if (chatDispatch(runtime, started) == null) {
+            return;
+        }
+
+        // 2) 逐块入块（audio 模式下先挂着，等前端 audioStarted 才揭出来）
+        for (int i = 0; i < blocks.size(); i++) {
+            ObjectNode ingest = MAPPER.createObjectNode();
+            ingest.put("type", "ingestBlock");
+            ingest.put("operationId", opId);
+            ingest.put("messageId", msgId);
+            ingest.put("blockId", i);
+            ingest.put("content", blocks.get(i));
+            ingest.put("blockType", "text");
+            ingest.put("isSpeech", true);
+            ingest.put("emotion", emotion);
+            if (chatDispatch(runtime, ingest) == null) {
+                return;
+            }
+        }
+
+        // 3) 操作完成（turn 进 presenting，等游标逐块揭示）
+        ObjectNode completed = MAPPER.createObjectNode();
+        completed.put("type", "operationCompleted");
+        completed.put("operationId", opId);
+        completed.put("outcome", "completed");
+        chatDispatch(runtime, completed);
+
+        // 4) 语音帧在后台逐块合成并推给媒体通道；主线程不等整条回复合成完，
+        //    每块一推出去就按前端回执推进游标（首句立刻能显示，不必等后面几块 TTS）
+        List<Integer> framesKnown = Collections.synchronizedList(new ArrayList<>());
+        CompletableFuture<List<Integer>> pushed = null;
+        if (observer != null) {
+            try {
+                pushed = observer.speakChatBlocks(blocks, operationId, messageId,
+                        SpeechFramer.DEFAULT_GAP_MS, (blockId, count) -> {
+                            synchronized (framesKnown) {
+                                while (framesKnown.size() <= blockId) {
+                                    framesKnown.add(0);
+                                }
+                                framesKnown.set(blockId, count);
+                            }
+                        });
+            } catch (RuntimeException e) {
+                log.warn("chat: 语音推帧启动失败（{}），退回纯文字节奏", e.toString());
+            }
+        }
+
+        // 5) 推进播放游标：
+        //    · 有语音帧 → 等前端 audioStarted / audioDone（超时兜底强制推进）
+        //    · 该块没有语音帧，或第一块迟迟等不到回执（前端不放音）→ 整条改按字长停顿
+        long firstAt = System.currentTimeMillis();
+        boolean textPacing = false;
+        for (int i = 0; i < blocks.size(); i++) {
+            if (!textPacing) {
+                int fi = framesAt(framesKnown, i);
+                if (fi < 0) {
+                    long waitUntil = System.currentTimeMillis() + 8000;
+                    while ((fi = framesAt(framesKnown, i)) < 0
+                            && System.currentTimeMillis() < waitUntil) {
+                        if (!sleepMillis(80)) {
+                            return;
+                        }
+                    }
+                }
+                if (fi <= 0) {
+                    // 这 8 秒内没合成出帧（无媒体连接 / 合成失败）→ 文字节奏
+                    textPacing = true;
+                } else {
+                    long beforeMs = 0;
+                    for (int j = 0; j < i; j++) {
+                        int fj = framesAt(framesKnown, j);
+                        if (fj > 0) {
+                            beforeMs += fj * 180L;
+                        }
+                    }
+                    long startedDeadline = System.currentTimeMillis() + beforeMs + 3500;
+                    while (chatProgress(runtime, opId, "startedThrough") < i) {
+                        if (System.currentTimeMillis() > startedDeadline) {
+                            break;
+                        }
+                        if (!sleepMillis(80)) {
+                            return;
+                        }
+                    }
+                    if (chatProgress(runtime, opId, "startedThrough") < i) {
+                        if (i == 0) {
+                            // 第一句有音频帧却一直没等到前端 audioStarted：前端没在放音
+                            log.info("chat: 第一块 {}ms 内没等到前端 audioStarted，改用文字节奏", 3500);
+                            textPacing = true;
+                        } else {
+                            log.warn("chat: 第 {} 块没等到前端 audioStarted，强制推进", i + 1);
+                            chatAudioCursor(runtime, opId, "audioStarted", i);
+                            chatAudioCursor(runtime, opId, "audioDone", i);
+                            continue;
+                        }
+                    } else {
+                        long dur = fi * 180L;
+                        long doneDeadline = System.currentTimeMillis() + dur + 4000;
+                        while (chatProgress(runtime, opId, "presentedThrough") < i) {
+                            if (System.currentTimeMillis() > doneDeadline) {
+                                chatAudioCursor(runtime, opId, "audioDone", i);
+                                break;
+                            }
+                            if (!sleepMillis(80)) {
+                                return;
+                            }
+                        }
+                        continue;
+                    }
+                }
+            }
+            // 文字节奏：停一下再算「开始」，按字长停完再算「播完」
+            if (!sleepMillis(i == 0 ? 450 : 220)) {
+                return;
+            }
+            chatAudioCursor(runtime, opId, "audioStarted", i);
+            long pause = Math.min(2600, 420 + 46L * blocks.get(i).length());
+            if (!sleepMillis(pause)) {
+                return;
+            }
+            chatAudioCursor(runtime, opId, "audioDone", i);
+        }
+        if (pushed != null) {
+            try {
+                pushed.get(30, TimeUnit.SECONDS);
+            } catch (Exception e) {
+                log.warn("chat: 语音推帧未在 30s 内收尾（{}）", e.toString());
+            }
+        }
+        long waited = System.currentTimeMillis() - firstAt;
+        boolean hasAudio = framesKnown.stream().anyMatch(n -> n != null && n > 0);
+
+        // 6) 收束 turn（回到 idle）
+        ObjectNode settled = MAPPER.createObjectNode();
+        settled.put("type", "operationSettled");
+        settled.put("operationId", opId);
+        settled.put("outcome", "completed");
+        chatDispatch(runtime, settled);
+        log.info("chat: 她的回复 {} 字，{} 块，语音={}", replyText.length(), blocks.size(),
+                hasAudio ? "有" : "无");
+    }
+
+    /**
+     * 把一条回复拆成若干块：先按段落、再按句末标点切；太短的碎句并进前一句，
+     * 超过 {@link #CHAT_MAX_BLOCKS} 块的余下内容并到最后一块。
+     */
+    static List<String> splitReplyBlocks(String reply) {
+        List<String> sentences = new ArrayList<>();
+        for (String paragraph : reply.split("\\R+")) {
+            String p = paragraph.trim();
+            if (p.isEmpty()) {
+                continue;
+            }
+            java.util.regex.Matcher m = CHAT_SENTENCE_END.matcher(p);
+            int from = 0;
+            while (m.find()) {
+                int end = m.end();
+                String s = p.substring(from, end).trim();
+                if (!s.isEmpty()) {
+                    sentences.add(s);
+                }
+                from = end;
+            }
+            if (from < p.length()) {
+                String tail = p.substring(from).trim();
+                if (!tail.isEmpty()) {
+                    sentences.add(tail);
+                }
+            }
+        }
+        if (sentences.isEmpty()) {
+            return List.of(reply.trim());
+        }
+        List<String> merged = new ArrayList<>();
+        for (String s : sentences) {
+            if (!merged.isEmpty()
+                    && (s.length() < 6 || merged.get(merged.size() - 1).length() < 6)) {
+                merged.set(merged.size() - 1, merged.get(merged.size() - 1) + s);
+            } else {
+                merged.add(s);
+            }
+        }
+        if (merged.size() <= CHAT_MAX_BLOCKS) {
+            return merged;
+        }
+        List<String> capped = new ArrayList<>(merged.subList(0, CHAT_MAX_BLOCKS - 1));
+        capped.add(String.join("", merged.subList(CHAT_MAX_BLOCKS - 1, merged.size())));
+        return capped;
+    }
+
+    /** 在 commitLock 里提交一条 chat 卡带命令；提交成功就广播 transition + fence。被拒返回 null。 */
+    private CartridgeRuntime.Commit chatDispatch(CartridgeRuntime runtime, ObjectNode cmd) {
+        CartridgeRuntime.Commit commit;
+        synchronized (commitLock) {
+            try {
+                commit = runtime.dispatch("agent", cmd);
+            } catch (CartridgeEngine.CommandRejected rejected) {
+                log.warn("chat: {} 被拒（{}）", cmd.path("type").asString(""), rejected.getMessage());
+                return null;
+            }
+            if (commit.committed()) {
+                broadcast(transitionMessage(ChatEngine.ID, commit));
+                broadcast(fenceMessage(ChatEngine.ID, runtime));
+            }
+        }
+        return commit;
+    }
+
+    /** 已推出去的第 i 块帧数；还没合成出来返回 -1。 */
+    private static int framesAt(List<Integer> framesKnown, int i) {
+        synchronized (framesKnown) {
+            return i < framesKnown.size() && framesKnown.get(i) != null ? framesKnown.get(i) : -1;
+        }
+    }
+
+    /** chat 卡带里某个 operation 的游标（startedThrough / presentedThrough），没有则 -1。 */
+    private int chatProgress(CartridgeRuntime runtime, String opId, String field) {
+        return runtime.snapshot().path("state").path("operations").path(opId).path(field).asInt(-1);
+    }
+
+    /** 替前端补一条 audioStarted / audioDone（已经推进过就是空操作）。 */
+    private void chatAudioCursor(CartridgeRuntime runtime, String opId, String type, int blockId) {
+        ObjectNode cmd = MAPPER.createObjectNode();
+        cmd.put("type", type);
+        cmd.put("operationId", opId);
+        cmd.put("blockId", blockId);
+        chatDispatch(runtime, cmd);
+    }
+
+    private static boolean sleepMillis(long ms) {
+        if (ms <= 0) {
+            return true;
+        }
+        try {
+            Thread.sleep(ms);
+            return true;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
         }
     }
 
@@ -898,7 +2053,7 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
         net.siniplise.noriosbackend.arcade.report.GameReport report;
         try {
             report = net.siniplise.noriosbackend.arcade.report.GameReportFactory
-                    .build(cartridgeId, worldId, runtime.headVersion(), snapshot);
+                    .build(cartridgeId, worldId(), runtime.headVersion(), snapshot);
             reportLog.append(report);
         } catch (RuntimeException e) {
             log.warn("arcade: 战报生成失败（{}）: {}", cartridgeId, e.toString());
@@ -932,7 +2087,7 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
     private void broadcastComment(String cartridgeId, String line) {
         ObjectNode message = MAPPER.createObjectNode();
         message.put("type", "agent_line");
-        message.put("worldId", worldId);
+        message.put("worldId", worldId());
         message.put("cartridgeId", cartridgeId);
         message.put("source", "report");
         message.put("text", line);
@@ -1056,7 +2211,7 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
         node.put("type", "error");
         node.put("code", "agent_error");
         node.put("message", e.getMessage());
-        node.put("worldId", worldId);
+        node.put("worldId", worldId());
         node.put("cartridgeId", cartridgeId);
         node.put("headVersion", e.headVersion());
         node.put("step", e.step());
@@ -1075,7 +2230,7 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
             error.put("type", "error");
             error.put("code", "cartridge_not_mounted");
             error.put("message", "Cartridge is not mounted");
-            error.put("worldId", worldId);
+            error.put("worldId", worldId());
             error.put("cartridgeId", cartridgeId);
             error.put("requestId", requestId);
             reply.accept(error.toString());
@@ -1085,7 +2240,7 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
         broadcast(fenceMessage(cartridgeId, runtime));
         ObjectNode ack = MAPPER.createObjectNode();
         ack.put("type", "visibility_fence_advanced_ack");
-        ack.put("worldId", worldId);
+        ack.put("worldId", worldId());
         ack.put("cartridgeId", cartridgeId);
         ack.put("visibilityFenceId", runtime.fenceId());
         ack.put("visibleVersion", runtime.visibleVersion());
@@ -1100,7 +2255,7 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
         ObjectNode root = MAPPER.createObjectNode();
         root.put("type", "world_joined");
         ObjectNode world = root.putObject("world");
-        world.put("worldId", worldId);
+        world.put("worldId", worldId());
         ArrayNode list = world.putArray("mountedCartridges");
         for (CartridgeRuntime runtime : mounted.values()) {
             ObjectNode mountedCartridge = list.addObject();
@@ -1117,7 +2272,7 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
     ObjectNode mountedMsg(String cartridgeId, String requestId, String transition, boolean withRequestId) {
         ObjectNode root = MAPPER.createObjectNode();
         root.put("type", withRequestId ? "cartridge_mounted_ack" : "cartridge_mounted");
-        root.put("worldId", worldId);
+        root.put("worldId", worldId());
         root.put("cartridgeId", cartridgeId);
         if (withRequestId) {
             root.put("requestId", requestId);
@@ -1134,7 +2289,7 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
     private ObjectNode transitionMessage(String cartridgeId, CartridgeRuntime.Commit commit) {
         ObjectNode message = MAPPER.createObjectNode();
         message.put("type", "runtime_transition");
-        message.put("worldId", worldId);
+        message.put("worldId", worldId());
         message.put("cartridgeId", cartridgeId);
         message.put("version", commit.version());
         message.set("transition", commit.transition());
@@ -1144,7 +2299,7 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
     private ObjectNode fenceMessage(String cartridgeId, CartridgeRuntime runtime) {
         ObjectNode message = MAPPER.createObjectNode();
         message.put("type", "visibility_fence_advanced");
-        message.put("worldId", worldId);
+        message.put("worldId", worldId());
         message.put("cartridgeId", cartridgeId);
         message.put("visibilityFenceId", runtime.fenceId());
         message.put("visibleVersion", runtime.visibleVersion());
@@ -1156,7 +2311,7 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
                                boolean committed, ObjectNode result) {
         ObjectNode ack = MAPPER.createObjectNode();
         ack.put("type", "dispatch_ack");
-        ack.put("worldId", worldId);
+        ack.put("worldId", worldId());
         ack.put("cartridgeId", cartridgeId);
         ack.put("requestId", requestId);
         ack.put("success", true);
@@ -1175,7 +2330,7 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
                                String error, String errorCode) {
         ObjectNode ack = MAPPER.createObjectNode();
         ack.put("type", "dispatch_ack");
-        ack.put("worldId", worldId);
+        ack.put("worldId", worldId());
         ack.put("cartridgeId", cartridgeId);
         ack.put("requestId", requestId);
         ack.put("success", false);
@@ -1283,7 +2438,7 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
             // 桌面/聊天重挂载时也要给完整形状：`{}` 会让前端读 `state.facts` 时崩，
             // 而且重新挂载本不该把变量与已解锁事实清空。
             case "manifold.web" -> manifoldState(knownFacts);
-            case "chat" -> chatState();
+            case "chat" -> new ChatEngine().initialState();
             case "chess" -> chessIdle();
             case "pictionary" -> pictionaryIdle();
             case "codenames" -> codenamesIdle();
@@ -1337,18 +2492,6 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
         return st;
     }
 
-    /** 对话卡带的初始状态：一条消息都没有，纯静音。 */
-    static ObjectNode chatState() {
-        ObjectNode st = MAPPER.createObjectNode();
-        st.putObject("operations");
-        st.put("nextMessageId", 1);
-        ObjectNode turn = st.putObject("turn");
-        turn.put("phase", "idle");
-        st.put("presentationMode", "audio");
-        st.putArray("lines");
-        return st;
-    }
-
     private static String randomGrant() {
         byte[] raw = new byte[24];
         new java.security.SecureRandom().nextBytes(raw);
@@ -1356,18 +2499,34 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
     }
 
     /**
-     * 媒体通道：接受连接，但不推服务端音频。
+     * 媒体通道：把浏览器连接注册到 {@link net.siniplise.noriosbackend.gateway.MediaHub}，
+     * 聊天回复/台词的 PCM 帧从这里推给前端播放。
      *
-     * <p>只读入站：客户端关掉时 `receive()` 自然完成，连接随之收掉。
+     * <p>只读入站：客户端关掉时 `receive()` 自然完成，连接随之收掉并解绑。
      * 不要用 `Mono.never()` —— 那会让连接挂着不释放（客户端已走、服务端还以为在）。
      */
     public static class Media implements WebSocketHandler {
+        private final net.siniplise.noriosbackend.gateway.MediaHub hub;
+
+        public Media(net.siniplise.noriosbackend.gateway.MediaHub hub) {
+            this.hub = hub;
+        }
+
         @Override
         public Mono<Void> handle(WebSocketSession session) {
             log.info("arcade: 本地媒体通道接入 {}", session.getId());
+            if (hub == null) {
+                return session.receive()
+                        .then()
+                        .doFinally(s -> log.info("arcade: 本地媒体通道断开 {}", session.getId()));
+            }
+            MediaSink sink = hub.register(session);
             return session.receive()
                     .then()
-                    .doFinally(s -> log.info("arcade: 本地媒体通道断开 {}", session.getId()));
+                    .doFinally(s -> {
+                        hub.close(sink);
+                        log.info("arcade: 本地媒体通道断开 {}", session.getId());
+                    });
         }
     }
 }

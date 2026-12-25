@@ -111,17 +111,42 @@ public class AlephProAuthController {
                     "code", "INVALID_EMAIL",
                     "message", "请输入有效的邮箱地址")));
         }
+        // 单活动账号：进程里已经有别的账号在玩时，第二个账号的登录直接拒绝（409）。
+        // 先按邮箱找旧账户再判断，避免“被拒绝的登录”在 data/accounts 里留下空壳账号。
+        if (session != null) {
+            String active = session.activeAccount();
+            if (active != null && !store.profileByEmail(email)
+                    .map(p -> p.uuid().equals(active)).orElse(false)) {
+                return Mono.just(ResponseEntity.status(409).body(Map.of(
+                        "code", "ACCOUNT_IN_USE",
+                        "message", "已有账户正在使用，请先退出该账户")));
+            }
+        }
         AccountStore.Profile profile = store.ensure(email);
         String token = newToken(profile.uuid());
         // 告诉会话"现在为谁服务" —— 自动存档据此决定写进哪个账号目录。
         // 没有这一步，存档永远是空的，管理页的「备份/删除」就一直是灰的。
         if (session != null) {
-            session.setActiveAccount(profile.uuid());
-            // 立刻落一份：新账号在"冷开场还没播完"这段时间里也该有档可备份/删除
-            session.autosaveNow("登录").exceptionally(e -> {
-                log.warn("auth: 登录后立即存档失败（不影响登录）: {}", e.toString());
-                return null;
-            });
+            // 有档就读档、没档就开新局 —— 不再用当前会话的世界覆盖这个账号的旧档。
+            try {
+                session.openWorld(profile.uuid()).get(2, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (Exception e) {
+                Throwable cause = e.getCause() == null ? e : e.getCause();
+                if (cause instanceof IllegalStateException) {
+                    // 并发登录（两次 sign-in 撞在一起）：openWorld 的账号锁抛出来的
+                    return Mono.just(ResponseEntity.status(409).body(Map.of(
+                            "code", "ACCOUNT_IN_USE",
+                            "message", "已有账户正在使用，请先退出该账户")));
+                }
+                log.warn("auth: 登录读档/开世界失败（继续按当前世界）: {}", e.toString());
+            }
+            // 新账号没有档时补一份，免得管理页的备份/删除一直是灰的
+            if (store.save(profile.uuid()).isEmpty()) {
+                session.autosaveNow("登录").exceptionally(e -> {
+                    log.warn("auth: 登录后立即存档失败（不影响登录）: {}", e.toString());
+                    return null;
+                });
+            }
         }
         log.info("auth: 接入 {}（token={}…）", email, token.substring(0, Math.min(12, token.length())));
 
@@ -153,7 +178,11 @@ public class AlephProAuthController {
 
         Optional<AccountStore.Profile> who = who(exchange);
         String json;
-        if (who.isEmpty()) {
+        // 别的账号在玩时，这张 cookie 不再算“已登录”：否则 A 的浏览器会显示成已登录，
+        // 并触发 openWorld 去顶 B 的世界（单活动账号语义）。
+        boolean otherActive = session != null && session.activeAccount() != null
+                && who.map(p -> !p.uuid().equals(session.activeAccount())).orElse(false);
+        if (who.isEmpty() || otherActive) {
             json = "null";
         } else {
             AccountStore.Profile p = who.get();
@@ -161,7 +190,8 @@ public class AlephProAuthController {
             //   只在 sign-in 里写 activeAccount 是不够的：重启后端后 cookie 还有效，
             //   但进程不知道是谁 ⇒ 自动存档永远不触发 ⇒ 管理页一直是"无存档"。
             if (session != null && !p.uuid().equals(session.activeAccount())) {
-                session.setActiveAccount(p.uuid());
+                // 有档读档、没档开新局；这一步以前只写 activeAccount，导致切换账号后世界还是上一个人的。
+                session.openWorld(p.uuid()).exceptionally(e -> null);
                 // 老账号（自动存档上线之前建的）也顺手补一份，免得备份/删除永远是灰的
                 if (store.save(p.uuid()).isEmpty()) {
                     session.autosaveNow("识别到已有登录").exceptionally(e -> null);
@@ -200,10 +230,14 @@ public class AlephProAuthController {
 
     /** 退出：只清 cookie，不动存档。 */
     @PostMapping("/sign-out")
-    public Mono<ResponseEntity<Map<String, Object>>> signOut() {
+    public Mono<ResponseEntity<Map<String, Object>>> signOut(ServerWebExchange exchange) {
         // 登出后不再为任何人自动存档（否则下一个登录的人会拿到上一个人的进度）
-        if (session != null) {
-            session.setActiveAccount(null);
+        // 只有「这个 cookie 对应的账号正是当前活动账号」才关世界：
+        // 否则 B 的浏览器登出会把 A 的世界关掉（单活动账号语义）。
+        if (session != null && who(exchange)
+                .map(p -> p.uuid().equals(session.activeAccount())).orElse(false)) {
+            // 清掉当前账号并把世界重置成空局（存档留在磁盘上）
+            session.closeWorld().exceptionally(e -> null);
         }
         return Mono.just(ResponseEntity.ok()
                 .header(HttpHeaders.SET_COOKIE, expiredCookie().toString())

@@ -42,11 +42,12 @@ class LocalArcadeWebSocketArtifactsTest {
               "file_artifacts": [
                 {"id": "file.note_fragment", "type": "file",
                  "data": {"display_path": "/home/nori/note.txt", "folder": "home",
-                          "body_md": "# 残页"}}
+                          "body_md": "# 残页"}, "surfacedAt": 1}
               ],
               "signal_thread_artifacts": [
                 {"id": "thread.daniel", "type": "signal_thread",
-                 "data": {"thread_id": "thread.daniel", "title": "Daniel", "participants": ["daniel"]}}
+                 "data": {"thread_id": "thread.daniel", "title": "Daniel", "participants": ["daniel"]},
+                 "surfacedAt": 1}
               ],
               "signal_message_artifacts": [
                 {"id": "msg.daniel.1", "type": "signal_message",
@@ -71,6 +72,9 @@ class LocalArcadeWebSocketArtifactsTest {
     private static LocalArcadeWebSocket wsWithPack(Path pack) {
         LocalArcadeWebSocket ws = new LocalArcadeWebSocket();
         ws.attachArtifacts(new net.siniplise.noriosbackend.content.WorldPack(pack));
+        // 这个包的 mail.quiet 不是开局静态四封、signal 线程也要登录才给：
+        // 测试关心的是「正文不被丢」，所以显式把两条事实置上。
+        ws.resetFacts(java.util.Set.of("mail.quiet.unlocked", "signal_daniel.unlocked"));
         return ws;
     }
 
@@ -175,7 +179,7 @@ class LocalArcadeWebSocketArtifactsTest {
     // ── facts 下发（B1/B2）────────────────────────────────────
 
     @Test
-    @DisplayName("B1/B2：facts 变化 → runtime_transition(/facts) + factEmitted + facts.changed")
+    @DisplayName("B1/B2：facts 变化 → runtime_transition(/facts) + factEmitted + artifacts.invalidated")
     void syncFactsProducesRealTransition() {
         LocalArcadeWebSocket ws = new LocalArcadeWebSocket();
         List<String> broadcasts = new ArrayList<>();
@@ -198,15 +202,14 @@ class LocalArcadeWebSocketArtifactsTest {
         assertThat(t.path("events").path(0).path("type").asString()).isEqualTo("factEmitted");
         assertThat(t.path("events").path(0).path("version").asLong()).isEqualTo(1L);
 
-        JsonNode changed = json(broadcasts.get(2));
-        assertThat(changed.path("channel").asString()).isEqualTo("manifold.facts.changed");
-        assertThat(changed.path("cartridgeId").asString()).isEqualTo("manifold.web");
-        JsonNode payload = changed.path("payload");
-        assertThat(payload.path("emitted")).hasSize(2);
-        assertThat(payload.path("retracted")).isEmpty();
-        assertThat(payload.path("snapshot").path("arg.cult_truth").asBoolean()).isTrue();
-        // arg.cult_truth 解锁 file + app（见 ArtifactHooks.ART_SIGNAL_HOOK）
-        assertThat(payload.path("changedArtifactTypes").toString()).contains("file");
+        // syncFacts 不再广播 facts.changed：前端每帧都按类型/全量重拉工件，
+        // 第 3 帧改为 manifold.artifacts.invalidated{reason}（见 LocalArcadeWebSocket.syncFacts）。
+        assertThat(broadcasts).hasSize(3);
+        JsonNode invalidated = json(broadcasts.get(2));
+        assertThat(invalidated.path("channel").asString()).isEqualTo("manifold.artifacts.invalidated");
+        assertThat(invalidated.path("cartridgeId").asString()).isEqualTo("manifold.web");
+        // arg.cult_truth 解锁 file（见 ArtifactHooks.ART_SIGNAL_HOOK）
+        assertThat(invalidated.path("payload").path("reason").asString()).contains("file");
     }
 
     @Test
@@ -221,11 +224,26 @@ class LocalArcadeWebSocketArtifactsTest {
         ws.syncFacts(Set.of("a"));
         assertThat(broadcasts).hasSize(afterFirst);
 
+        int beforeRetract = broadcasts.size();
         ws.syncFacts(Set.of("b"));
-        String retractFrame = broadcasts.get(broadcasts.size() - 1);
-        JsonNode payload = json(retractFrame).path("payload");
-        assertThat(payload.path("retracted").toString()).contains("\"a\"");
-        assertThat(payload.path("emitted").toString()).contains("\"b\"");
+        // 撤回/新增不再走 facts.changed，而是 transition.events 里的 factRetracted / factEmitted
+        JsonNode transition = json(broadcasts.get(beforeRetract));
+        assertThat(transition.path("type").asString()).isEqualTo("runtime_transition");
+        JsonNode events = transition.path("transition").path("events");
+        boolean retractedA = false;
+        boolean emittedB = false;
+        for (JsonNode ev : events) {
+            if ("factRetracted".equals(ev.path("type").asString())
+                    && "a".equals(ev.path("fact").asString())) {
+                retractedA = true;
+            }
+            if ("factEmitted".equals(ev.path("type").asString())
+                    && "b".equals(ev.path("fact").asString())) {
+                emittedB = true;
+            }
+        }
+        assertThat(retractedA).as("a 被撤回记进 factRetracted").isTrue();
+        assertThat(emittedB).as("b 被新增记进 factEmitted").isTrue();
     }
 
     @Test

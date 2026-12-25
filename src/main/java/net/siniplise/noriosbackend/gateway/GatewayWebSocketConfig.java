@@ -40,7 +40,9 @@ public class GatewayWebSocketConfig {
             ObjectProvider<net.siniplise.noriosbackend.app.SessionRuntime> sessionProvider,
             ObjectProvider<net.siniplise.noriosbackend.config.ConfigLoader.Loaded> configProvider,
             ObjectProvider<net.siniplise.noriosbackend.arcade.turn.TurnPlannerRegistry> plannerProvider,
-            ObjectProvider<net.siniplise.noriosbackend.content.WorldPack> packProvider) {
+            ObjectProvider<net.siniplise.noriosbackend.content.WorldPack> packProvider,
+            ObjectProvider<net.siniplise.noriosbackend.persona.PersonaService> personaProvider,
+            ObjectProvider<MediaHub> mediaProvider) {
 
         ArcadeMode mode = modeProvider.getIfAvailable();
         Map<String, WebSocketHandler> routes;
@@ -81,6 +83,17 @@ public class GatewayWebSocketConfig {
             LocalArcadeWebSocket local = new LocalArcadeWebSocket(
                     registry, sessionProvider.getIfAvailable(), brain,
                     LocalArcadeWebSocket.agentModeFromEnv(), commentator, agentPool::execute);
+            // 账号切换/登出时，把 arcade 侧的事实投影重置成该账号的（读档/新局）。
+            net.siniplise.noriosbackend.app.SessionRuntime observer = sessionProvider.getIfAvailable();
+            if (observer != null) {
+                observer.attachArcadeReset(local::resetFacts);
+            }
+            // 聊天回复：本地模式下 chat 卡带的 playerMessage 交给人格层 LLM。
+            // 没有 PersonaService（纯转发模式/测试）时不接，聊天卡带保持只存状态。
+            net.siniplise.noriosbackend.persona.PersonaService persona = personaProvider.getIfAvailable();
+            if (persona != null) {
+                local.setChatReply(text -> personaReply(persona, text));
+            }
             // 工件通道：把世界包里的原始工件交给本地运行时（邮件/文件/浏览器页...）。
             // 没有世界包也照常挂载：请求会回 `ok:true, artifacts:[]`，不会卡住前端。
             net.siniplise.noriosbackend.content.WorldPack pack = packProvider.getIfAvailable();
@@ -108,9 +121,12 @@ public class GatewayWebSocketConfig {
             net.siniplise.noriosbackend.arcade.turn.PaintingCache paintings =
                     new net.siniplise.noriosbackend.arcade.turn.PaintingCache();
             local.attachPaintings(paintings);
+            // 媒体通道要真的把 PCM 帧推给前端（聊天回复/台词的 TTS 都走这里），
+            // 所以本地媒体 WS 必须注册进 MediaHub —— 以前它是空壳，TTS 合成了也没人收。
+            MediaHub mediaHub = mediaProvider.getIfAvailable();
             routes = Map.of(
                     NoriPaths.WS_MAIN, local,
-                    NoriPaths.WS_MEDIA, new LocalArcadeWebSocket.Media());
+                    NoriPaths.WS_MEDIA, new LocalArcadeWebSocket.Media(mediaHub));
         } else {
             ArcadeWebSocketProxy proxy = proxyProvider.getObject();
             routes = Map.of(
@@ -134,5 +150,16 @@ public class GatewayWebSocketConfig {
     @Bean
     public WebSocketHandlerAdapter webSocketHandlerAdapter() {
         return new WebSocketHandlerAdapter(new SubProtocolHandshakeService());
+    }
+    /** 把一条玩家消息交给人格层，取她这一轮的纯文本回复和情绪。 */
+    private static LocalArcadeWebSocket.ChatReply personaReply(
+            net.siniplise.noriosbackend.persona.PersonaService persona, String text) {
+        var body = tools.jackson.databind.json.JsonMapper.builder().build().createObjectNode();
+        body.put("model", "nori");
+        body.putArray("messages").addObject().put("role", "user").put("content", text);
+        net.siniplise.noriosbackend.persona.PersonaService.ChatReply reply = persona.chat(body);
+        return reply == null
+                ? new LocalArcadeWebSocket.ChatReply("", "neutral")
+                : new LocalArcadeWebSocket.ChatReply(reply.text(), reply.emotion());
     }
 }

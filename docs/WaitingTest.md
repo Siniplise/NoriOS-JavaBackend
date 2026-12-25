@@ -56,9 +56,9 @@
 | E4 | 状态端点（13 个） | ✅ 实测全 200：`/health`(489B) `/state`(255KB 全量) `/memories` `/log` `/segment` `/act` `/flush`；形状与 `n_llm.js:1371-1391` 逐字段对照过 |
 | E5 | `/game-turn` + `/nori-chip` | ✅ 实测 200：`/game-turn` 11 字段 + `last_ok:true`（0.9s）；`/nori-chip` 6 字段（0.8s）。两者都跑在 `boundedElastic`，事件循环上不再 `block()` |
 | E6 | `/v1/chat/completions`（Java 自答） | ✅ 实测 200 + OpenAI 形状 + `[emotion:happy]` 前缀；⚠️ `usage` 恒 0，见 H15 |
-| E7 | 模式开关 | ✅ `--nori.persona.self-chat=true` 切 Java 自答；默认（缺省）仍由 `NoriChatController` 转发 25503 |
+| E7 | 模式开关 | ✅ `--nori.persona.self-chat=true` 切 Java 自答；默认（缺省）走进程内人格（E9 起） |
 | E8 | 共享单例 | ✅ 日志 `shared=true`：全进程一个 `PersonaStore` + 一个 `LlmClient`（修掉多实例互相吞写） |
-| E9 | S5 删 25503 | ☐ 未做（`HttpPersonaClient`/`nori-backend.json`/`start-all.sh` 仍在） |
+| E9 | S5 删 25503 | ✅ 已落地（`LocalPersonaClient` 进程内承接切幕/scriptline/game-note；`HttpPersonaClient` 改为 `nori.persona.client=http` 才装配；`nori-backend.json` `upstreams.persona` 默认空；`start-all.sh` 不再起 25503）；4302 回放 0 次 25503 连接、无相关 WARN |
 
 ## F · TTS
 

@@ -20,6 +20,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
@@ -40,13 +41,16 @@ import tools.jackson.databind.json.JsonMapper;
  * data/
  *   manifest.json                  「邮件 → uuid」索引（见 {@link AccountManifest}）
  *   accounts/&lt;uuid&gt;/
- *     profile.json                 {email, uuid, slug, createdAt, lastSeenAt, memoryId}
+ *     profile.json                 {email, uuid, slug, createdAt, lastSeenAt, memoryId, worldEpoch}
+ *     persona/state.json           她的人格状态（人格记忆、情绪、印象卡都在这）
  *     save.json                    world 状态 + fact + 台词闸门 + 窗口布局
  *     save.bak.json                上一次写入前的副本（只留一份，防写坏）
  *     backups/save-&lt;ts&gt;.json       手工历史版本（可多份）
- *     memory/state.json            她的记忆快照（见 {@link MemoryStore}）
- *     memory/meta.json
+ *     memory/                      旧方案的人格记忆快照（已退场，只等清理）
  * </pre>
+ *
+ * <p>账户 × 世界 1:1：{@code worldId = "w-" + uuid}，{@code worldEpoch} 新建为 1、每次
+ * 「抹除 Nori 的记忆」+1（见 {@link #eraseWorldData(String)}）。
  * 记忆放在账号目录**里面**，是这样之后"归档"只搬一个目录。分开放的时候，
  * 归档要同时动两处，任一处漏掉就是"账号在、记忆丢了"。
  *
@@ -58,7 +62,11 @@ import tools.jackson.databind.json.JsonMapper;
 public class AccountStore {
 
     private static final Logger log = LoggerFactory.getLogger(AccountStore.class);
-    private static final JsonMapper MAPPER = JsonMapper.builder().build();
+    // 老 profile.json 没有 worldEpoch：Jackson 3 默认把缺失的 int 映射成 null 会直接报错。
+    // 关掉“原始类型拒绝 null”，让它反序列化成 0，再由 Profile 构造器归一为 1。
+    private static final JsonMapper MAPPER = JsonMapper.builder()
+            .disable(DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES)
+            .build();
     private static final DateTimeFormatter STAMP = DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss");
 
     private static final String PROFILE = "profile.json";
@@ -66,6 +74,8 @@ public class AccountStore {
     private static final String SAVE_BAK = "save.bak.json";
     private static final String BACKUPS = "backups";
     private static final String MEMORY = "memory";
+    private static final String PERSONA = "persona";
+    private static final String STATE = "state.json";
     /** 归档区：与账号目录同级（{@code data/accounts} ⇒ {@code data/_bak/accounts}）。 */
     private static final String ARCHIVE_DIR = "_bak";
 
@@ -117,15 +127,33 @@ public class AccountStore {
      * 而不是给每个账号换一个 uuid（那会让"记忆跟着人走"重新失效）。
      */
     public record Profile(String email, String uuid, String slug, String createdAt,
-                          String lastSeenAt, String memoryId) {
+                          String lastSeenAt, String memoryId, int worldEpoch) {
+
+        /** 老 profile.json 没有 worldEpoch（Jackson 给 0）⇒ 一律归一为 1。 */
+        public Profile {
+            if (worldEpoch < 1) {
+                worldEpoch = 1;
+            }
+        }
+
+        /** 这个账户的世界代号：同一账号固定，抹除只加 epoch、不改 worldId。 */
+        public String worldId() {
+            return "w-" + uuid;
+        }
+
+        /** 世界状态代号：worldId + epoch，抹除后变。 */
+        public String worldStamp() {
+            return worldId() + "@" + worldEpoch;
+        }
 
         Profile touch() {
-            return new Profile(email, uuid, slug, createdAt, Instant.now().toString(), memoryId);
+            return new Profile(email, uuid, slug, createdAt, Instant.now().toString(), memoryId,
+                    worldEpoch);
         }
 
         Profile withMemoryId(String id) {
             return new Profile(email, uuid, slug, createdAt, lastSeenAt,
-                    (memoryId == null || memoryId.isBlank()) ? id : memoryId);
+                    (memoryId == null || memoryId.isBlank()) ? id : memoryId, worldEpoch);
         }
 
         /** 补 uuid（老档案里没有这个字段）。 */
@@ -133,7 +161,11 @@ public class AccountStore {
             return new Profile(email,
                     (uuid == null || uuid.isBlank()) ? newUuid : uuid,
                     (slug == null || slug.isBlank()) ? newSlug : slug,
-                    createdAt, lastSeenAt, memoryId);
+                    createdAt, lastSeenAt, memoryId, worldEpoch);
+        }
+
+        Profile withWorldEpoch(int epoch) {
+            return new Profile(email, uuid, slug, createdAt, lastSeenAt, memoryId, epoch);
         }
     }
 
@@ -201,7 +233,7 @@ public class AccountStore {
             log.warn("save: 账号目录 {} 里没有可读的 profile.json ⇒ 重建", dir);
             Profile rebuilt = new Profile(email, uuid, slugOf(email),
                     fallbackCreatedAt == null ? Instant.now().toString() : fallbackCreatedAt,
-                    Instant.now().toString(), uuid);
+                    Instant.now().toString(), uuid, 1);
             writeJson(dir.resolve(PROFILE), rebuilt);
             return rebuilt;
         });
@@ -215,7 +247,7 @@ public class AccountStore {
     private Profile create(String email, String uuid) {
         Path dir = dirOf(uuid);
         String now = Instant.now().toString();
-        Profile created = new Profile(email, uuid, slugOf(email), now, now, uuid);
+        Profile created = new Profile(email, uuid, slugOf(email), now, now, uuid, 1);
         try {
             Files.createDirectories(dir);
         } catch (IOException e) {
@@ -293,8 +325,8 @@ public class AccountStore {
                 out.add(new AccountInfo(p.email(), id, p.slug(), p.createdAt(), p.lastSeenAt(),
                         game.isPresent(),
                         game.map(SaveGame::savedAt).orElse(null),
-                        game.map(g -> g.session().phase()).orElse(null),
-                        game.map(g -> g.session().facts().size()).orElse(0),
+                        game.map(g -> g.session() == null ? null : g.session().phase()).orElse(null),
+                        game.map(g -> g.session() == null ? 0 : g.session().facts().size()).orElse(0),
                         bytes, backups(id).size(), memoryBytes, archived));
             });
         } catch (IOException e) {
@@ -472,6 +504,68 @@ public class AccountStore {
     /** 记忆目录（在账号目录里面，所以归档只搬一次）。 */
     public Path memoryDirOf(String id) {
         return dirOf(id).resolve(MEMORY);
+    }
+
+    /** 人格状态目录（{@code <uuid>/persona/}）。 */
+    public Path personaDirOf(String id) {
+        return dirOf(id).resolve(PERSONA);
+    }
+
+    /** 人格状态文件（{@code <uuid>/persona/state.json}）。 */
+    public Path personaStateFile(String id) {
+        return personaDirOf(id).resolve(STATE);
+    }
+
+    /**
+     * 只抹除这个账户的人格（记忆 / 情绪 / 印象卡 / 长期事实），保留世界存档与 worldEpoch。
+     *
+     * <p>管理端「重置记忆」用：她忘记聊天内容，但世界进度还在。
+     */
+    public void erasePersona(String id) {
+        deleteTree(personaDirOf(id));
+        log.info("save: 已抹除账号 {} 的人格（世界存档保留）", id);
+    }
+
+    /**
+     * 抹除这个账户的世界与人格（保留 Account 外壳：email/uuid/slug/createdAt/worldEpoch）。
+     *
+     * <p>删 {@code persona/}、{@code save.json}、{@code save.bak.json}、{@code backups/}、
+     * 旧 {@code memory/}；{@code worldEpoch + 1}，写回 profile。**不保留备份** ——
+     * 前端文案写明「抹除，无法恢复」。
+     *
+     * @return 更新后的档案（epoch 已 +1）
+     */
+    public Profile eraseWorldData(String id) {
+        Profile p = profile(id).orElseThrow(
+                () -> new IllegalStateException("没有这个账号: " + id));
+        Path dir = dirOf(id);
+        deleteTree(personaDirOf(id));
+        deleteTree(dir.resolve(BACKUPS));
+        deleteTree(memoryDirOf(id));
+        try {
+            Files.deleteIfExists(dir.resolve(SAVE));
+            Files.deleteIfExists(dir.resolve(SAVE_BAK));
+        } catch (IOException e) {
+            throw new IllegalStateException("抹除存档失败: " + dir, e);
+        }
+        Profile next = p.withWorldEpoch(p.worldEpoch() + 1);
+        writeJson(dir.resolve(PROFILE), next);
+        log.info("save: 已抹除账号 {} 的世界与人格（epoch {} → {}）",
+                id, p.worldEpoch(), next.worldEpoch());
+        return next;
+    }
+
+    private static void deleteTree(Path dir) {
+        if (!Files.exists(dir)) {
+            return;
+        }
+        try (Stream<Path> walk = Files.walk(dir)) {
+            for (Path p : walk.sorted(Comparator.reverseOrder()).toList()) {
+                Files.deleteIfExists(p);
+            }
+        } catch (IOException e) {
+            throw new IllegalStateException("删不掉 " + dir, e);
+        }
     }
 
     /** 归档区根：{@code <账号根的兄弟目录>/_bak/accounts}。测试时也跟着走，不会污染仓库。 */

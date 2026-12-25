@@ -42,9 +42,21 @@ class ArcadeFrameTest {
         assertThat(b.getInt(4)).as("+4 seq").isEqualTo(7);
         assertThat(b.getInt(8)).as("+8 blockId").isEqualTo(2);
         assertThat(b.getInt(12)).as("+12 chunkId").isEqualTo(33);
-        assertThat(new UUID(b.getLong(16), b.getLong(24))).as("+16 opUuid").isEqualTo(OP);
-        assertThat(new UUID(b.getLong(32), b.getLong(40))).as("+32 msgUuid").isEqualTo(MSG);
+        // UUID 两个 8 字节半段按大端（UUID 文本顺序）写，不能用小端 getLong 读——见 Q47。
+        ByteBuffer be = ByteBuffer.wrap(raw).order(ByteOrder.BIG_ENDIAN);
+        assertThat(new UUID(be.getLong(16), be.getLong(24))).as("+16 opUuid").isEqualTo(OP);
+        assertThat(new UUID(be.getLong(32), be.getLong(40))).as("+32 msgUuid").isEqualTo(MSG);
         assertThat(new byte[] {raw[48], raw[49], raw[50], raw[51]}).as("+48 PCM").isEqualTo(pcm);
+    }
+
+    @Test
+    @DisplayName("UUID 字节按文本顺序（大端）：前端 hL 逐字节转 hex 必须还原出同一 UUID 文本")
+    void uuidsAreBigEndianTextOrder() {
+        byte[] raw = ArcadeFrame.chatAudio(true, 0, 0, 0, OP, MSG, new byte[0]).encode();
+        String opHex = java.util.HexFormat.of().formatHex(java.util.Arrays.copyOfRange(raw, 16, 32));
+        String msgHex = java.util.HexFormat.of().formatHex(java.util.Arrays.copyOfRange(raw, 32, 48));
+        assertThat(opHex).as("+16 operation UUID 按 UUID 文本顺序").isEqualTo(OP.toString().replace("-", ""));
+        assertThat(msgHex).as("+32 message UUID 按 UUID 文本顺序").isEqualTo(MSG.toString().replace("-", ""));
     }
 
     @Test

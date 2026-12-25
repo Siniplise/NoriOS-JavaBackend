@@ -8,6 +8,7 @@ import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 import net.siniplise.noriosbackend.app.NoriBackendApplication;
 import net.siniplise.noriosbackend.config.ConfigLoader;
@@ -86,6 +87,8 @@ class HttpProxyTest {
     private static String startAppAndProxy(String fakeUpstream) {
         ConfigLoader.Loaded loaded = ConfigLoader.load().withGameExe(fakeUpstream);
         SpringApplication app = NoriBackendApplication.newApplication(loaded);
+        // 管理端默认要登录（AdminAuthFilter）；这里的断言只测反代没抢走 /api/admin/**，显式关掉鉴权。
+        app.setDefaultProperties(Map.of("NORI_ADMIN_AUTH", "off"));
         // 这个测试测的是"能转发"，必须显式要求上游模式：默认 NORI_ARCADE_PROBE=off
         // 会走本地实现，/api/arcade/ws-ticket 由 LocalArcadeController 自己应答，反代根本不过。
         String prev = System.getProperty("nori.arcade.local");
@@ -194,6 +197,25 @@ class HttpProxyTest {
         // 一个肯定没人监听的端口
         String proxy = startAppAndProxy("http://127.0.0.1:1");
 
+        // 页面类 GET（无扩展名、非 /api/）上游不可达时会走 SPA 兜底回 index.html（见 isSpaFallback），
+        // 这里用接口路径验证真正的 502 分支。
+        var result = WebClient.create(proxy)
+                .get()
+                .uri("/api/whatever")
+                .exchangeToMono(resp -> resp.bodyToMono(String.class)
+                        .map(body -> new Object[] {resp.statusCode().value(), body}))
+                .block(Duration.ofSeconds(15));
+
+        assertThat(result).isNotNull();
+        assertThat(result[0]).isEqualTo(502);
+        assertThat((String) result[1]).contains("upstream unreachable");
+    }
+
+    @Test
+    @DisplayName("上游不可达时页面 GET 走 SPA 兜底回入口页，不回 502")
+    void unreachableUpstreamPageGetFallsBackToSpa() {
+        String proxy = startAppAndProxy("http://127.0.0.1:1");
+
         var result = WebClient.create(proxy)
                 .get()
                 .uri("/whatever")
@@ -202,8 +224,8 @@ class HttpProxyTest {
                 .block(Duration.ofSeconds(15));
 
         assertThat(result).isNotNull();
-        assertThat(result[0]).isEqualTo(502);
-        assertThat((String) result[1]).contains("upstream unreachable");
+        assertThat(result[0]).isEqualTo(200);
+        assertThat(((String) result[1]).toLowerCase()).contains("<html");
     }
 
     // ── 入口页注入（「接入 AlephPro」页面补丁）─────────────────────────────

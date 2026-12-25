@@ -255,6 +255,12 @@ public final class StoryBeats {
         return List.copyOf(fired);
     }
 
+    /** 换账号/读档/登出时清掉"已放出去"与节流记账；{@link #adopt} 用来按存档读回来。 */
+    public void reset() {
+        fired.clear();
+        tries.clear();
+    }
+
     /** 从存档恢复（存档里带 facts 时，把已发过的标记补齐，避免读档后又重发一遍）。 */
     public void adopt(Set<String> alreadyKnown) {
         if (alreadyKnown != null) {

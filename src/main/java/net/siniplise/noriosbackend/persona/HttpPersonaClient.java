@@ -8,6 +8,7 @@ import net.siniplise.noriosbackend.config.ConfigLoader;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
 import org.springframework.web.reactive.function.client.WebClient;
@@ -24,6 +25,7 @@ import reactor.core.publisher.Mono;
  * 少一个 `transient` 的后果是——重复摸头会不断建卡，把长期记忆挤满。
  */
 @Component
+@ConditionalOnProperty(name = "nori.persona.client", havingValue = "http")
 public class HttpPersonaClient implements PersonaClient {
 
     private static final Logger log = LoggerFactory.getLogger(HttpPersonaClient.class);
@@ -34,7 +36,9 @@ public class HttpPersonaClient implements PersonaClient {
 
     public HttpPersonaClient(ObjectProvider<ConfigLoader.Loaded> configProvider) {
         ConfigLoader.Loaded loaded = configProvider.getIfAvailable(ConfigLoader::load);
-        this.base = URI.create(loaded.config().upstreams().persona());
+        // E9 之后默认配置里 persona 为空；显式选 HTTP 实现（--nori.persona.client=http）时兜底回 25503
+        String url = loaded.config().upstreams().persona();
+        this.base = URI.create(url == null || url.isBlank() ? "http://127.0.0.1:25503" : url);
         this.client = WebClient.builder().build();
         log.info("persona: 客户端指向 {}", base);
     }

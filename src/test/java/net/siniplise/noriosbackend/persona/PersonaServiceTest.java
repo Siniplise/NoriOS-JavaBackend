@@ -538,4 +538,61 @@ class PersonaServiceTest {
             assertThat(PersonaChatController.parse("{坏的".getBytes(StandardCharsets.UTF_8)).isObject()).isTrue();
         }
     }
+
+    // ── 账户切换 ────────────────────────────────────────────────────────────
+
+    @Test
+    @DisplayName("切账户：人格文件缺 notes 时补上标准记忆，prompt 与落盘都带上")
+    void switchAccountLoadsStandardMemory() throws Exception {
+        Path persona = dir.resolve("persona");
+        Files.createDirectories(persona.resolve("prompts/public"));
+        Files.writeString(persona.resolve("prompts/public/standard_memory.md"),
+                "# 标准记忆\n\n这是她本来就记得的事。\n", StandardCharsets.UTF_8);
+        Path accountState = dir.resolve("account_state.json");
+        ObjectNode empty = (ObjectNode) MAPPER.readTree(PromptFixtures.state().toJson().toString());
+        empty.put("notes", "");
+        Files.writeString(accountState, empty.toString(), StandardCharsets.UTF_8);
+
+        Scripted llm = new Scripted("[emotion:calm] 嗯，我记得。");
+        try (PersonaService svc = new PersonaService(stateFile, persona, llm, () -> true,
+                () -> PromptFixtures.FIX_NOW, DROP)) {
+            svc.switchAccount(accountState);
+            svc.chat(body("你还记得标准记忆吗"));
+            LlmClient.Request req = llm.requests.get(0);
+            String system = String.valueOf(req.messages().get(0).get("content"));
+            assertThat(system).contains("这是她本来就记得的事。");
+        }
+        JsonNode saved = MAPPER.readTree(Files.readString(accountState, StandardCharsets.UTF_8));
+        assertThat(saved.path("notes").asString()).contains("这是她本来就记得的事。");
+    }
+
+    @Test
+    @DisplayName("reloadPrompts：改完 standard_memory.md 后热重载，当前账号 notes 与下一轮 prompt 立即更新")
+    void reloadPromptsAppliesEditedStandardMemory() throws Exception {
+        Path persona = dir.resolve("persona");
+        Files.createDirectories(persona.resolve("prompts/public"));
+        Path memory = persona.resolve("prompts/public/standard_memory.md");
+        Files.writeString(memory, "# 标准记忆\n\n第一版记忆。\n", StandardCharsets.UTF_8);
+        Path accountState = dir.resolve("account_state.json");
+        ObjectNode empty = (ObjectNode) MAPPER.readTree(PromptFixtures.state().toJson().toString());
+        empty.put("notes", "");
+        Files.writeString(accountState, empty.toString(), StandardCharsets.UTF_8);
+
+        Scripted llm = new Scripted("[emotion:calm] 我记得。");
+        try (PersonaService svc = new PersonaService(stateFile, persona, llm, () -> true,
+                () -> PromptFixtures.FIX_NOW, DROP)) {
+            svc.switchAccount(accountState);
+            Files.writeString(memory, "# 标准记忆\n\n第二版记忆。\n", StandardCharsets.UTF_8);
+            assertThat(svc.reloadPrompts()).isTrue();
+
+            svc.chat(body("你还记得标准记忆吗"));
+            String system = String.valueOf(llm.requests.get(0).messages().get(0).get("content"));
+            assertThat(system).contains("第二版记忆。").doesNotContain("第一版记忆。");
+
+            svc.unload();
+            assertThat(svc.reloadPrompts()).isFalse();
+        }
+        JsonNode saved = MAPPER.readTree(Files.readString(accountState, StandardCharsets.UTF_8));
+        assertThat(saved.path("notes").asString()).contains("第二版记忆。").doesNotContain("第一版记忆。");
+    }
 }

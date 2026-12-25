@@ -1,8 +1,11 @@
 package net.siniplise.noriosbackend.app;
 
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.UUID;
 import net.siniplise.noriosbackend.contract.ArcadeFrame;
 import net.siniplise.noriosbackend.game.GestureFacts;
@@ -14,6 +17,7 @@ import net.siniplise.noriosbackend.obs.logging.FatalGuard;
 import net.siniplise.noriosbackend.persona.PersonaClient;
 import net.siniplise.noriosbackend.persona.ScriptLineWrite;
 import net.siniplise.noriosbackend.runtime.SessionLoop;
+import net.siniplise.noriosbackend.save.AccountStore;
 import net.siniplise.noriosbackend.script.ScriptEngine;
 import net.siniplise.noriosbackend.script.ScriptTable;
 import net.siniplise.noriosbackend.store.ScriptStateStore;
@@ -293,6 +297,9 @@ public final class SessionRuntime implements AutoCloseable {
     /** 记忆快照仓库（没挂 = 不做记忆快照）。 */
     private volatile net.siniplise.noriosbackend.save.MemoryStore memories;
 
+    /** 世界/事实重置回调（gateway 在本地 WS 就绪时挂上）。 */
+    private volatile java.util.function.Consumer<Set<String>> arcadeReset;
+
     /** 上次存记忆快照的时刻（节流：快照是 300KB 级，不能跟存档一样频繁）。 */
     private long lastMemorySnapshotAt;
     /** 记忆快照最小间隔：5 分钟。 */
@@ -384,6 +391,53 @@ public final class SessionRuntime implements AutoCloseable {
     /** 当前账号（登出后为 null）。 */
     public String activeAccount() {
         return activeAccount;
+    }
+
+    /**
+     * 当前账号的世界 id（{@code w-<uuid>}，按账号稳定）；未登录或账号不在库里就 null。
+     *
+     * <p>WS 帧与 {@code /nori-world-gen} 都从这里取，保证同一账号的每个代号都一致。
+     */
+    public String activeWorldId() {
+        var store = accounts;
+        String uuid = activeAccount;
+        if (store == null || uuid == null) {
+            return null;
+        }
+        return store.profile(uuid)
+                .map(net.siniplise.noriosbackend.save.AccountStore.Profile::worldId)
+                .orElse(null);
+    }
+
+    /**
+     * 当前账号世界的代数（每次抹除 +1）；未登录或账号不在库里返回 0。
+     *
+     * <p>与 {@link #activeWorldId()} 一起构成世界代号 {@code w-<uuid>@<epoch>}。
+     */
+    public int activeWorldEpoch() {
+        var store = accounts;
+        String uuid = activeAccount;
+        if (store == null || uuid == null) {
+            return 0;
+        }
+        return store.profile(uuid)
+                .map(net.siniplise.noriosbackend.save.AccountStore.Profile::worldEpoch)
+                .orElse(0);
+    }
+
+    /**
+     * 世界印记 {@code w-<uuid>@<epoch>}（未登录为 null）：代号、抹除判定都用它。
+     */
+    public String activeWorldStamp() {
+        String id = activeWorldId();
+        return id == null ? null : id + "@" + activeWorldEpoch();
+    }
+
+    /** 人格服务：登录/登出时按账户切换人格状态（attach 后补，单测不用传）。 */
+    private volatile net.siniplise.noriosbackend.persona.PersonaService personaService;
+
+    public void attachPersonaService(net.siniplise.noriosbackend.persona.PersonaService service) {
+        this.personaService = service;
     }
 
     /**
@@ -493,6 +547,95 @@ public final class SessionRuntime implements AutoCloseable {
             log.warn("tts: 推送失败 qid={}#{}: {}", line.qid(), line.qpart(), e.toString());
             return 0;
         });
+    }
+
+
+    /**
+     * 聊天回复分块推帧。
+     *
+     * <p>与 {@link #speakLines} 的区别：聊天回复的每一块都要独立成「一句」——前端
+     * SpeechPlayer 要求每块 {@code chunkId} 从 0 连续，所以每块新建一个
+     * {@link SpeechFramer}（{@code seq} 在整条回复内接续，{@code chunkId} 每块归零）。
+     * 某块合成失败时仍推一个空 complete 帧，前端照样回 ack，文字不至于卡住。
+     *
+     * @param blocks      按顺序排好的文本块（blockId = 块号）
+     * @param operationId 本次回复的操作 id（与 chat 卡带 turn.operationId 一致）
+     * @param messageId   本次回复的消息 id（与 chat 卡带 lines 的 messageId 一致）
+     * @return 每块推出去的帧数（没有媒体连接时该块为 0）
+     */
+    public java.util.concurrent.CompletableFuture<java.util.List<Integer>> speakChatBlocks(
+            java.util.List<String> blocks,
+            java.util.UUID operationId,
+            java.util.UUID messageId,
+            int gapMs) {
+        return speakChatBlocks(blocks, operationId, messageId, gapMs, null);
+    }
+
+    /**
+     * 同 {@link #speakChatBlocks(List, UUID, UUID, int)}，额外在每块「合成并推完帧」后回调
+     * {@code onBlockFrames.accept(blockId, 帧数)}（0 表示该块没有语音帧）。
+     * 调用方（聊天回复的逐句揭示循环）据此知道哪一块已经有音频，不必等整条回复合成完。
+     */
+    public java.util.concurrent.CompletableFuture<java.util.List<Integer>> speakChatBlocks(
+            java.util.List<String> blocks,
+            java.util.UUID operationId,
+            java.util.UUID messageId,
+            int gapMs,
+            java.util.function.BiConsumer<Integer, Integer> onBlockFrames) {
+        if (blocks == null || blocks.isEmpty()) {
+            return java.util.concurrent.CompletableFuture.completedFuture(java.util.List.of());
+        }
+        int[] seq = {0};
+        java.util.concurrent.CompletableFuture<java.util.List<Integer>> chain =
+                java.util.concurrent.CompletableFuture.completedFuture(java.util.List.of());
+        for (int i = 0; i < blocks.size(); i++) {
+            final int blockId = i;
+            final String text = blocks.get(i);
+            chain = chain.thenCompose(sent -> {
+                java.util.concurrent.CompletableFuture<Integer> one;
+                if (tts == null || !ttsAuto || text == null || text.isBlank()) {
+                    one = java.util.concurrent.CompletableFuture.completedFuture(0);
+                } else {
+                    one = tts.synthesize32k(text, null)
+                            .doOnError(e -> log.warn("tts: 聊天回复第 {} 块合成失败（重试后）：{}",
+                                    blockId + 1, e.toString()))
+                            .onErrorReturn(new short[0])
+                            .toFuture()
+                            .thenCompose(pcm -> onLoop(() -> {
+                                MediaSink sink = media == null ? null : media.current();
+                                if (sink == null) {
+                                    log.debug("tts: 没有媒体连接，聊天回复第 {} 块不发声", blockId + 1);
+                                    return 0;
+                                }
+                                List<ArcadeFrame> frames = new SpeechFramer(operationId, messageId, seq[0], 0)
+                                        .sentence(pcm, blockId, gapMs);
+                                for (ArcadeFrame frame : frames) {
+                                    sink.send(frame);
+                                }
+                                seq[0] += frames.size();
+                                log.debug("tts: 聊天回复第 {} 块推送 {} 帧（{} 字）",
+                                        blockId + 1, frames.size(), text.length());
+                                return frames.size();
+                            }))
+                            .exceptionally(e -> {
+                                log.warn("tts: 聊天回复第 {} 块推送失败: {}", blockId + 1, e.toString());
+                                return 0;
+                            });
+                }
+                if (onBlockFrames != null) {
+                    one = one.whenComplete((count, err) ->
+                            onBlockFrames.accept(blockId, count == null ? 0 : count));
+                }
+                return one.thenApply(count -> append(sent, count));
+            });
+        }
+        return chain;
+    }
+
+    private static java.util.List<Integer> append(java.util.List<Integer> sent, int count) {
+        java.util.ArrayList<Integer> next = new java.util.ArrayList<>(sent);
+        next.add(count);
+        return java.util.List.copyOf(next);
     }
 
     private static String shorten(String text) {
@@ -790,18 +933,35 @@ public final class SessionRuntime implements AutoCloseable {
                             new net.siniplise.noriosbackend.save.SaveGame.PersonaRef(
                                     "", "", "自动存档（" + reason + "）：只含 world 与 fact",
                                     memoryIdOf(uuid)));
-            String memoryId = memoryIdOf(uuid);
+            // 账户=世界 重设计（2026-12-25）：人格记忆已改为 accounts/<uuid>/persona/state.json，
+            // 旧的 25503 记忆快照链不再跟随自动存档跑（否则每次强制存档都会拉不到而刷 WARN）。
             saveWriter.execute(() -> {
                 try {
                     store.putSave(uuid, game);
                 } catch (RuntimeException e) {
                     log.error(Critical.CRITICAL, "save: 自动存档失败（账号 " + uuid + "）", e);
                 }
-                maybeSnapshotMemory(memoryId, uuid, force);
             });
             log.debug("save: 自动存档入队（{}）→ {}", reason, uuid);
         } catch (RuntimeException e) {
             log.error(Critical.CRITICAL, "save: 自动存档快照失败（" + reason + "）", e);
+        }
+    }
+
+    /**
+     * 等自动存档队列把在途的写入跑完。
+     *
+     * <p>抹除 / 删档之前必须等：{@link #autosave} 是丢给 {@code saveWriter} 线程异步写的，
+     * 异步写落在删除之后就会把刚删掉的 {@code save.json} 又写回来。
+     */
+    public void flushSaves() {
+        try {
+            saveWriter.submit(() -> { }).get(10, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            log.warn("save: 等待自动存档落盘被中断");
+        } catch (Exception e) {
+            log.warn("save: 等待自动存档落盘失败: {}", e.toString());
         }
     }
 
@@ -1356,30 +1516,212 @@ public final class SessionRuntime implements AutoCloseable {
             return CompletableFuture.failedFuture(new IllegalArgumentException("存档不可读"));
         }
         return onLoop(() -> {
-            script.restore(game.script().toSnapshot());
-            var session = game.session();
-            lifecycle.restore(session.phase(), session.cartridge(), session.ended(),
-                    session.seq(), session.facts());
-            // 存档里带着已经发生过的事实 ⇒ 派生规则不能把它们再补发一遍
-            storyBeats.adopt(new java.util.LinkedHashSet<>(session.facts()));
-            for (String fact : session.facts()) {
-                factAt.putIfAbsent(fact, System.currentTimeMillis());
-            }
-            List<SpeechQueue.Line> pending = new ArrayList<>();
-            if (game.speech() != null) {
-                for (var line : game.speech().pending()) {
-                    pending.add(new SpeechQueue.Line(line.qid(), line.qpart(), line.qof(),
-                            line.text(), line.emotion()));
-                }
-            }
-            speech.restore(pending, game.speech() == null ? 0 : game.speech().epoch());
-            if (scriptStore != null) {
-                scriptStore.save(script.snapshot());
-            }
-            log.info("session: 已读档 slot={} phase={} facts={} 待播={}",
-                    game.slot(), session.phase(), session.facts().size(), pending.size());
+            restoreInLoop(game);
             return null;
         });
+    }
+
+    /**
+     * 为某个账号打开世界：有档就读档、没档就开新局，并把 arcade 侧事实同步过去。
+     *
+     * <p>登录/切换账号都走这里。以前登录只做 {@code setActiveAccount} + 立即存档，
+     * 结果是用**当前会话的世界**覆盖这个账号的旧档；新账号则继承上一个账号的进度。
+     */
+    public CompletableFuture<Void> openWorld(String uuid) {
+        return onLoop(() -> {
+            if (uuid == null || uuid.isBlank()) {
+                activeAccount = null;
+                resetWorldInLoop("未登录");
+                return null;
+            }
+            String current = activeAccount;
+            if (current != null && !current.equals(uuid)) {
+                // 单进程同一时刻只服务一个账户：顶号被拒绝，先登出/解除锁再登另一个
+                throw new IllegalStateException("已有账户在使用（" + current + "），请先退出该账户");
+            }
+            activeAccount = uuid;
+            // 换账号 / 重登录后重新按世界的第一幕对齐人格幕次（旧 storyAct 不能带到新世界）
+            storyAct = 0;
+            var store = accounts;
+            var p = personaService;
+            if (p != null && store != null) {
+                p.switchAccount(store.personaStateFile(uuid));
+            }
+            net.siniplise.noriosbackend.save.SaveGame save =
+                    store == null ? null : store.save(uuid).orElse(null);
+            if (save != null && save.readableByThisVersion()) {
+                restoreInLoop(save);
+            } else {
+                resetWorldInLoop("新账号");
+            }
+            return null;
+        });
+    }
+
+    /** 登出：清掉当前账号并把世界重置成空局（存档留在磁盘上，登录回来再读）。 */
+    public CompletableFuture<Void> closeWorld() {
+        return onLoop(() -> {
+            if (activeAccount != null) {
+                autosave("登出", true);   // 离开前把这个世界存好（再清世界）
+                flushSaves();             // 等它真的落盘再返回，免得后面的抹除被异步写回
+            }
+            activeAccount = null;
+            var p = personaService;
+            if (p != null) {
+                p.unload();   // 人格先落盘再解绑
+            }
+            resetWorldInLoop("登出");
+            return null;
+        });
+    }
+
+    /** 由 gateway 在本地 WS 就绪时挂上：把 knownFacts / 世界投影同步成这个账号的。 */
+    public void attachArcadeReset(java.util.function.Consumer<Set<String>> reset) {
+        this.arcadeReset = reset;
+    }
+
+    /**
+     * 本地 WS 的 Signal 登录成功后补发 fact。
+     *
+     * <p>官方是服务端发 `signal_daniel.unlocked`；本地模式没有上游，直接记账。
+     * 排到 loop 上执行：事实是会话线程的资产，别的线程不能直接改。
+     */
+    public CompletableFuture<Void> acceptServerFact(String factId) {
+        return onLoop(() -> {
+            onFactInLoop(factId);
+            return null;
+        });
+    }
+
+    /**
+     * 当前会话事实的只读快照。
+     *
+     * <p>必须排到 loop 上取：{@link LifecycleMachine#snapshot()} 有属主线程断言，
+     * 从 WS receive 线程直接调用会抛异常并断开连接。
+     */
+    public CompletableFuture<Set<String>> factsSnapshot() {
+        return onLoop(() -> new LinkedHashSet<>(lifecycle.snapshot().facts()));
+    }
+
+    /**
+     * 把「当前世界」整个清掉（facts / 台词闸门 / StoryBeats / arcade 事实投影），
+     * 给 admin 的 `reset-facts` 用。全 Java 模式下没有 25503 的
+     * {@code nori_llm_state.json} 可改，只能清这里；不动人格记忆。
+     */
+    public CompletableFuture<Void> resetWorld(String reason) {
+        return onLoop(() -> {
+            resetWorldInLoop(reason);
+            return null;
+        });
+    }
+
+    /**
+     * 「抹除 Nori 的记忆」：当前账号的世界 + 人格整个抹掉，再以全新 ColdOpen 开局。
+     *
+     * <p>删的是 {@code persona/}、{@code save.json}、{@code save.bak.json}、{@code backups/}、
+     * 旧 {@code memory/}，并把 {@code worldEpoch + 1}（见 {@link AccountStore#eraseWorldData(String)}）。
+     * 账号外壳（email / uuid / slug / createdAt）保留，所以还能再登录；但世界与经历**无法恢复**。
+     *
+     * <p>人格必须先在内存里卸掉再删盘：{@link PersonaService#unload()} 会把状态落盘，
+     * 先删再卸会把刚抹掉的内容又写回去。
+     *
+     * @return 抹除后的 worldId（前端 {@code web_world_reset_ack.worldId} 用）
+     */
+    public CompletableFuture<String> eraseWorld(String reason) {
+        return onLoop(() -> {
+            String uuid = activeAccount;
+            if (uuid == null) {
+                throw new IllegalStateException("未登录，不能抹除世界");
+            }
+            var store = accounts;
+            if (store == null) {
+                throw new IllegalStateException("账号存储没挂上，不能抹除世界");
+            }
+            var p = personaService;
+            if (p != null) {
+                p.unload();
+            }
+            resetWorldInLoop(reason);
+            flushSaves();   // 先等在途的自动存档落盘，再删档（删完被写回就会留下幽灵存档）
+            var next = store.eraseWorldData(uuid);
+            if (p != null) {
+                p.switchAccount(store.personaStateFile(uuid));   // 新 epoch 的空人格
+            }
+            log.info("session: 已抹除账号 {} 的世界与人格 → {}（epoch {}）",
+                    uuid, next.worldId(), next.worldEpoch());
+            return next.worldId();
+        });
+    }
+
+    /**
+     * 只重置当前账号的人格（记忆 / 情绪 / 印象卡），保留世界存档与 worldEpoch。
+     *
+     * <p>管理端「重置记忆」的排障入口；不是玩家的抹除路径（那条走 {@link #eraseWorld(String)}）。
+     *
+     * @return 有没有活动账号可重置；未登录返回 false
+     */
+    public CompletableFuture<Boolean> resetPersona(String reason) {
+        return onLoop(() -> {
+            String uuid = activeAccount;
+            var store = accounts;
+            if (uuid == null || store == null) {
+                return false;
+            }
+            var p = personaService;
+            if (p != null) {
+                p.unload();
+            }
+            store.erasePersona(uuid);
+            if (p != null) {
+                p.switchAccount(store.personaStateFile(uuid));
+            }
+            log.info("session: 已重置账号 {} 的人格（{}）", uuid, reason);
+            return true;
+        });
+    }
+
+    private void resetWorldInLoop(String reason) {
+        lifecycle.restore("idle", null, false, 0, List.of());
+        script.resetStory();
+        speech.clearAll();
+        storyBeats.reset();
+        factAt.clear();
+        storyAct = 0;
+        lastAutoSaveAt = 0;
+        var reset = arcadeReset;
+        if (reset != null) {
+            reset.accept(Set.of());
+        }
+        log.info("session: 世界重置 → {}（下一个账号/下一次登录从头开始）", reason);
+    }
+
+    private void restoreInLoop(net.siniplise.noriosbackend.save.SaveGame game) {
+        script.restore(game.script().toSnapshot());
+        var session = game.session();
+        lifecycle.restore(session.phase(), session.cartridge(), session.ended(),
+                session.seq(), session.facts());
+        // 存档里带着已经发生过的事实 ⇒ 派生规则不能把它们再补发一遍
+        storyBeats.adopt(new LinkedHashSet<>(session.facts()));
+        for (String fact : session.facts()) {
+            factAt.putIfAbsent(fact, System.currentTimeMillis());
+        }
+        List<SpeechQueue.Line> pending = new ArrayList<>();
+        if (game.speech() != null) {
+            for (var line : game.speech().pending()) {
+                pending.add(new SpeechQueue.Line(line.qid(), line.qpart(), line.qof(),
+                        line.text(), line.emotion()));
+            }
+        }
+        speech.restore(pending, game.speech() == null ? 0 : game.speech().epoch());
+        if (scriptStore != null) {
+            scriptStore.save(script.snapshot());
+        }
+        var reset = arcadeReset;
+        if (reset != null) {
+            reset.accept(new LinkedHashSet<>(session.facts()));
+        }
+        log.info("session: 已读档 slot={} phase={} facts={} 待播={}",
+                game.slot(), session.phase(), session.facts().size(), pending.size());
     }
 
     /**

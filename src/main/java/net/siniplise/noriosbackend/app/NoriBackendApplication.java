@@ -93,9 +93,8 @@ public class NoriBackendApplication {
     private static void logStartup(NoriConfig cfg, ConfigLoader.Loaded loaded) {
         log.info("config: source={} unknownKeys={}", loaded.source(), loaded.unknownKeys());
         log.info("ports: game={} admin={}", cfg.ports().game(), cfg.ports().admin());
-        log.info("upstreams: exe={} tts={} persona={} (legacy proxy {} 仅对照)",
-                cfg.upstreams().gameExe(), cfg.upstreams().tts(), cfg.upstreams().persona(),
-                cfg.upstreams().legacyProxy());
+        log.info("upstreams: exe={} tts={} 人格=进程内（E9 起不再走 25503） (legacy proxy {} 仅对照)",
+                cfg.upstreams().gameExe(), cfg.upstreams().tts(), cfg.upstreams().legacyProxy());
         log.info("contract: {} 个 HTTP 端点 + 2 条 WS 通道", NoriPaths.HTTP_ENDPOINTS.size());
         log.info("tunables: tts.parallel={} speech.dedupeMs={} speech.fallbackMs={} petGate={}",
                 cfg.tts().parallel(), cfg.speech().dedupeMs(), cfg.speech().fallbackMs(),

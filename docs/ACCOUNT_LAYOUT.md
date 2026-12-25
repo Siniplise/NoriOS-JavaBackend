@@ -166,7 +166,7 @@ data/
 |---|---|
 | `auth/AlephProAuthController` | token 前缀 `profile.uuid()`（原 `slug`）；`get-session` 里 `p.slug()` 全换 `p.uuid()` |
 | `auth/AccountAuth` | `who()` 用 token 前缀当 uuid；`cookie(...)` 参数改名 |
-| `auth/AuthController` | 同上（这个是我们早期自建的，仍要能编译通过） |
+| `auth/AuthController` | 同上（这个是我们早期自建的，**2026-12-25 已删除**，见 docs/HANDOFF.md） |
 
 **副作用（必须告知用户）**：现有 cookie 的 token 前缀是 slug，改完**全部失效**，
 需要重新登录一次（输邮箱即可，没有密码，成本=一次点击）。这是可接受的，

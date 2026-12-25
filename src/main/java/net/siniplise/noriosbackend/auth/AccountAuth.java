@@ -4,7 +4,6 @@ import java.util.Locale;
 import java.util.Optional;
 import java.util.regex.Pattern;
 import net.siniplise.noriosbackend.save.AccountStore;
-import org.springframework.http.ResponseCookie;
 import org.springframework.web.server.ServerWebExchange;
 
 /**
@@ -21,9 +20,6 @@ import org.springframework.web.server.ServerWebExchange;
  * 这条限制写在这里，免得以后有人以为它安全。
  */
 public final class AccountAuth {
-
-    /** 登录态 cookie 名。 */
-    public static final String COOKIE = "nori_account";
 
     /**
      * 邮件格式：{@code ****@****.****} —— 四段都非空。
@@ -56,14 +52,9 @@ public final class AccountAuth {
     /**
      * 当前请求是谁；没登录 / 账号已被归档时返回 empty。
      *
-     * <p><b>两个 cookie 都要认</b>，顺序是"先认官方那个"：
-     * <ol>
-     *   <li>{@code better-auth.session_token} —— 官方「接入 AlephPro」页登录后种的就是它，
-     *       格式 {@code <uuid>.<随机>}；</li>
-     *   <li>{@code nori_account} —— 我们早期自建登录页用的（已下线），留着兼容旧标签页。</li>
-     * </ol>
-     * 只认一个的后果很具体：登录进去了，但 {@code /api/saves} 一直 401
-     * —— 因为那边读的是另一个 cookie。
+     * <p>只认官方 {@code better-auth.session_token}（官方「接入 AlephPro」页登录后种的就是它，
+     * 格式 {@code <uuid>.<随机>}）。早期自建的 {@code nori_account} cookie 已随旧登录接口
+     * {@code AuthController} 一起删除（2026-12-25，见 docs/ACCOUNTS.md）。
      */
     public static Optional<AccountStore.Profile> who(ServerWebExchange exchange, AccountStore store) {
         var official = exchange.getRequest().getCookies()
@@ -78,27 +69,6 @@ public final class AccountAuth {
                 }
             }
         }
-        var legacy = exchange.getRequest().getCookies().getFirst(COOKIE);
-        if (legacy == null || legacy.getValue() == null || legacy.getValue().isBlank()) {
-            return Optional.empty();
-        }
-        return store.profile(legacy.getValue());
-    }
-
-    /** 登录成功后要种下的 cookie（值就是 uuid）。 */
-    public static ResponseCookie cookie(String uuid) {
-        return ResponseCookie.from(COOKIE, uuid)
-                .path("/")
-                // HttpOnly：注入脚本只做 DOM/WS，不需要读它；JS 读不到就少一条被误用的路
-                .httpOnly(true)
-                .sameSite("Lax")
-                .maxAge(java.time.Duration.ofDays(180))
-                .build();
-    }
-
-    /** 登出（清 cookie）。 */
-    public static ResponseCookie clearCookie() {
-        return ResponseCookie.from(COOKIE, "")
-                .path("/").httpOnly(true).sameSite("Lax").maxAge(0).build();
+        return Optional.empty();
     }
 }

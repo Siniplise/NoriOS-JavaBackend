@@ -10,7 +10,7 @@
 |---|---|---|
 | 四卡带状态机 | `arcade/cartridge/CartridgeRegistry.java:21-29`（cakeduel/chess/pictionary/codenames） | ✅ 628 测试绿 |
 | dispatch / transition / fence | `arcade/LocalArcadeWebSocket.java` + `CartridgeRuntime` | ✅ 冒烟通过 |
-| 存档与账号 | `save/AccountStore`、`FileSaveStore`、`MemoryStore` | ✅ `SessionConfig.java:80-97` 注入 |
+| 存档与账号 | `save/AccountStore`、`MemoryStore`（`FileSaveStore` 2026-12-25 已删除） | ✅ `SessionConfig.java:80-97` 注入 |
 | 台词表 | `script/ScriptEngine` + `ScriptTable` + `store/SqliteScriptStateStore` | ✅ `SessionRuntime.java:133` |
 | TTS 出帧 | `tts/TtsClient`（Inworld/Http）+ `SpeechFramer` + `SpeechQueue` + `MediaSink` | ✅ `SessionRuntime.java:194/437/471` |
 | 剧情事实 | `story/StoryBeats` + `lifecycle/LifecycleMachine` + `client.emitFact` 解析 | ✅ `SessionRuntime.java:242`、`:1129-1180` |

@@ -80,6 +80,8 @@ export NORI_PERSONA_DIR=/path/to/NoriOSNew/Cleaned_Space_Current/01_runtime/pers
 | `NORI_GAME_PERSONA_BRIEF=1` | 游戏回合只发人格要点（默认关：省约 57% 提示词） |
 | `-Dnori.game.driver=on` | 转发模式的帧流驱动（默认关，判错会污染对局） |
 
+账户：登录即读该账号的档（没有就开新局），登出把当前世界清空、磁盘存档保留。多账号切换时剧情闸门与事实投影会一起重置。
+
 ## 架构一页
 
 ```

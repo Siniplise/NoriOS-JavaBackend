@@ -18,10 +18,19 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.io.buffer.DataBuffer;
 import org.springframework.core.io.buffer.DataBufferUtils;
+import io.netty.channel.ChannelOption;
+import io.netty.handler.ssl.SslContext;
+import io.netty.handler.ssl.SslContextBuilder;
+import javax.net.ssl.SSLException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.http.client.reactive.ReactorClientHttpConnector;
 import org.springframework.web.reactive.function.client.WebClient;
+import org.springframework.web.reactive.function.client.WebClientRequestException;
 import reactor.core.publisher.Flux;
+import reactor.netty.http.client.HttpClient;
+import reactor.netty.transport.ProxyProvider;
+import reactor.util.retry.Retry;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
 import tools.jackson.databind.JsonNode;
@@ -64,17 +73,17 @@ public class InworldTtsClient implements TtsClient {
     private static final String PATH_STREAM = "/tts/v1/voice:stream";
 
     private final WebClient http;
-    private final String baseUrl;
     private final Function<String, String> env;
-    private final String keyEnvName;
-
-    private final String model;
-    private final String defaultVoice;
-    private final String language;
-    private final String deliveryMode;
-    private final double speakingRate;
-    private final double temperature;
-    private final int timeoutMs;
+    // 管理页 AI/TTS 配置热重载：以下参数保存后会重新计算（reload），所以不能是 final
+    private volatile String baseUrl;
+    private volatile String keyEnvName;
+    private volatile String model;
+    private volatile String defaultVoice;
+    private volatile String language;
+    private volatile String deliveryMode;
+    private volatile double speakingRate;
+    private volatile double temperature;
+    private volatile int timeoutMs;
     /** ★ 唯一真正的上游并发闸门（8880 下线后，它代替了 Python 侧 concurrency=2）。 */
     private final Semaphore gate;
     private final int gatePermits;
@@ -82,17 +91,162 @@ public class InworldTtsClient implements TtsClient {
     /** 生产装配：从一层配置 + 进程环境变量构造。 */
     public InworldTtsClient(ConfigLoader.Loaded loaded) {
         this(loaded.config().tts(), loaded.config().secrets().inworldKeyEnv(),
-                System::getenv, WebClient.builder().build());
+                System::getenv, productionWebClient());
+    }
+
+    /**
+     * 生产用 HTTP 客户端。
+     *
+     * <p>TLS 握手超时从 Netty 默认的 10s 放宽到 20s（与默认 {@code timeoutMs} 对齐）——
+     * 本机走规则模式代理时，到 {@code api.inworld.ai} 的握手偶发超过 10s，
+     * 默认值会把还在握手的请求直接判死，而 {@code timeoutMs} 管不到这一步。
+     */
+    private static WebClient productionWebClient() {
+        HttpClient netty = HttpClient.create()
+                .option(ChannelOption.CONNECT_TIMEOUT_MILLIS, 10_000)
+                .secure(spec -> spec.sslContext(defaultClientSslContext())
+                        .handshakeTimeout(Duration.ofSeconds(20)));
+        // 本机开了系统代理（浏览器规则模式走 127.0.0.1:7897）时，直连 api.inworld.ai 的
+        // TLS 握手经常超时/连接被重置 → 长句必然失败。这里按「系统属性 → 环境变量 → gsettings」
+        // 的顺序找代理；找不到就直连（不改任何既有行为）。
+        ProxyTarget proxy = resolveProxy();
+        if (proxy != null) {
+            netty = netty.proxy(p -> p.type(ProxyProvider.Proxy.HTTP).host(proxy.host()).port(proxy.port()));
+            log.info("tts: Inworld 走代理 {}:{}", proxy.host(), proxy.port());
+        } else {
+            log.info("tts: Inworld 直连（未发现系统代理）");
+        }
+        return WebClient.builder()
+                .clientConnector(new ReactorClientHttpConnector(netty))
+                // 长句 PCM 响应（base64 后的 JSON）会超过 Spring 默认的 256KB 读缓冲：
+                // DataBufferLimitException: Exceeded limit on max bytes to buffer : 262144。
+                .codecs(c -> c.defaultCodecs().maxInMemorySize(MAX_IN_MEMORY_BYTES))
+                .build();
+    }
+
+    /** 单次响应最大读取字节数（长句 WAV/PCM 的 base64 JSON 远超 256KB）。 */
+    private static final int MAX_IN_MEMORY_BYTES = 16 * 1024 * 1024;
+
+    /** 按文本长度放宽单次请求超时：长句合成本身更慢，固定 timeoutMs 会把还在生成的句子判死。 */
+    private Duration timeoutFor(String text) {
+        int len = text == null ? 0 : text.length();
+        long ms = Math.max(timeoutMs, 8_000L + len * 1_200L);
+        return Duration.ofMillis(Math.min(ms, 120_000L));
+    }
+
+
+    /** 代理目标（host + port）。 */
+    private record ProxyTarget(String host, int port) {
+    }
+
+    /** 按系统属性 → 环境变量 → gsettings 的顺序取系统代理；都没有则返回 null（直连）。 */
+    static ProxyTarget resolveProxy() {
+        String hp = System.getProperty("https.proxyHost", System.getProperty("http.proxyHost", ""));
+        String pp = System.getProperty("https.proxyPort", System.getProperty("http.proxyPort", ""));
+        if (!hp.isBlank() && !pp.isBlank()) {
+            return parseProxy(hp + ":" + pp);
+        }
+        for (String name : new String[]{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"}) {
+            String v = System.getenv(name);
+            if (v != null && !v.isBlank()) {
+                ProxyTarget t = parseProxy(v);
+                if (t != null) return t;
+            }
+        }
+        return gnomeProxy();
+    }
+
+    /** 解析 "http://host:port" / "host:port" / "http://user:pass@host:port"。 */
+    private static ProxyTarget parseProxy(String raw) {
+        if (raw == null) return null;
+        String s = raw.trim();
+        int scheme = s.indexOf("://");
+        if (scheme >= 0) s = s.substring(scheme + 3);
+        int at = s.lastIndexOf('@');
+        if (at >= 0) s = s.substring(at + 1);
+        int slash = s.indexOf('/');
+        if (slash >= 0) s = s.substring(0, slash);
+        int colon = s.lastIndexOf(':');
+        if (colon <= 0) return null;
+        try {
+            int port = Integer.parseInt(s.substring(colon + 1));
+            String host = s.substring(0, colon);
+            return host.isBlank() || port <= 0 ? null : new ProxyTarget(host, port);
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    /** Linux 桌面：读 GNOME 系统代理（gsettings）。非 Linux / 命令不存在一律忽略。 */
+    private static ProxyTarget gnomeProxy() {
+        try {
+            String mode = gsettings("get", "org.gnome.system.proxy", "mode");
+            if (mode == null || !mode.contains("manual")) return null;
+            String host = gsettings("get", "org.gnome.system.proxy.https", "host");
+            String port = gsettings("get", "org.gnome.system.proxy.https", "port");
+            if (host == null || host.isBlank()) {
+                host = gsettings("get", "org.gnome.system.proxy.http", "host");
+                port = gsettings("get", "org.gnome.system.proxy.http", "port");
+            }
+            if (host == null || host.isBlank() || port == null) return null;
+            host = host.replace("'", "").trim();
+            int p = Integer.parseInt(port.trim());
+            return p > 0 ? new ProxyTarget(host, p) : null;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static String gsettings(String... args) {
+        try {
+            String[] cmd = new String[args.length + 1];
+            cmd[0] = "gsettings";
+            System.arraycopy(args, 0, cmd, 1, args.length);
+            Process p = new ProcessBuilder(cmd).redirectErrorStream(true).start();
+            if (!p.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)) {
+                p.destroyForcibly();
+                return null;
+            }
+            String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8).trim();
+            return p.exitValue() == 0 ? out : null;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** 系统信任库的客户端 TLS 上下文（默认配置，只把构建期受检异常收成运行时异常）。 */
+    private static SslContext defaultClientSslContext() {
+        try {
+            return SslContextBuilder.forClient().build();
+        } catch (SSLException e) {
+            throw new IllegalStateException("初始化 TTS TLS 上下文失败", e);
+        }
     }
 
     /** 可注入版本（测试用：假 baseUrl / 假 key / 假 env）。 */
     public InworldTtsClient(NoriConfig.Tts tts, String keyEnvName,
                             Function<String, String> env, WebClient http) {
         this.http = http;
+        this.env = env;
+        // ★ 旧链路是"Java 闸门(3) → Python 闸门(2)"，实际并发 = min(3,2) = 2。
+        //   8880 下线后只剩这一道 ⇒ 默认 parallel 也调成 2，**等效替换**而不是悄悄放宽到 3。
+        //   （项目默认配置 tts.parallel=2；想放宽要显式改配置并观察 Inworld 的 429。）
+        //   闸门容量只在启动时定（改 tts.parallel 需重启）；其余参数支持热重载。
+        this.gatePermits = Math.max(1, tts.parallel());
+        this.gate = new Semaphore(gatePermits, true);
+        reload(tts, keyEnvName);
+    }
+
+    /**
+     * 热重载（管理页保存 AI/TTS 配置后调用）：端点 / 模型 / 音色 / 语言 / 语速 / 温度 / 超时 / 密钥变量名。
+     *
+     * <p>并发闸门容量 {@code tts.parallel} 不在这里改（信号量不可扩容），需重启。
+     * 密钥每次请求按 {@code keyEnvName} 现读（{@link #apiKey()}），所以换环境变量名即时生效。
+     */
+    public synchronized void reload(NoriConfig.Tts tts, String keyEnvName) {
         this.baseUrl = (tts.inworldBaseUrl() == null || tts.inworldBaseUrl().isBlank())
                 ? DEFAULT_BASE_URL : tts.inworldBaseUrl().replaceAll("/+$", "");
         this.keyEnvName = keyEnvName;
-        this.env = env;
         this.model = blankTo(tts.model(), "inworld-tts-2");
         this.defaultVoice = blankTo(tts.voice(), "Xinyi");
         this.language = blankTo(tts.language(), "zh-CN");
@@ -100,11 +254,6 @@ public class InworldTtsClient implements TtsClient {
         this.speakingRate = tts.speakingRate() <= 0 ? 0.95 : tts.speakingRate();
         this.temperature = tts.temperature() < 0 ? 0.9 : tts.temperature();
         this.timeoutMs = tts.timeoutMs() <= 0 ? 20_000 : tts.timeoutMs();
-        // ★ 旧链路是"Java 闸门(3) → Python 闸门(2)"，实际并发 = min(3,2) = 2。
-        //   8880 下线后只剩这一道 ⇒ 默认 parallel 也调成 2，**等效替换**而不是悄悄放宽到 3。
-        //   （项目默认配置 tts.parallel=2；想放宽要显式改配置并观察 Inworld 的 429。）
-        this.gatePermits = Math.max(1, tts.parallel());
-        this.gate = new Semaphore(gatePermits, true);
         log.info("tts: Inworld 直连 {} model={} voice={} lang={} key={}（{}）并发={}",
                 baseUrl, model, defaultVoice, language,
                 SecretRef.isPresent(env, keyEnvName) ? "已配置" : "未配置", keyEnvName,
@@ -135,7 +284,8 @@ public class InworldTtsClient implements TtsClient {
      * <p>返回的 {@code Mono} emit 恰好一次；失败抛 {@link TtsException}（带可读原因）。
      */
     public Mono<byte[]> pcm32kBytes(String text, String voice) {
-        return generate(text, voice, "PCM", 32_000);
+        // Inworld 输出偏小（实测 RMS 约 -25 dBFS，峰值 0.27），这里按 RMS 归一到 -16 dBFS 再交给前端。
+        return generate(text, voice, "PCM", 32_000).map(PcmNormalizer::normalize16le);
     }
 
     /**
@@ -157,6 +307,7 @@ public class InworldTtsClient implements TtsClient {
         if (text == null || text.isBlank()) {
             return Flux.error(new IllegalArgumentException("text 不能为空"));
         }
+        Duration timeout = timeoutFor(text);
         Flux<String> rawLines = Flux.defer(() -> {
             String key = apiKey();
             ObjectNode body = buildBody(text, voice, "PCM", 32_000);
@@ -174,12 +325,12 @@ public class InworldTtsClient implements TtsClient {
                                             + ": " + shorten(errorBody))))
                     .bodyToFlux(DataBuffer.class)
                     .map(InworldTtsClient::textAndRelease)
-                    .timeout(Duration.ofMillis(timeoutMs));
+                    .timeout(timeout);
         });
         return withPermit(splitLines(rawLines)
                 .concatMap(InworldTtsClient::decodeStreamLine)
                 .onErrorMap(TimeoutException.class,
-                        e -> new TtsException("Inworld TTS 超时（" + timeoutMs + "ms）")));
+                        e -> new TtsException("Inworld TTS 超时（" + timeout.toMillis() + "ms）")));
     }
 
     // ── 请求 ──────────────────────────────────────────────────
@@ -188,6 +339,7 @@ public class InworldTtsClient implements TtsClient {
         if (text == null || text.isBlank()) {
             return Mono.error(new IllegalArgumentException("text 不能为空"));
         }
+        Duration timeout = timeoutFor(text);
         return withPermit(Mono.defer(() -> {
             String key = apiKey();
             ObjectNode body = buildBody(text, voice, encoding, sampleRate);
@@ -205,9 +357,40 @@ public class InworldTtsClient implements TtsClient {
                                             + ": " + shorten(errorBody))))
                     .bodyToMono(String.class)
                     .map(InworldTtsClient::decodeAudioContent)
-                    .timeout(Duration.ofMillis(timeoutMs));
-        }).onErrorMap(TimeoutException.class,
-                e -> new TtsException("Inworld TTS 超时（" + timeoutMs + "ms）")));
+                    .timeout(timeout);
+        })).onErrorMap(TimeoutException.class,
+                e -> new TtsException("Inworld TTS 超时（" + timeout.toMillis() + "ms）"))
+                .retryWhen(Retry.backoff(2, Duration.ofMillis(400))
+                        .maxBackoff(Duration.ofSeconds(2))
+                        .filter(InworldTtsClient::retryable)
+                        .onRetryExhaustedThrow((spec, signal) -> signal.failure())
+                        .doBeforeRetry(signal -> log.warn(
+                                "tts: Inworld 合成第 {} 次重试：{}",
+                                signal.totalRetries() + 1, signal.failure().toString())));
+    }
+
+    /**
+     * 哪些错误值得重试：网络/握手/超时/5xx/429/并发等待满。
+     *
+     * <p>4xx（429 除外）是请求本身的问题，重试只会白等；握手超时（{@code SslHandshakeTimeoutException}）
+     * 与连接重置是瞬时网络错误，重试一次通常就能拿到音频。
+     */
+    private static boolean retryable(Throwable t) {
+        for (Throwable cur = t; cur != null; cur = cur.getCause() == cur ? null : cur.getCause()) {
+            if (cur instanceof WebClientRequestException
+                    || cur instanceof java.io.IOException
+                    || cur instanceof TimeoutException) {
+                return true;
+            }
+        }
+        if (t instanceof TtsException) {
+            String m = t.getMessage() == null ? "" : t.getMessage();
+            return m.startsWith("Inworld TTS 超时")
+                    || m.startsWith("Inworld TTS 返回 5")
+                    || m.startsWith("Inworld TTS 返回 429")
+                    || m.startsWith("TTS 并发已满");
+        }
+        return false;
     }
 
     /** 并发闸门：拿不到许可就等（不拒绝）；等不到才显式失败，绝不无限堆积。 */

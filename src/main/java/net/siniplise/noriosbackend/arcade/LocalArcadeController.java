@@ -86,6 +86,23 @@ public class LocalArcadeController {
         return Mono.just(Map.of("status", "ok"));
     }
 
+    /**
+     * 落地页 Convex 客户端的入口状态查询。
+     *
+     * <p>登录页用 ConvexHttpClient 查 {@code entryStatus:getEntryStatus}，POST 到
+     * {@code /api/query}，读返回的 {@code mode}。不接管的话这个请求会被转发给
+     * 4174（本地模式下没起）会 502，页面每 30 秒重试一次并在控制台留错。
+     *
+     * <p>本地实现没有维护中/排队，恒回 {@code open}；Convex 响应形状是
+     * {@code {"status":"success","value":{...}}}（见 http_client 的 debug 分支）。
+     */
+    @PostMapping(path = "/api/query", produces = MediaType.APPLICATION_JSON_VALUE)
+    public Mono<Map<String, Object>> query() {
+        return Mono.just(Map.<String, Object>of(
+                "status", "success",
+                "value", Map.of("mode", "open")));
+    }
+
     /** 给世界分配 id（每进程一个，重连不变）。 */
     static String newWorldId() {
         return UUID.randomUUID().toString();

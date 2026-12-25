@@ -84,13 +84,14 @@ public class LlmClient {
     }
 
     private final WebClient http;
-    private final String endpoint;
-    private final String model;
-    private final String apiKey;
-    private final String keySource;
-    private final String keyEnvName;
-    private final String keyFilePath;
-    private final int defaultTimeoutMs;
+    // 管理页 AI 配置热重载：这几项保存后会重新计算（reload），所以不能是 final
+    private volatile String endpoint;
+    private volatile String model;
+    private volatile String apiKey;
+    private volatile String keySource;
+    private volatile String keyEnvName;
+    private volatile String keyFilePath;
+    private volatile int defaultTimeoutMs;
 
     /** 生产装配。 */
     public LlmClient(ConfigLoader.Loaded loaded) {
@@ -103,20 +104,31 @@ public class LlmClient {
     public LlmClient(NoriConfig.Llm llm, String keyEnvName, Function<String, String> env,
                      String personaDir, WebClient http) {
         this.http = http;
+        reload(llm, keyEnvName, env, personaDir);
+    }
+
+    /**
+     * 热重载（管理页保存 AI 配置后调用）：endpoint / model / 超时 / 密钥都按新配置重算。
+     *
+     * <p>密钥顺序不变：环境变量 → {@code personaDir/_local_key.txt}。密钥本体绝不进日志，
+     * 只记来源；重载失败（例如 URL 非法）会抛异常，由调用方决定怎么报。
+     */
+    public synchronized void reload(NoriConfig.Llm llm, String keyEnvName, Function<String, String> env,
+                                    String personaDir) {
         this.model = blank(llm.model()) ? DEFAULT_MODEL : llm.model();
         this.defaultTimeoutMs = llm.timeoutMs() > 0 ? llm.timeoutMs() : 0;
         this.endpoint = completionsEndpoint(llm.baseUrl());
         this.keyEnvName = blank(keyEnvName) ? "DEEPSEEK_API_KEY" : keyEnvName;
         this.keyFilePath = keyFile(personaDir);
 
-        String envKey = env.apply(keyEnvName);
+        String envKey = env.apply(this.keyEnvName);
         if (!blank(envKey)) {
             this.apiKey = envKey.trim();
-            this.keySource = "env:" + keyEnvName;
-        } else if (keyFilePath != null && Files.isReadable(Path.of(keyFilePath))) {
-            String fileKey = readKeyFile(keyFilePath);
+            this.keySource = "env:" + this.keyEnvName;
+        } else if (this.keyFilePath != null && Files.isReadable(Path.of(this.keyFilePath))) {
+            String fileKey = readKeyFile(this.keyFilePath);
             this.apiKey = blank(fileKey) ? null : fileKey;
-            this.keySource = apiKey == null ? "none" : "file:" + keyFilePath;
+            this.keySource = apiKey == null ? "none" : "file:" + this.keyFilePath;
         } else {
             this.apiKey = null;
             this.keySource = "none";

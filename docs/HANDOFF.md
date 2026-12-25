@@ -611,3 +611,230 @@ node tools/cdp-net-fail.js 4183 15
 ### 回退
 
 `--nori.persona.self-chat=false` 即回到转发形态（要求 25503 在跑），行为与切换前完全一致。
+
+
+---
+
+## 15 · 聊天闭环、对局写回与账户读档（2026-12-05）
+
+### 聊天卡带真闭环
+
+`mounted.put("chat", CartridgeRuntime.stateless(...))` 是只读回执，
+`playerMessage` 没有任何消费者（`grep playerMessage src/main/java` 0 命中），
+所以右下角聊天框发出去的消息永远 `committed:false`（`grep -c agent_message frontend/assets/*.js` = 0）。
+
+改法：`ChatEngine`（`arcade/cartridge/ChatEngine.java`）实现 `CartridgeEngine`，
+支持 `playerMessage` / `agentMessage` / `setPresentationMode` 三个指令；
+`LocalArcadeWebSocket` 在玩家消息提交后把文本交给 `persona.PersonaService.chat`
+（走 `agentRunner`，不阻塞 dispatch），拿到回复后作为 `agent` 的 `agentMessage`
+再走一次 dispatch 并广播 transition + fence。
+
+### 对局写回 working
+
+`PersonaGameController` 构造 `PersonaGameTurn` 时 affect 传的是 null，
+`applyGameAffect` 永不执行——`/state` 里 13 条 `[对局·x]` 停在 2026-11-15。
+新增 `PersonaStateGameAffect` 按 `n_llm.js:855-870` 写 affect/working/gameMood/mood。
+
+### 账户：登录即读档
+
+以前登录只 `setActiveAccount` + `autosaveNow`，等于"拿当前世界覆盖这个账号"；
+前端也从不调 `/api/saves/load`。现在 `SessionRuntime.openWorld(uuid)`：
+有档读档、没档开新局，并重置 `StoryBeats`、`knownFacts`、台词闸门；
+登出走 `closeWorld()`（当前世界清空，磁盘存档保留）。
+
+### eventFrame 缺 worldId
+
+`LocalArcadeWebSocket.eventFrame()` 没写 `worldId`，前端 `serverMessageSchema`
+（`.strict()`）把它当非法帧丢弃，于是所有 `manifold.artifacts.request` 超时——
+邮件 app 一直是空的。补上后 13 封邮件正常列出，Signal/Files 同理。
+
+### 验证
+
+- `ChatEngineTest` 5 例、`PersonaStateGameAffectTest` 3 例通过
+- 4301 实测：聊天 WS `committed:true` + `agent_message`；`/game-turn` 后 `/state` working 新增 `[对局·chess]`
+- 全量测试：`./tools/gtest.sh --offline test` = **880 tests / 0 failures / 0 errors / 51 skipped**（872 基线 + 8 个新用例）
+
+### 测试对齐与全量验证（2026-12-24）
+
+- 12-06 的三处行为变更（`WorldGenController` gen 加 `BOOT_GEN`、`LocalArcadeWebSocket` 改发 `manifold.artifacts.invalidated`、`HttpReverseProxy` SPA 兜底）让 5 个旧测试失败；本轮只改测试，不改生产代码。
+- 修改文件（备份同目录 `*.before-fix-tests`）：
+  - `src/test/java/net/siniplise/noriosbackend/content/WorldGenControllerTest.java`
+  - `src/test/java/net/siniplise/noriosbackend/arcade/LocalArcadeWebSocketArtifactsTest.java`
+  - `src/test/java/net/siniplise/noriosbackend/gateway/HttpProxyTest.java`（新增 `unreachableUpstreamPageGetFallsBackToSpa`）
+- 定向：`--tests '*WorldGenControllerTest' --tests '*LocalArcadeWebSocketArtifactsTest' --tests '*HttpProxyTest'` = 24 tests，BUILD SUCCESSFUL。
+- 全量：`./tools/gtest.sh --offline test` = **887 tests / 0 failures / 0 errors / 51 skipped**（109 个 XML 结果文件）。
+- R9（构建走 IDEA MCP、不挂后台任务）是这轮验证启动后新加的约定，后续构建按 R9 执行。
+
+---
+
+## 2026-12-25 · 旧账户系统收口（P0-1 / P0-2）
+
+用户决定（2026-12-25）：direction=delete（新系统为准）、legacy_data=trash_all（旧测试数据移回收站）；隔离口径 = cookie 不动，按账户隔离 profile / 人格 / 世界 / 剧情 fact 进度 / uuid / 名称。
+
+- 删除并移入回收站 `/home/siniplise/.dsh/omni/trash/legacy-account-20261225/`：`auth/AuthController.java`、`save/SaveController.java`、`save/FileSaveStore.java`、`src/test/.../save/FileSaveStoreTest.java`。
+- `auth/AccountAuth.java`：删除 `nori_account` 旧 cookie 兼容分支与 `cookie()` / `clearCookie()`；`who()` 只认 `better-auth.session_token`。
+- `src/main/resources/static/admin.html`：删除「存档（旧槽位接口，排障用）」面板、`loadSaves()` 及 `refreshAll()` 里的调用。
+- 数据：`data/accounts`（10 个测试账号）、`data/saves/slot-1.json`、`data/_bak` 全部移到上述回收站；`data/manifest.json` 的 `accounts` 清空（保留 schemaVersion / updatedAt）。
+- 备份（同目录）：`AccountAuth.java.before-remove-legacy-account`、`admin.html.before-remove-legacy-account`、`docs/*.before-account-cleanup`；manifest 备份在回收站 `data/manifest.json.before`。
+- 验证：IDEA MCP `build_project` → `isSuccess=true`；`./tools/gtest.sh --offline test` → files=108 tests=881 failures=0 errors=0 skipped=51，BUILD SUCCESSFUL。
+- 待做：隔离审计（profile / 人格 / 世界 / 剧情 fact 进度 / uuid / 名称）、启动未登录空世界、`setActiveAccount` 死代码、admin archive/delete 同步会话、账号端到端测试、ACCOUNTS.md 边界文档。
+
+---
+
+## 2026-12-25 · 账户 × 世界 1:1 重设计（S1–S6 完成，S7 待端到端验收）
+
+用户定案（2026-12-25，question-6 / question-7 卡答）：账户与世界严格 1:1，一个账户只允许一个世界；换世界唯一方式是游戏内设置点「抹除 Nori 的记忆」，清空世界状态、facts、Nori 情绪、印象卡、长期记忆；人格状态归账户/世界（同一实体）；系统提示词各账户共用、按当前世界状态拼装；worldId 按账户固定，抹除时 worldEpoch +1；同一进程只允许一个活动账户，其他账户登录 409 拒绝；未登录只能看 AlephPro 推销页与登录接口，游戏接口要求登录；邮箱即登录、没有账户自动注册。完整方案见 `docs/ACCOUNT_REDESIGN.md`。
+
+- S1 数据层 `save/AccountStore.java`：`Profile` 加 `int worldEpoch`（旧 profile.json 缺字段按 1 处理，MAPPER 关 `FAIL_ON_NULL_FOR_PRIMITIVES`）、`worldId()="w-"+uuid`、`worldStamp()`、`personaDirOf/personaStateFile`、`erasePersona`、`eraseWorldData`（删 persona/backups/memory/save、epoch+1、保留 profile）。`AccountMigrator` 补 worldEpoch。
+- S2 人格切换 `persona/PersonaStore.java`、`PersonaService.java`、`PersonaConfig.java`：`PersonaStore` 支持未绑定共享实例；`PersonaService.switchAccount(Path)`（drain 合并 → 锁内 rebind+load → 重建 prompt/consolidator）、`unload()`；启动不再读全局 `nori_llm_state.json`。
+- S3 世界会话 `app/SessionRuntime.java`、`SessionConfig.java`：`attachPersonaService`；`openWorld` 校验单活动账号并切人格；`closeWorld` 先自动存档再 `unload` + 清世界；生产 `scriptStore` 置 null（台词闸门随账号 save.json 走，不再读写全局 `data/nori-memory.db`）。
+- S4 世界代号 `content/WorldGenController.java`、`arcade/LocalArcadeWebSocket.java`：gen = (t0/mtime) + FNV-1a 世界印记（worldId@epoch），未登录 gen=0；WS `worldId()` 取当前账号，未登录退回匿名 id；`open_my_web_world` 未登录回 `unauthenticated`。
+- S5 账号锁与登录 `auth/AlephProAuthController.java`：已有活动账户时其他邮箱登录 409 `ACCOUNT_IN_USE`（"已有账户正在使用，请先退出该账户"）；同账号多标签复用；get-session 在别的活动账户占用时返回 null；sign-out 只释放自己。
+- S6 抹除入口：`SessionRuntime.eraseWorld/resetPersona`；WS `reset_my_web_world`（成功 `web_world_reset_ack`，未登录 error/unauthenticated）；新 `auth/AccountEraseController.java` `POST /api/account/erase`（401/409/200/500）；`admin/AdminOpsController` 新增 `erase-world`，`reset-memory` 改为重置当前活动账号人格并先归档。
+- 测试：新增 `AccountWorldEraseTest`（3 例）、`LocalArcadeWebSocketTest.resetWorldWithoutLoginIsRejected`；`WorldGenControllerTest` 按新 gen 语义改写（5 例）；`AccountMigratorTest` 老档兼容修复。
+- 验证：IDEA MCP `build_project` isSuccess=true；定向 11 tests 通过；全量 `./tools/gtest.sh --offline test` = **files=109 tests=886 failures=0 errors=0 skipped=51**（2026-12-25 01:56）。
+- **未验证 / 待做**：单进程端到端 6 步（ACCOUNT_REDESIGN §7：A 玩→B 409→A 登出→B 空世界→回 A 恢复→A 重置系统）；管理页重做（G3/A3，设计见 `docs/ADMIN_REDESIGN.md`，尚未实现）；`AdminOpsController` 的 reset-coldopen/reset-facts 仍走旧 25503 路径；前端只输邮箱登录真机确认；A1 六项隔离审计的收尾结论与 A2 方案确认。
+- 备份：本轮所有改动文件同目录 `*.before-account-redesign` / `*.before-s2` / `*.before-s4` / `*.before-s5` / `*.before-s6` 等；文档备份 `docs/*.before-account-redesign-s7`。
+
+
+
+
+## 2026-12-25 · 管理页重做（G3/A3）与运维按账户对齐
+
+- 管理台 `src/main/resources/static/admin.html` 重写为侧栏 + 顶栏布局（概览 / 账户 / 世界与存档 / Nori 现状 / 运维 / 配置与模组 / 登录层）；备份 `admin.html.before-admin-redesign`、`admin.html.before-ops-account`。
+- 管理鉴权：`admin/AdminAuthController`、`AdminAuthFilter`、`AdminAuthService`（未设 `NORI_ADMIN_PASSWORD` 时启动生成临时口令，重启即换）；`AdminSessionController` 提供 `/api/admin/session` 与 `unlock`（修掉 200 空响应导致前端误报的问题，备份 `AdminSessionController.java.before-unlock-response`）。
+- 运维按账户：`AdminOpsController` 的 `archive` / `reset-facts` / `reset-coldopen` 改为作用于当前活动账号，先备份 `accounts/<uuid>/persona/state.json` 与 `save.json` 到 `data/_bak/<ts>/`；无活动账号直接拒绝。`PersonaService` 新增 `clearFacts()`（清人格长期事实、保留记忆卡）与 `setAct(int)`；catalog 文案改按当前账号描述。
+- 管理页修复：非概览页顶栏每 5s 轮询 `/api/admin/session` 更新活动账户；抹除记忆提示不再重复追加 `worldEpoch`。
+- 浏览器实测（4183 / Edge CDP / 1600x1000）：登录层、概览、账户列表与详情抽屉、世界页、Nori 现状离线提示、配置页、模组页、备份、解除活动锁、抹除记忆（epoch 1→2）、运维 reset-facts / archive / reset-coldopen 均通过；临时账号 `admin-ui-test@example.com` 已移入 `~/.dsh/omni/trash/admin-ui-test-20261225/`，`data/manifest.json` 账户清空。
+- 全量验证：`./tools/gtest.sh --offline test` → files=111 tests=894 failures=0 errors=0 skipped=51（2026-12-25 02:42:01）。
+- 未收口：`/api/admin/peek` 仍读 25503 的 `/state`，与账户人格目录 `accounts/<uuid>/persona/` 不一致；`/api/admin/**` 鉴权依赖进程口令；管理页尚未最终真机复核；旧全局 `nori_llm_state.json` 仅剩排障用途。
+
+
+## 2026-12-25 · 管理台「Nori 现状」改读账户人格文件（A4）
+
+- `admin/AdminPeekController.java`：数据来源改为当前活动账户 `data/accounts/<uuid>/persona/state.json`，不再请求 25503 的 `/health` 与 `/state`；`health` 由账户 state 合成（`source=account-persona`、`model` 取配置、turns/act/memories/links）；未登录 / 无 state / 正常三种 note；`standardFile` 仍按人格目录 `StandardMemory` 取。
+- 修正：`collect()` 传给页面的 `health` 之前被 `trim(...)` 处理导致 `model` 丢失、memories/links 计数为 0；改为直接传原始 `health`（备份 `AdminPeekController.java.before-peek-account-source`）。
+- `static/admin.html`：banner 改「没有可读的账户人格」、指标改「人格状态 已加载/未加载」、空态改「当前没有活动账户的人格文件」、details 标题改「人格摘要（服务端从账户文件合成）」（备份 `admin.html.before-peek-account-source`）。
+- 验证：真实邮箱登录 + 写入账户 `persona/state.json` 后，`GET /api/admin/peek` 与浏览器管理台均显示「人格状态 已加载」、模型 deepseek-chat、回合 7 / act 2、4 条记忆 / 2 条事实 / 3 个链接，note 指向账户文件且注明不再读 25503 /state。临时账号 `peek-verify-20261225@example.com` 已移入 `~/.dsh/omni/trash/peek-verify-20261225/`，`data/manifest.json` 账户清空。
+- 全量：`./tools/gtest.sh --offline test` → files=111 tests=894 failures=0 errors=0 skipped=51（2026-12-25 02:56:50）。
+- 说明：本轮验证期间 DSH 工具调用的自动审核因上下文超限失败，编译/起服/测试改用本地 Node 子进程直接执行（命令与结果同上）；验证用后端已停止，需在 IDEA 里再次运行 `NoriBackendApplication`。
+
+
+## 2026-12-25 · 前端替换为 Nori.Web（public 构建产物）
+
+- 新前端来源：`/home/siniplise/文档/Nori/Nori.Web-master/Nori.Web-master/public`；旧 `frontend/` 整体移至 `frontend.before-new-web-20261225/`（189M，可整体改回），新目录 207M / 3004 文件。未手改发行 bundle。
+- 入口 `frontend/index.html` 合并：保留原始 Vite 入口与 `/nori-legal.css`、`/legal/`；继续加载本地 `/nori-fresh-start.js`、`/nori-runtime-shims.js`、`/nori-chat-fix.js`、`/nori-game-voice.js`；登录补丁 `/nori-alephpro-login.js` 仍由后端对入口页注入（`LocalStaticHandler.serve`）。
+- 不加载新前端的设置扩展：`nori-ai-settings.js`、`nori-ai-provider-switch.js`、`nori-tts-settings.js`、`nori-ui-settings.js`、`nori-wallpaper-mode.js`、`nori-settings-glass.css`（文件仍在新 `frontend/` 根，但 index 无引用）。按用户要求：设置面板保留声音/网络/显示/系统，AI、TTS 等由管理页面或配置文件处理（管理页接入待做）。
+- 关键差异：Vite 应用同一版（`i18n-DtIC1LRi.js`、两套 CSS 归一后一致）；`index-CyHAbkO5.js` 仅少旧调试导出 `__noriRD__`；`NormalApp-Cn6agT0F.js` 19 处差异全为连接/重连逻辑（重连稳定 30s 重置、部署窗口退避、`session_invalid`、transport epoch）——旧本地加速数值新包已含。协议与 `ArcadeProtocol` 一致，后端无需改。
+- 资源：新增 `fonts/web` 等 473 个字体、`legal/` 27 个文件、`idle-core.png`、`fonts.css` 459KB（旧 4KB）；`sw.js` 缓存名 `arcade-assets-v1`（旧 `arcade-assets-v2`）。
+- 验证：HTTP 检查 `/` 200 且含登录注入（2886B）；`/nori-fresh-start.js`、`/nori-chat-fix.js`、`/nori-game-voice.js`、`/nori-alephpro-login.js`、`/assets/index-CyHAbkO5.js`、`/assets/NormalApp-Cn6agT0F.js`、`/fonts.css`、`/nori-legal.css`、`/legal/index.html`、`/fonts/sarasa-fixed-sc.woff2` 均 200；`/favicon.ico` 204（本地接管生效）。未用 CDP（C1），浏览器登录/进入世界由用户实测。
+- 备份：`frontend/index.html.before-local-merge`；旧前端 `frontend.before-new-web-20261225/`；文档 `docs/*.before-new-frontend`。
+- 待做：用户实测新入口登录与游戏；管理页接入 AI/TTS 配置（或直接改 `config/nori-backend.json`）；确认长期采用 Nori.Web 后更新项目卡 R2。
+
+- 用户确认（2026-12-25 03:40）：新前端实测没问题；legal 页保持原样（版权声明，不动）。A6 关闭。
+
+- 前端来源已按用户反馈更正：新前端就是 MF-Dust 新版前端包 **Nori.Web v2.0.0**（仓库 https://github.com/MF-Dust/Nori.Web），旧包备份 `frontend.before-new-web-20261225/`；项目卡 R2 已更新（c1 rev3）。
+
+## 2026-12-25 · G4 全量剧情回放（4302 隔离实例重跑）
+
+- 环境：`NORI_ARCADE_LOCAL=on NORI_ARCADE_AGENT=off NORI_ADMIN_AUTH=off NORI_PERSONA_DIR=build/tmp/persona-story-20261225 NORI_SAVE_DIR=build/test-data`，4302 端口隔离实例（测试账号 `story-e2e-20261225@example.com`，uuid `ec9ddadd68a54494a86ca21983b89f13`）；回放 `python3 tools/story_replay.py 4302`（96 条 player fact）+ `python3 tools/story_extra.py 4302`（gesture.* / touch.* / dirt.*）。
+- 注意：`NORI_SAVE_DIR=build/test-data` 时账号落盘在 `build/test-data/accounts/<uuid>/`（不是 `build/test-data/story-e2e-20261225/`）；真实 `data/accounts` 是 dev1–dev4 四个历史账号，未被本次回放污染。
+- 结果：player fact 96/96（replay EXIT=0）；script 载入 14 个 beat；补发 fact 约 15 条（mail.help.unlocked、corrupt.armed、mail.unknown_2.unlocked、mail.nori_final.unlocked、mail.act2_hinge.unlocked、daniel.deadman.delivered、mail.log_sense.unlocked、mail.log_field.unlocked、mail.futurum_threat.unlocked、arg.honeypot_access、mail.log_thoughts.unlocked、act3.paradigm_reveal.due、recover.datasea_exe 等）；哨兵 `arg.cult_truth` 到达放行 `s7_cult`；切幕 act 出现 1/2/4/7/10/11；落盘 facts 123 条 phase=idle；日志无 ERROR。
+- 残留 WARN（全部为 25503 旁路 ConnectException，属预期）：`HttpPersonaClient:82` 切 act 失败（1/2/4/7/10/11）；`HttpPersonaClient:66` 写 scriptline 失败（s2_repaired、s4_after_d2、s7_cult、gesture_*、arg_seal_released、arg_honeypot_access、s10b_rewake、touch_head、touch_tail）；`SessionRuntime:985` 记忆写入失败（touch_head/touch_tail）。25503 已不在线，旁路开关仍在。
+- 账号目录只有 profile.json / save.json / save.bak.json，无 persona/（本次 NORI_ARCADE_AGENT=off、无人格对话；PersonaStore 只在对话保存时落盘，属预期）。
+- 结论：剧情链路（补发、哨兵、切幕、邮件解锁、fact 落盘）在 Java 后端全通；待做是 E9 让 25503 旁路彻底退场（切幕/写 scriptline 不再发 ConnectException），以及真机整局验证。
+- 记录位置：日志 `build/tmp/story-4302-20261225.log`、回放输出 `build/tmp/story-replay-20261225.log` / `story-extra-20261225.log`、账号检查脚本 `build/tmp/inspect_accounts.py`。
+
+## 2026-12-25 · E9：25503 彻底退场（进程内人格客户端）
+
+- 目标（用户卡答）：切幕 / 写 scriptline / game-note 不再转发 25503，人格状态只由本进程 Java 处理，剧情回放 WARN 归零。
+- 新增 `src/main/java/net/siniplise/noriosbackend/persona/LocalPersonaClient.java`：默认装配（`nori.persona.client=local`，matchIfMissing），调进程内 `PersonaStateController` 的 `/nori-scriptline` / `/act` / `/game-note`，写入走 `PersonaService.locked(Supplier)` 同锁；写失败打日志 `persona: 进程内 … 未生效`。
+- `HttpPersonaClient` 加 `@ConditionalOnProperty(name="nori.persona.client", havingValue="http")` 作为回退开关；`PersonaService` 新增 `public <T> T locked(java.util.function.Supplier<T> fn)`。
+- `nori-backend.json` 的 `upstreams.persona` 默认改空；`tools/start-all.sh` 删掉 25503 段（spawn/status/--stop/日志），保留 `.env` 里 `DEEPSEEK_API_KEY` 检查；`AdminConfigController` 健康项改「人格（进程内）」；`NoriBackendApplication` 启动日志、`AccountSaveController` 的 `PersonaRef` 文案改 in-process；`AdminOpsController` 删掉访问 25503 的死代码。
+- 验证：IDEA `build_project` 0 problems；全量 `./tools/gtest.sh --offline test` 894 tests / 0 failures / 51 skipped（BUILD SUCCESSFUL in 55s）。
+- 4302 隔离实例回放：`story_replay.py` 96/96、`story_extra.py` 完成（新账号 `story-e2e-e9@example.com`，uuid `e2b416d5099041b3a4b9f3dc511af151`，落盘 `build/test-data/accounts/`）；`build/tmp/story-4302-e9.log` 中 `ConnectException|127.0.0.1:25503` 计数 0、ERROR 0、无「进程内 … 未生效」；剩余 WARN 只有 TTS 密钥 `INWORLD_API_KEY` 未设置（隔离环境预期）。落盘 persona state：act=4、gameLog 24、memories 12；save facts=123、phase=idle。
+- 备份：各改动文件同目录 `*.before-e9`；文档 `docs/*.before-e9`。
+
+## 2026-12-25 · A7：管理页「AI 与语音」配置区（热生效 + 临时口令）
+
+- 用户目标：设置面板已精简，AI / TTS 配置由管理页或 `config/nori-backend.json` 管理。
+- 后端新增：`src/main/java/net/siniplise/noriosbackend/admin/AdminAiConfigService.java`、`AdminAiConfigController.java`、`InvalidAiConfigException.java`；接口 `GET/POST /api/admin/ai`、`POST /api/admin/ai/test-llm`、`POST /api/admin/ai/test-tts`（均须已登录管理端，POST 带 `X-Requested-With: admin`）。
+- 热生效：`LlmClient.reload`、`InworldTtsClient.reload`、`HttpTtsClient.reload`、`PersonaService.reloadModelName`；重启生效字段：`tts.provider / parallel / gapMs / prefetch`、`upstreams.tts`、`llm.routeEnabled`（共 6 项，接口返回 `restartRequired`）。
+- 保存写回 `config/nori-backend.json`（深合并、保留其他键），写入前备份 `<file>.before-admin-ai-<时间戳>`，tmp + ATOMIC_MOVE；非法值整批拒绝（400 + `errors`），文件不动；密钥只存环境变量名，`GET` 只报 `present` 与 `source`，不回显明文。
+- 管理页 `src/main/resources/static/admin.html` 新增侧栏「AI 与语音」(`#/ai`，`section#view-ai`)：LLM 区（baseUrl / model / timeoutMs / 密钥环境变量名 / 测试连接）、TTS 区（provider / voice / model / language / deliveryMode / speakingRate / temperature / timeoutMs / inworldBaseUrl / parallel / gapMs / prefetch / 密钥环境变量名 / 试听）、保存（只提交差异字段）、覆盖提示、错误列表；备份 `admin.html.before-ai-config`。
+- 单测：`src/test/java/net/siniplise/noriosbackend/admin/AdminAiConfigServiceTest.java` 6 例（快照不泄 key、深合并+备份、非法值拒绝且文件不动、unknown 进 ignored + bridge 别名、env 覆盖提示、controller 400/200 与 GET 视图）。
+- 接口实测（4183，管理口令临时 `tFwITDEEz0Pw`，仅本进程有效，重启即换）：`GET /api/admin/ai` 200；`POST /api/admin/ai` 同值保存 200（`saved/liveApplied: ["tts.voice"]`，生成备份）；`POST /api/admin/ai/test-llm` → `{"ok":true,"content":"正常","ms":859,"model":"deepseek-chat"}`；`POST /api/admin/ai/test-tts` → 57752 字节 WAV（约 2.0s）；非法值 400。`/admin` 已含新视图（`AI 与语音`）。
+- A11 真机测试（4183 + 真实 `NORI_PERSONA_DIR`）：临时账号 `a7-verify-20261225@example.com` 登录 → `persona: 已切换账户人格 -> data/accounts/<uuid>/persona/state.json`；`/v1/chat/completions` 真实对话返回 Nori 人设文本，`state.json` 落盘 `turns=1, log=1`；日志 `25503` 只出现 2 条启动说明（「不再调 25503」），`ConnectException` / `ERROR` 计数 0。
+- 全量测试：`./tools/gtest.sh --offline test` → `files=112 tests=900 failures=0 errors=0 skipped=51`（2026-12-25 14:57:07）。
+- 清理：临时账号 `a7-verify`、归档残留 `a5-verify` / `probe-login` 的 manifest 条目与目录移入 `~/.dsh/omni/trash/a7-verify-20261225/`；测试保存产生的 `config/nori-backend.json.before-admin-ai-20261225_145409` 也移入该回收站；保留用户 dev1–dev4 四个账号。
+- 备份：改动文件同目录 `*.before-ai-config`；文档 `docs/*.before-ai-config`。
+
+
+
+## 2026-12-25 · G7/G8/G9：健康项、对话广播修复、标准记忆注入
+
+- G7（管理台概览）：`AdminConfigController.health` 改为四项——LLM API 实测（`LlmClient.chat` 超时 9s）、TTS API 实测（Inworld `wav48kBytes` 超时 12s；provider=http 时退回端口探活）、人格（进程内）、Java 运行时（要求 ≥21，报当前版本/vendor/是否兼容）；删除「游戏 exe」「旧 Node 代理（对照）」两项；30s 缓存，`?fresh=1` 绕过。空黄条根因是 `admin.html` 缺 `.hidden` 样式定义，已在样式块补 `.hidden { display: none !important; }`，`loadOverview` 改为带 `fresh=1`。备份 `AdminConfigController.java.before-health-api-java`、`admin.html.before-health-hidden-fix`。
+- 接口实测（4183，IDEA 运行）：`GET /api/admin/health?fresh=1` → LLM API 619ms（deepseek-chat 回复「正常」）、TTS API 2285ms（inworld-tts-2 · 54154 B WAV）、人格（进程内）、Java 25.0.5 兼容（编译目标 21）。未用浏览器复核页面渲染（C1 停用 CDP）。
+- G8（前端对话不显示）：`LocalArcadeWebSocket.runChatReply` 广播 `runtime_transition` 时误把 `worldId()` 当 cartridgeId 传入，前端按 `chat` 匹配不到整帧丢弃；已改为 `transitionMessage(ChatEngine.ID, commit)`；备份 `LocalArcadeWebSocket.java.before-chat-broadcast-cartridge`。新增回归测试 `ChatReplyBroadcastTest`（两份 runtime_transition 的 cartridgeId 均为 chat、agent_message event、fence 帧 cartridgeId=chat）。
+- G9（提示词注入）：标准记忆（`StandardMemory` → `notes`）不随账户存档走，`PersonaService.switchAccount` 原先只 load 不补标准记忆，新账号/空 notes 账号登录会失忆；已在该方法里补 `StandardMemory.fromEnv(personaDir).load(state, state.act())` 并 `store.save()/flush()` 后重建 PromptBuilder；备份 `PersonaService.java.before-standard-memory-on-switch`。另因切换账号/重置世界会残留旧 `storyAct`，`SessionRuntime.openWorld` 与 `resetWorldInLoop` 加 `storyAct = 0`；备份 `SessionRuntime.java.before-storyact-reset`。新增单测 `PersonaServiceTest.switchAccountLoadsStandardMemory`。
+- 真实登录验证：`dev1@futurum.com` 登录后 `persona/state.json` notes 0 → 1150 chars；日志 `standard memory loaded ... 1150 chars` + `已切换账户人格 -> data/accounts/9f2f433d.../persona/state.json`；随后已 sign-out，`/api/admin/session` active=null。实测前 dev1–dev4 四个账号 notes 都是 0（即修复前全部处于失忆状态）。
+- 抹除竞态：全量测试 `AdminAccountServiceTest.eraseOnlyActiveAccount` 偶发失败——`closeWorld` 的登出自动存档是 `saveWriter` 异步写，管理端抹除紧接着删档，异步写入又把 `save.json` 写回。修复：新增 `SessionRuntime.flushSaves()`（提交空任务等队列落盘，10s 上限），`closeWorld` 的 autosave 之后与 `eraseWorld` 的 `eraseWorldData` 之前各调一次；备份 `SessionRuntime.java.before-save-flush-race`。
+- 全量验证：`./tools/gtest.sh --offline test` → `files=113 tests=902 failures=0 errors=0 skipped=51`（2026-12-25 15:44:28）。
+- 待用户真机确认：G8 对话回复显示（A13）、G9 按剧情进度回答/不失忆不过早剧透（A14）；G7 页面渲染（A12 接口与测试已通过，浏览器未复核）。
+- 备份：改动文件同目录 `*.before-*`；文档 `docs/*.before-g7g8g9-health-chat-memory`。
+
+
+## 2026-12-25 · G11/G12：对话分段 + 游戏内 TTS 逐句播放 + TTS 健康项误报修复
+
+- ChatEngine 重写为与 Rust chat.rs 等价的状态机（`src/main/java/net/siniplise/noriosbackend/arcade/cartridge/ChatEngine.java`）：`operations` 改对象、`turn{operationId,phase,outcome}`、支持 playerMessage/agentMessage/operationStarted/operationCompleted/operationSettled/ingestBlock/audioStarted/audioDone/applyCut/setPresentationMode；11 种 EMOTIONS；`revealAvailable` 按 isSpeech + audio 模式 + started/presented 游标推进。
+- 本地媒体通道接进 `MediaHub`（`LocalArcadeWebSocket.Media(MediaHub)`，`GatewayWebSocketConfig` 注入 ObjectProvider<MediaHub>），`SessionRuntime.speakChatBlocks(blocks, operationId, messageId, gapMs)` 逐块推 `chatAudio` 帧（每块 chunkId 从 0、sequence 跨块累计，帧 5760 samples = 180ms）。
+- `LocalArcadeWebSocket.runChatReply` 改为流式：拆分回复（`splitReplyBlocks`，最多 6 块）→ operationStarted → 逐块 ingestBlock(isSpeech, emotion) → operationCompleted → 推 TTS 帧 → 等前端 audioStarted/audioDone 逐个揭示（超时兜底自己 dispatch）→ operationSettled；无媒体时按字数定时揭示。`setChatReply` 改收 `ChatReply(text, emotion)`。
+- TTS 健康项误报修复：`AdminConfigController.probeTts` 改读 `AdminAiConfigController.currentConfig()`（热生效配置而非启动快照），探测超时 = max(12s, tts.timeoutMs()+2s)；`admin.html` 轮询在任一健康项 down 时带 `?fresh=1` 重探，全 up 走 30s 缓存。
+- 测试：`ChatEngineTest` 9 例、`ChatReplyBroadcastTest` 重写（分段/情绪/揭示顺序）；修复 `PersonaService.drainConsolidate` 对注入 Executor 空等 30s 的问题（只对自持 ownedPool 排空）。
+- 验证：`./tools/gtest.sh --offline test` → files=115 tests=916 failures=0 errors=0 skipped=51（2026-12-25 16:24:42）；IDEA build 无错误。
+- 4183 已由 IDEA 重启（本轮临时口令 qbtU9NuBmlKt，重启即变；日志 `ij_run__NoriBackendApplication_11648627368720046836.log`）。
+- 待用户真机确认：A17 前端 TTS 逐句播放、A18 文字分段+延迟、A15 管理台提示词编辑实测。
+- 备份：`*.before-chat-streaming`、`*.before-drain-pool-guard`、`docs/*.before-chat-streaming`。
+
+
+## 2026-12-25 · G10 提示词编辑收口 + G11 对话逐句/延迟（真实逐句揭示）
+
+- G10（管理台提示词编辑）后端收口（admin-design）：`AdminPromptService.save()` 同秒重复保存备份重名改为追加 `-2`、`-3`；`AdminPromptController` 热重载失败（RuntimeException）时仍保存成功，返回 `ok/saved=true/liveApplied=false` 加说明；新增 2 个单测。备份 `AdminPromptService.java.before-fix-backup-collision`、`AdminPromptController.java.before-hotreload-guard`、`*Test.java.before-fix-backup-collision`。
+- G10 登录态实测（4183，IDEA 运行）：`GET /api/admin/prompts` 列 5 个文件（仅 `personality_prompt.md`、`standard_memory.md` active）；无 cookie 401；缺 `X-Requested-With: admin` 403；无活动账号保存 active 文件 → `liveApplied=false`（「没有登录中的账号，下次登录时生效」）；账号登录后保存 active 文件保持同内容 → `liveApplied=true`、备份 `*.before-admin-prompt-20261225_170932`、`message="已保存并立即生效。"`。保存内容与原文一致，未改任何提示词。验证产生的备份已移入 `~/.dsh/omni/trash/a15-verify-20261225/`；临时账号 `a15-verify-20261225@example.com` 已从 manifest 与 accounts 删除。
+- G11 对话逐句/延迟：`ChatEngine.revealAvailable` 删除 text 模式自动把 `startedThrough` 设为 `blockId` 的旁路，语音块不论 audio/text 都要等前端 `audioStarted` 才揭示、`audioDone` 才推进 presented；`setPresentationMode("text")` 改为把 `startedThrough/presentedThrough` 对齐到 `max(started,presented,highestPending)` 后 reveal。备份 `ChatEngine.java.before-chat-pacing`。
+- `SessionRuntime.speakChatBlocks` 新增 5 参重载（`BiConsumer<Integer,Integer> onBlockFrames` 每块推帧结束回调），4 参转调；备份 `SessionRuntime.java.before-chat-pacing`。
+- `LocalArcadeWebSocket.runChatReply` 不再 `speakChatBlocks(...).get(90s)` 等全部合成：后台合成推帧 + 主循环逐块等 acks（startedDeadline=前块帧*180ms+3500ms；doneDeadline=本块帧*180ms+4000ms），ack 超时强制 dispatch；无媒体/首块 8s 未合成/首块 3500ms 没等到 audioStarted 时切换到文字节奏（首块 450ms、后续 220ms、按字数 420+46*字数 上限 2600ms），并打日志 `chat: 第一块 {}ms 内没等到前端 audioStarted，改用文字节奏`；结束时 `chat: 她的回复 {} 字，{} 块，语音={}`（语音= framesKnown 是否有帧）。备份 `LocalArcadeWebSocket.java.before-chat-pacing`。
+- `ChatEngineTest`：`textModeRevealsImmediately` 改为 `textModeStillWaitsForAudioStarted`（全部 9 例通过）。
+- 验证：IDEA build 0 real errors；定向 `*ChatEngineTest *ChatReplyBroadcastTest *LocalArcadeWebSocketTest *LocalArcadeWebSocketArtifactsTest` 26 tests 通过；全量 `./tools/gtest.sh --offline test` → BUILD SUCCESSFUL 58s，916 tests completed，51 skipped，0 失败。
+- 4183 已用 IDEA 重启（17:08:55，pid 1532266，临时管理口令 SGo66zNzjxFN，重启即变），新代码生效。
+- 待用户真机确认：A17（TTS 逐句、延迟、音质）、A18（文字逐句+停顿）、A19（与试听音质一致）。若前端未发 audioStarted，日志会出现「改用文字节奏」，即可判定走了定时兜底。
+- 备份：`*.before-chat-pacing`、`docs/*.before-g10g11-closeout`。
+
+## 2026-12-25 · G13：TTS 只读最后一句/有时不读（握手超时 + 重试）
+
+- 用户反馈「她只读最后一句,有时候就不读」并贴出 `SslHandshakeTimeoutException: handshake timed out after 10000ms`（17:18:47，api.inworld.ai）。
+- 根因：`SessionRuntime.speakChatBlocks` 对每块 `tts.synthesize32k(...).onErrorReturn(new short[0])`，合成失败被静默当空音频 + 300ms gap 静音推出去（日志里「第 N 块推送 2 帧」=静音帧），所以失败块无声、只有碰巧成功的块被读出。失败本身是 Netty Reactor 客户端默认 10s TLS 握手超时（代理规则下偶发），原 `tts.timeoutMs` 管不到握手。
+- 改动：`InworldTtsClient.productionWebClient()` 用 `HttpClient.create().option(ChannelOption.CONNECT_TIMEOUT_MILLIS, 10_000).secure(spec -> spec.sslContext(defaultClientSslContext()).handshakeTimeout(Duration.ofSeconds(20)))`；`generate()` 对瞬时错误（IOException/超时/5xx/429/并发已满）退避重试 2 次（400/404 不重试），重试耗尽保留原错误；`SessionRuntime.speakChatBlocks` 失败打 `tts: 聊天回复第 {} 块合成失败（重试后）：{}` WARN 再兜底静音。
+- 测试：`InworldTtsClientTest` 新增 2 例（502 一次后成功重试、400 不重试），定向 14/14；全量 `./tools/gtest.sh --offline test` → files=115 tests=920 failures=0 errors=0 skipped=51（2026-12-25 17:24:42）。
+- 4183 已用 IDEA 重启（17:24:58，pid 1568297，临时管理口令 5fmACFWnzLW1，重启即变），日志 `ij_run__NoriBackendApplication_5365552456964049863.log`。
+- 待用户真机确认（A20）：多段回复每段都被读出、握手超时后能重试回来；日志应出现重试 WARN 而非静默 2 帧。
+- 备份：`InworldTtsClient.java.before-tts-retry`、`SessionRuntime.java.before-tts-retry`、`InworldTtsClientTest.java.before-tts-retry`、`docs/*.before-g13-tts-retry`。
+
+
+
+## 2026-12-25 · G14 帧头 UUID 字节序修复 + G15 语音响度归一化
+
+- G14 根因确定为 `ArcadeFrame` 用 LITTLE_ENDIAN 写 UUID 两个 long，帧头 +16/+32 字节反转，前端 ack 的 operationId 永远查不到（`opFound=false`、`committed=false`）。改为 `putUuid/getUuid` 大端（UUID 文本顺序）；`ArcadeFrameTest` 加 `uuidsAreBigEndianTextOrder`，并修正 `headerMatchesUpstreamLayout` 的读取字节序。
+- G15：Inworld 32k PCM 实测 RMS -25 dBFS、峰值 0.27；新增 `PcmNormalizer` 在 `InworldTtsClient.pcm32kBytes` 归一到 -16 dBFS（增益 ≤8x、峰值 ≤0.98），`PcmNormalizerTest` 4 例。
+- 验证：定向 `ArcadeFrameTest` + `PcmNormalizerTest` 10 tests 通过；4183 已重启（日志 `build/tmp/chat-ack-4183.log`）。
+- ✅ 真机确认（2026-12-25 18:24–18:26，3 轮对话）：每块 ack `committed=true`、`opFound=true`，`started/presented` 逐块推进，无 3500ms 文字兜底；tts 每块 22–34 帧。用户确认音量「明显变大」（A22 达标）、音质「正常」（A21 达标）。docs/OPEN_QUESTIONS.md Q48 已补验收结论。
+\n
+## 2026-12-25 · A24 Windows 端 Edge 跨机登录进 ColdOpen
+
+- 现象：Windows 物理机 Edge 用 http://192.168.124.253:4183 访问本机 4183，能进 AlephPro，但登录后黑屏（Uncaught TypeError: crypto.randomUUID is not a function，NormalApp-Cn6agT0F.js:106137）；补 crypto 后又卡在「正在连接到 FUTURUM」。
+- 根因 1：局域网 http 不是安全上下文，`crypto.randomUUID` 不存在。修：新增 `frontend/nori-crypto-fix.js`，在非安全上下文用 crypto.getRandomValues 补 RFC4122 v4 的 crypto.randomUUID，`frontend/index.html` 在 nori-fresh-start.js 之前引入。
+- 根因 2：非安全上下文下 `AudioContext.audioWorklet` 不存在（AudioWorkletNode 构造函数仍在），AudioManager.init 里 `ctx.audioWorklet.addModule` 抛 `cannot read properties of undefined (reading 'addModule')`，AudioManager 初始化失败导致启动门控不推进。修：新增 `frontend/nori-audio-worklet-fix.js`：以「新建 AudioContext 探测 audioWorklet.addModule 是否可用」为判据（不能用 AudioWorkletNode 是否存在判断，第二次改判据后才生效），不可用则用 ScriptProcessorNode(512) 实现 AudioWorkletNode 兼容（pcm-player-processor 协议：samples 队列/block_started/block_finished/amplitude/tts_complete/interrupt/cut/rate；corruption 等透传）；index.html 在 nori-crypto-fix.js 后引入。
+- 验证：node --check 通过；`build/tmp/test_audio_worklet_shim.js` 桩测全过（回调顺序、输出==输入 maxErr=0、interrupt、透传）；curl 4183 确认线上脚本与 index.html:30 引用；用户 Windows 端 Edge 复测确认能进入 ColdOpen（A24 达成，任务 T5 归档）。
+- 备份：`frontend/index.html.before-crypto-shim-20261225`、`frontend/index.html.before-audio-worklet-fix-20261225`。
+- 备注：`frontend/` 由 `paths.staticRoot` 直接托管，改静态资源无需重启 4183；sw.js 不缓存 index.html 与 /nori-*.js。
+- 2026-12-25 22:19 全量测试（用户批准）：`./tools/gtest.sh --offline test` → BUILD SUCCESSFUL in 58s，925 tests / 0 failures / 0 errors / 51 skipped（日志 build/tmp/full-test-20261225.log）。

@@ -82,10 +82,9 @@
    * 值长得像邮箱时才按邮箱办，否则**放行给页面自己**。
    */
   function needsEmail(root) {
-    var input = emailInput(root);
-    if (!input) return true;
-    if (input.type === 'text') return false;
-    if ((input.placeholder || '').indexOf('任意字符') >= 0) return false;
+    // 2026-12-25 起「直接接入」不再是免登录 guest：和「接入 AlephPro」一样
+    // 输邮箱、真实 sign-in、带 cookie 进世界。发行包 shim 的访客标记
+    // （nori.local.access.v1）会在 boot 时清掉，不再区分“任意字符”形态。
     return true;
   }
 
@@ -370,10 +369,6 @@
         var email = (body.email || '').trim();
         var root = gate();
         var anchor = root ? submitButton(root) : null;
-        // 「任意字符」模式下值不是邮箱 ⇒ 原样交回页面（不冒充失败，也不强加邮箱校验）
-        if (root && !needsEmail(root) && email && !RE.test(email)) {
-          return orig.apply(this, arguments);
-        }
         clearError();
         if (!RE.test(email)) {
           showError(anchor, ERR.email_invalid);
@@ -406,13 +401,9 @@
     if (!input) return;            // 验证码那一步（如果出现）放行
     var email = (input.value || '').trim();
     if (!email) return;                       // 空值交给页面自己处理
-    if (!needsEmail(root) && !RE.test(email)) {
-      // 「任意字符即可接入」模式且值不是邮箱 ⇒ **不拦**，让发行包自己的 submit 处理
-      // （它会设访客标记并 reload）。我们在这里 preventDefault 会把它彻底堵死。
-      return;
-    }
     e.preventDefault();
     e.stopPropagation();
+    e.stopImmediatePropagation();
     clearError();
     if (!RE.test(email)) {
       showError(submitButton(root), ERR.email_invalid);
@@ -491,6 +482,15 @@
   function boot() {
     if (logging) return;
     logging = true;
+    // 发行包 shim 在 document 捕获阶段拦 submit（stopImmediatePropagation）走假访客；
+    // 必须挂到 window 捕获阶段更早一步，否则永远轮不到这里。
+    if (!window.__noriAlephSubmitHooked) {
+      window.__noriAlephSubmitHooked = true;
+      window.addEventListener('submit', onSubmitCapture, true);
+    }
+    // 清掉旧版“直接接入”留下的访客标记：不清的话发行包 shim 会继续伪造
+    // get-session，真实登录后的 cookie 反而不被看见。
+    try { sessionStorage.removeItem('nori.local.access.v1'); } catch (e) { /* 隐私模式等 */ }
     hookFetch();
     patch();
     // 入场动画期间节点会反复重建 ⇒ 跟着改。

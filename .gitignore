@@ -78,3 +78,10 @@ tools/golden/node_modules/
 !/frontend/README.md
 !/frontend/.gitkeep
 
+# ── 本地生成物 / 备份（2026-12-25 起不入库）──────────────────────────
+# 备份是改文件前的本地留档（铁律 6），不进版本库；IDEA 检查结果与构建输出同理。
+*.before-*
+/bin/
+/.xml
+/.descriptions.xml
+

@@ -13,7 +13,9 @@ import java.util.List;
 import java.util.Map;
 import net.siniplise.noriosbackend.app.SessionRuntime;
 import net.siniplise.noriosbackend.config.ConfigLoader;
+import net.siniplise.noriosbackend.save.AccountStore;
 import net.siniplise.noriosbackend.obs.logging.Critical;
+import net.siniplise.noriosbackend.persona.PersonaService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
@@ -57,15 +59,21 @@ public class AdminOpsController {
 
     private final ConfigLoader.Loaded loaded;
     private final ObjectProvider<SessionRuntime> sessionProvider;
+    private final ObjectProvider<AccountStore> storeProvider;
+    private final ObjectProvider<PersonaService> personaProvider;
     private final java.net.http.HttpClient http = java.net.http.HttpClient.newBuilder()
             .connectTimeout(java.time.Duration.ofMillis(600))
             .followRedirects(java.net.http.HttpClient.Redirect.NEVER)
             .build();
 
     public AdminOpsController(ObjectProvider<ConfigLoader.Loaded> configProvider,
-                              ObjectProvider<SessionRuntime> sessionProvider) {
+                              ObjectProvider<SessionRuntime> sessionProvider,
+                              ObjectProvider<AccountStore> storeProvider,
+                              ObjectProvider<PersonaService> personaProvider) {
         this.loaded = configProvider.getIfAvailable(ConfigLoader::load);
         this.sessionProvider = sessionProvider;
+        this.storeProvider = storeProvider;
+        this.personaProvider = personaProvider;
     }
 
     /** 请求体；{@code confirm} 必须是 {@code YES}。 */
@@ -100,11 +108,12 @@ public class AdminOpsController {
             return switch (action == null ? "" : action) {
                 case "archive" -> archive();
                 case "reset-memory" -> resetMemory();
+                case "erase-world" -> eraseWorld();
                 case "reset-facts" -> resetFacts();
                 case "reset-coldopen" -> resetColdOpen();
                 case "reset-scriptstate" -> resetScriptState();
                 default -> new OpResult(false, action, "不认识的动作：" + action,
-                        List.of("可用：archive / reset-memory / reset-facts / reset-coldopen / reset-scriptstate"));
+                        List.of("可用：archive / reset-memory / erase-world / reset-facts / reset-coldopen / reset-scriptstate"));
             };
         } catch (RuntimeException e) {
             log.error(Critical.CRITICAL, "admin: 运维动作 {} 失败", action, e);
@@ -114,34 +123,94 @@ public class AdminOpsController {
 
     // ── 动作 ───────────────────────────────────────────────────────────────
 
-    /** 归档：把状态与记忆 md 复制到 {@code _bak/<时间戳>/}。**不删任何东西**。 */
+    /** 归档：把当前活动账号的人格状态与存档复制到 {@code _bak/<时间戳>/}。**不删任何东西**。 */
     private OpResult archive() {
+        SessionRuntime session = sessionProvider.getIfAvailable();
+        AccountStore store = storeProvider.getIfAvailable();
+        if (session == null || store == null) {
+            return new OpResult(false, "archive", "会话或账号存储没起来，没法归档", List.of());
+        }
+        String uuid = session.activeAccount();
+        if (uuid == null) {
+            return new OpResult(false, "archive", "当前没有活动账号；归档按账号进行，请先登录", List.of());
+        }
         Path dir = backupDir();
         List<String> details = new ArrayList<>();
-        copyIfExists(stateFile(), dir.resolve("nori_llm_state.json"), details);
-        copyIfExists(memoryMd(), dir.resolve("nori_memory.md"), details);
-        log.info("admin: 归档完成 → {}", dir);
+        copyIfExists(store.personaStateFile(uuid), dir.resolve("persona-state.json"), details);
+        copyIfExists(store.dirOf(uuid).resolve("save.json"), dir.resolve("save.json"), details);
+        details.add("账号：" + uuid);
+        log.info("admin: 归档账号 {} 完成 → {}", uuid, dir);
         return new OpResult(true, "archive", "已归档到 " + dir, details);
     }
 
-    /** 重置记忆：先归档，再 POST /reset（清空记忆并重装档初记忆）。 */
+    /**
+     * 重置记忆：只重置**当前活动账号**的人格（记忆 / 情绪 / 印象卡），世界存档保留。
+     *
+     * <p>账户时代人格在 {@code accounts/<uuid>/persona/state.json}，不再是 25503 的全局
+     * {@code nori_llm_state.json}；所以这里先归档当前账号的人格文件，再走
+     * {@link SessionRuntime#resetPersona(String)}。没有活动账号时不动手 —— 否则会把
+     * 「上一个账号」或「共享全局文件」当成目标，这正是手改全局文件时代留下的坑。
+     */
     private OpResult resetMemory() {
-        Path dir = backupDir();
-        copyIfExists(stateFile(), dir.resolve("nori_llm_state.json"), new ArrayList<>());
-        copyIfExists(memoryMd(), dir.resolve("nori_memory.md"), new ArrayList<>());
-
-        JsonNode resp = post("/reset", Map.of());
-        Long memories = null;
-        JsonNode health = get("/health");
-        if (health != null && health.get("memories") != null && health.get("memories").isNumber()) {
-            memories = health.get("memories").asLong();
+        SessionRuntime session = sessionProvider.getIfAvailable();
+        AccountStore store = storeProvider.getIfAvailable();
+        if (session == null || store == null) {
+            return new OpResult(false, "reset-memory", "会话或账号存储没起来，没法重置记忆", List.of());
         }
-        log.info("admin: 重置记忆完成（备份 {}，memories={}）", dir.getFileName(), memories);
+        String uuid = session.activeAccount();
+        if (uuid == null) {
+            return new OpResult(false, "reset-memory",
+                    "当前没有活动账号；记忆归账号，请先在游戏里登录再重置", List.of());
+        }
+        Path dir = backupDir();
         List<String> details = new ArrayList<>();
+        copyIfExists(store.personaStateFile(uuid), dir.resolve("persona-state.json"), details);
+        copyIfExists(store.dirOf(uuid).resolve("save.json"), dir.resolve("save.json"), details);
+        try {
+            boolean done = session.resetPersona("admin reset-memory")
+                    .get(5, java.util.concurrent.TimeUnit.SECONDS);
+            if (!done) {
+                return new OpResult(false, "reset-memory", "重置时账号已退出，没有执行", details);
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return new OpResult(false, "reset-memory", "重置被中断", details);
+        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException e) {
+            return new OpResult(false, "reset-memory", "重置失败：" + e, details);
+        }
+        log.info("admin: 重置账号 {} 的记忆完成（备份 {}）", uuid, dir.getFileName());
         details.add("备份：" + dir);
-        details.add("memories 现在 " + (memories == null ? "?" : memories) + " 条");
-        return new OpResult(resp != null, "reset-memory",
-                resp != null ? "记忆已重置" : "人格服务没响应 /reset", details);
+        details.add("账号：" + uuid);
+        details.add("人格：记忆 / 情绪 / 印象卡已重置（世界存档保留）");
+        return new OpResult(true, "reset-memory", "当前账号的记忆已重置", details);
+    }
+
+    /**
+     * 抹除当前活动账号的世界与人格（与游戏内「重置系统」同一动作，不可恢复）。
+     *
+     * <p>按「抹除不保留备份」的定案直接删；管理页仍需输入确认口令，属于排障用的重手段。
+     */
+    private OpResult eraseWorld() {
+        SessionRuntime session = sessionProvider.getIfAvailable();
+        if (session == null) {
+            return new OpResult(false, "erase-world", "会话没起来", List.of());
+        }
+        String uuid = session.activeAccount();
+        if (uuid == null) {
+            return new OpResult(false, "erase-world", "当前没有活动账号，请先登录", List.of());
+        }
+        try {
+            String worldId = session.eraseWorld("admin erase-world")
+                    .get(10, java.util.concurrent.TimeUnit.SECONDS);
+            log.warn(Critical.CRITICAL, "admin: 已抹除账号 {} 的世界与人格 → {}", uuid, worldId);
+            return new OpResult(true, "erase-world", "世界与人格已抹除，无法恢复",
+                    List.of("账号：" + uuid, "worldId：" + worldId, "worldEpoch 已 +1"));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return new OpResult(false, "erase-world", "抹除被中断", List.of());
+        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException e) {
+            return new OpResult(false, "erase-world", "抹除失败：" + e, List.of());
+        }
     }
 
     /**
@@ -152,60 +221,65 @@ public class AdminOpsController {
      * 强类型往返会把它们**静默丢掉**。
      */
     private OpResult resetFacts() {
-        Path file = stateFile();
-        if (!Files.isRegularFile(file)) {
-            return new OpResult(false, "reset-facts", "找不到状态文件：" + file, List.of());
+        SessionRuntime session = sessionProvider.getIfAvailable();
+        AccountStore store = storeProvider.getIfAvailable();
+        PersonaService persona = personaProvider.getIfAvailable();
+        if (session == null || store == null || persona == null) {
+            return new OpResult(false, "reset-facts", "会话、账号存储或人格服务没起来，没法重置 fact", List.of());
+        }
+        String uuid = session.activeAccount();
+        if (uuid == null) {
+            return new OpResult(false, "reset-facts",
+                    "当前没有活动账号；事实归账号，请先在游戏里登录再重置", List.of());
         }
         Path dir = backupDir();
-        copyIfExists(file, dir.resolve("nori_llm_state.json"), new ArrayList<>());
-
-        String raw;
-        try {
-            raw = Files.readString(file, StandardCharsets.UTF_8);
-        } catch (IOException e) {
-            return new OpResult(false, "reset-facts", "读不出状态文件：" + e.getMessage(), List.of());
-        }
-        JsonNode parsed = MAPPER.readTree(raw);
-        if (!parsed.isObject()) {
-            return new OpResult(false, "reset-facts", "状态文件根节点不是对象，拒绝改写", List.of());
-        }
-        ObjectNode state = (ObjectNode) parsed;
-        int memoriesBefore = state.at("/memories").isArray() ? state.at("/memories").size() : 0;
-        int factsBefore = state.at("/facts").isArray() ? state.at("/facts").size() : 0;
-        state.set("facts", MAPPER.createArrayNode());
-
-        String out = MAPPER.writeValueAsString(state);
-        if (!writeVerified(file, out, memoriesBefore)) {
-            return new OpResult(false, "reset-facts",
-                    "写后校验失败（记忆条数变了或文件为空），原文件未改", List.of());
-        }
-        // 运行中的服务还持有旧 facts：让它重读
-        JsonNode reload = post("/reload", Map.of());
-        log.info("admin: 重置 facts 完成 {} → 0（记忆保留 {}，reload={}）",
-                factsBefore, memoriesBefore, reload != null);
         List<String> details = new ArrayList<>();
-        details.add("facts：" + factsBefore + " → 0");
-        details.add("记忆卡保留：" + memoriesBefore + " 条");
-        details.add("备份：" + dir);
-        details.add(reload != null ? "已通知人格服务重载" : "重载请求未成功（重启后也会生效）");
-        return new OpResult(true, "reset-facts", "长期事实已清空", details);
+        copyIfExists(store.personaStateFile(uuid), dir.resolve("persona-state.json"), details);
+        copyIfExists(store.dirOf(uuid).resolve("save.json"), dir.resolve("save.json"), details);
+        int[] counts = persona.clearFacts();
+        details.add("账号：" + uuid);
+        details.add("人格长期事实：" + counts[0] + " → 0");
+        details.add("记忆卡保留：" + counts[1] + " 条");
+        try {
+            session.resetWorld("admin reset-facts").get(5, java.util.concurrent.TimeUnit.SECONDS);
+            details.add("内存世界：facts / 台词闸门 / 事实投影已清空");
+            details.add("备份：" + dir);
+            log.info("admin: 重置账号 {} 的 facts 完成（人格 {} → 0，记忆保留 {}）",
+                    uuid, counts[0], counts[1]);
+            return new OpResult(true, "reset-facts", "长期事实已清空", details);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return new OpResult(false, "reset-facts", "人格事实已清空，但内存世界重置被中断", details);
+        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException e) {
+            return new OpResult(false, "reset-facts",
+                    "人格事实已清空，但内存世界重置失败：" + e, details);
+        }
     }
 
-    /** 重置 coldopen：剧情幕切回 1 + 清台词闸门（她按冷开场重新说话，记忆不删）。 */
+    /** 重置 coldopen：当前账号的幕次切回 1 + 清台词闸门（记忆不删）。 */
     private OpResult resetColdOpen() {
-        Path dir = backupDir();
-        copyIfExists(stateFile(), dir.resolve("nori_llm_state.json"), new ArrayList<>());
-
-        JsonNode act = post("/act", Map.of("act", 1));
-        List<String> details = new ArrayList<>();
-        details.add("备份：" + dir);
-        if (act != null) {
-            details.add("幕次 " + textOf(act, "prev") + " → " + textOf(act, "act"));
-        } else {
-            details.add("幕次切换未成功（人格服务没响应）");
+        SessionRuntime session = sessionProvider.getIfAvailable();
+        AccountStore store = storeProvider.getIfAvailable();
+        PersonaService persona = personaProvider.getIfAvailable();
+        if (session == null || store == null || persona == null) {
+            return new OpResult(false, "reset-coldopen", "会话、账号存储或人格服务没起来，没法重置 coldopen", List.of());
         }
+        String uuid = session.activeAccount();
+        if (uuid == null) {
+            return new OpResult(false, "reset-coldopen",
+                    "当前没有活动账号；幕次归账号，请先在游戏里登录再重置", List.of());
+        }
+        Path dir = backupDir();
+        List<String> details = new ArrayList<>();
+        copyIfExists(store.personaStateFile(uuid), dir.resolve("persona-state.json"), details);
+        copyIfExists(store.dirOf(uuid).resolve("save.json"), dir.resolve("save.json"), details);
+        details.add("账号：" + uuid);
+        int[] act = persona.setAct(1);
+        details.add("幕次 " + act[0] + " → " + act[1]);
         int cleared = clearScriptGates();
         details.add("台词闸门：" + cleared + " 个 beat 重新可触发");
+        details.add("备份：" + dir);
+        log.info("admin: 重置账号 {} 的 coldopen 完成（幕次 {} → 1）", uuid, act[0]);
         return new OpResult(true, "reset-coldopen", "已回到冷开场", details);
     }
 
@@ -303,53 +377,6 @@ public class AdminOpsController {
         }
     }
 
-    // ── 人格服务小工具 ─────────────────────────────────────────────────────
-
-    private String base() {
-        String u = loaded.config().upstreams().persona();
-        return (u == null || u.isBlank()) ? "http://127.0.0.1:25503" : u.replaceAll("/+$", "");
-    }
-
-    private JsonNode get(String path) {
-        try {
-            var req = java.net.http.HttpRequest.newBuilder(URI.create(base() + path))
-                    .timeout(java.time.Duration.ofMillis(3000))
-                    .GET()
-                    .build();
-            var resp = http.send(req, java.net.http.HttpResponse.BodyHandlers.ofString());
-            return resp.statusCode() >= 400 ? null : MAPPER.readTree(resp.body());
-        } catch (IOException | InterruptedException | RuntimeException e) {
-            if (e instanceof InterruptedException) {
-                Thread.currentThread().interrupt();
-            }
-            log.debug("admin: GET {} 失败: {}", path, e.toString());
-            return null;
-        }
-    }
-
-    private JsonNode post(String path, Map<String, Object> body) {
-        try {
-            String json = MAPPER.writeValueAsString(body == null ? Map.of() : body);
-            var req = java.net.http.HttpRequest.newBuilder(URI.create(base() + path))
-                    .timeout(java.time.Duration.ofSeconds(20))
-                    .header("content-type", "application/json; charset=utf-8")
-                    .POST(java.net.http.HttpRequest.BodyPublishers.ofString(json, StandardCharsets.UTF_8))
-                    .build();
-            var resp = http.send(req, java.net.http.HttpResponse.BodyHandlers.ofString());
-            if (resp.statusCode() >= 400) {
-                log.warn("admin: POST {} 被拒 http {}", path, resp.statusCode());
-                return null;
-            }
-            return MAPPER.readTree(resp.body());
-        } catch (IOException | InterruptedException | RuntimeException e) {
-            if (e instanceof InterruptedException) {
-                Thread.currentThread().interrupt();
-            }
-            log.warn("admin: POST {} 失败: {}", path, e.toString());
-            return null;
-        }
-    }
-
     private static String textOf(JsonNode node, String field) {
         JsonNode v = node.get(field);
         return (v == null || v.isNull()) ? "?" : v.toString();
@@ -379,10 +406,11 @@ public class AdminOpsController {
 
     static List<OpInfo> catalog() {
         return List.of(
-                new OpInfo("archive", "归档", "把状态与记忆 md 复制到 _bak/<时间戳>/，不删任何东西", false),
-                new OpInfo("reset-memory", "重置记忆", "清空记忆并重装档初记忆（会先自动归档）", true),
-                new OpInfo("reset-facts", "重置 fact", "只清长期事实列表，记忆卡保留", true),
-                new OpInfo("reset-coldopen", "重置 coldopen", "幕次切回 1 + 清台词闸门，她按开场重说（记忆不删）", true),
+                new OpInfo("archive", "归档", "把当前活动账号的人格状态与存档复制到 _bak/<时间戳>/，不删任何东西", false),
+                new OpInfo("reset-memory", "重置记忆", "重置当前活动账号的人格（记忆/情绪/印象卡），世界存档保留，会先自动归档", true),
+                new OpInfo("erase-world", "抹除世界", "抹除当前活动账号的世界与人格并推进 epoch，不可恢复（游戏内重置系统同一动作）", true),
+                new OpInfo("reset-facts", "重置 fact", "清当前活动账号的人格长期事实与世界 facts/台词闸门，记忆卡保留", true),
+                new OpInfo("reset-coldopen", "重置 coldopen", "当前活动账号的幕次切回 1 + 清台词闸门，她按开场重说（记忆不删）", true),
                 new OpInfo("reset-scriptstate", "重置台词闸门", "只清一次性台词闸门，不动幕次与记忆", true));
     }
 
