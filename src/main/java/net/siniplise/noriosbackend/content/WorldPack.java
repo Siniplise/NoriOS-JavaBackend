@@ -440,6 +440,12 @@ public final class WorldPack {
         if (key != null && key.isString() && !key.asString().isEmpty()) {
             art.put("_lookup", key.asString());
         }
+        // browser_pages 的 aliases 同样不进通道，但 ArtifactStore 要拿它做查找键：
+        // 有的页（特别是 drive 的 file 页面）只登记了 https，用户从 http 页点过去要能命中。
+        JsonNode aliases = node.get("aliases");
+        if (aliases != null && aliases.isArray() && !aliases.isEmpty()) {
+            art.set("_aliases", aliases);
+        }
         acc.rawByType.computeIfAbsent(type, k -> new ArrayList<>()).add(art);
     }
 

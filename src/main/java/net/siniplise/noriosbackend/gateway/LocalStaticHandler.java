@@ -60,7 +60,9 @@ public class LocalStaticHandler {
             "woff", "woff2", "ttf", "otf", "eot",
             "m4a", "mp3", "wav", "ogg", "opus", "flac", "webm", "mp4",
             "glb", "gltf", "bin", "moc3", "model3", "physics3", "pose3", "cdi3",
-            "txt", "xml", "wasm", "csv", "atlas", "skel", "mtn");
+            "txt", "xml", "wasm", "csv", "atlas", "skel", "mtn",
+            // 剧情里的论文/文件（/webAssets/docs/*.pdf）由游戏内文件预览直链打开
+            "pdf");
 
     private final Path root;
 
@@ -429,6 +431,7 @@ public class LocalStaticHandler {
             case "flac" -> MediaType.parseMediaType("audio/flac");
             case "mp4" -> MediaType.parseMediaType("video/mp4");
             case "webm" -> MediaType.parseMediaType("video/webm");
+            case "pdf" -> MediaType.APPLICATION_PDF;
             case "wasm" -> MediaType.parseMediaType("application/wasm");
             case "glb" -> MediaType.parseMediaType("model/gltf-binary");
             case "gltf" -> MediaType.parseMediaType("model/gltf+json");

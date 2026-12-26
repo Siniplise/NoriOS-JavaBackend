@@ -263,4 +263,129 @@ class LocalArcadeWebSocketArtifactsTest {
         assertThat(facts).isNotNull();
         assertThat(facts.path("arg.cult_truth").asBoolean()).isTrue();
     }
+
+    // ── G19：signal 解锁批次按世界包时间轴，不按墙钟 ─────────────────
+
+    /** 世界里 signal 时间轴在 2026-09-26，墙钟已是 2026-12-26；按 now 当批次会把死信/附件全放出来。 */
+    private static final String G19_PACK = """
+            {
+              "world_id": "test-world",
+              "signal_thread_artifacts": [
+                {"id": "thread.daniel", "type": "signal_thread",
+                 "data": {"thread_id": "daniel", "title": "Daniel"}, "surfacedAt": 1000}
+              ],
+              "signal_message_artifacts": [
+                {"id": "msg.daniel.1", "type": "signal_message",
+                 "data": {"thread_id": "daniel", "message_id": "m1", "body_md": "在吗"}, "surfacedAt": 1000},
+                {"id": "signal.daniel.dm1", "type": "signal_message",
+                 "data": {"thread_id": "daniel", "message_id": "dm1", "body_md": "本账户已转为 OpenFlaw 托管"}, "surfacedAt": 9000000},
+                {"id": "signal.daniel.file", "type": "signal_message",
+                 "data": {"thread_id": "daniel", "message_id": "file", "kind": "file", "body_md": ""}, "surfacedAt": 9100000}
+              ]
+            }
+            """;
+
+    private static List<String> signalMessageIds(Path dir, Set<String> facts) throws Exception {
+        Path file = dir.resolve("g19_pack.json");
+        Files.writeString(file, G19_PACK);
+        LocalArcadeWebSocket ws = new LocalArcadeWebSocket();
+        ws.attachArtifacts(new net.siniplise.noriosbackend.content.WorldPack(file));
+        ws.resetFacts(facts);
+        List<String> out = new ArrayList<>();
+        ws.handleEvent(json("""
+                {"type":"event","channel":"manifold.artifacts.request","cartridgeId":"manifold.web",
+                 "requestId":"r-g19","payload":{"artifactType":"signal_message"}}
+                """), out::add);
+        List<String> ids = new ArrayList<>();
+        for (JsonNode a : json(out.get(0)).path("payload").path("artifacts")) {
+            ids.add(a.path("id").asString());
+        }
+        return ids;
+    }
+
+    @Test
+    @DisplayName("G19：登录只放出批次内消息；死信要 daniel.deadman.delivered，附件要 daniel.evidence_unlocked")
+    void signalBatchUsesPackTimelineNotWallClock(@TempDir Path dir) throws Exception {
+        // 批次 = 最小 surfacedAt(1000) + 5 分钟 = 301000；dm1(9000000) 不在批内
+        assertThat(signalMessageIds(dir, Set.of("signal_daniel.unlocked")))
+                .contains("msg.daniel.1")
+                .doesNotContain("signal.daniel.dm1", "signal.daniel.file");
+
+        // 死信只认 daniel.deadman.delivered，且只放 dm1（不放同线程其它晚到消息）
+        assertThat(signalMessageIds(dir, Set.of("signal_daniel.unlocked", "daniel.deadman.delivered")))
+                .contains("msg.daniel.1", "signal.daniel.dm1")
+                .doesNotContain("signal.daniel.file");
+
+        // 核验通过后丹尼尔线程的托付附件可见
+        assertThat(signalMessageIds(dir, Set.of("signal_daniel.unlocked", "daniel.evidence_unlocked")))
+                .contains("signal.daniel.file");
+    }
+
+    // ── G22：读档/登出/换账号后 facts 投影必须进 manifold.web 的 state ─────────
+
+    private static JsonNode manifoldFacts(JsonNode wj) {
+        for (JsonNode mounted : wj.path("world").path("mountedCartridges")) {
+            if ("manifold.web".equals(mounted.path("cartridgeId").asString())) {
+                return mounted.path("runtimes").path(0).path("state").path("facts");
+            }
+        }
+        return null;
+    }
+
+    @Test
+    @DisplayName("G22：resetFacts 把读档的 facts 一起写进 manifold.web 快照（不等 syncFacts）")
+    void resetFactsProjectsIntoWorldSnapshot() {
+        LocalArcadeWebSocket ws = new LocalArcadeWebSocket();
+        ws.outboxes.add(s -> { });
+        ws.resetFacts(Set.of("system.repaired", "mail.help.read"));
+
+        JsonNode facts = manifoldFacts(ws.worldJoined("grant-1"));
+        assertThat(facts).isNotNull();
+        assertThat(facts.path("system.repaired").asBoolean()).isTrue();
+        assertThat(facts.path("mail.help.read").asBoolean()).isTrue();
+    }
+
+    @Test
+    @DisplayName("G22：knownFacts 已是新集合但 state 还是空的，syncFacts 仍把 facts 补进 state")
+    void syncFactsRepairsStaleStateEvenWhenKnownFactsMatch() throws Exception {
+        LocalArcadeWebSocket ws = new LocalArcadeWebSocket();
+        List<String> broadcasts = new ArrayList<>();
+        ws.outboxes.add(broadcasts::add);
+        ws.resetFacts(Set.of());
+
+        // 模拟旧行为留下的错位：knownFacts 已是 73 条，state.facts 还是空的。
+        java.lang.reflect.Field kf = LocalArcadeWebSocket.class.getDeclaredField("knownFacts");
+        kf.setAccessible(true);
+        kf.set(ws, Set.of("system.repaired"));
+
+        ws.syncFacts(Set.of("system.repaired"));
+
+        assertThat(broadcasts).as("state 与 knownFacts 错开时要真的补发 transition").isNotEmpty();
+        JsonNode facts = manifoldFacts(ws.worldJoined("grant-1"));
+        assertThat(facts.path("system.repaired").asBoolean()).isTrue();
+    }
+
+    @Test
+    @DisplayName("G22：resetFacts 会广播一份新 facts 的 transition（WS 先连上、openWorld 后完成也不丢）")
+    void resetFactsBroadcastsTransition() throws Exception {
+        LocalArcadeWebSocket ws = new LocalArcadeWebSocket();
+        List<String> broadcasts = new ArrayList<>();
+        ws.outboxes.add(broadcasts::add);
+
+        ws.resetFacts(Set.of("system.repaired", "mail.help.read"));
+
+        JsonNode transition = null;
+        for (String frame : broadcasts) {
+            JsonNode node = json(frame);
+            if ("runtime_transition".equals(node.path("type").asString())) {
+                transition = node;
+                break;
+            }
+        }
+        assertThat(transition).as("resetFacts 后要广播 runtime_transition").isNotNull();
+        String text = transition.toString();
+        assertThat(text).contains("system.repaired").contains("mail.help.read");
+        JsonNode facts = manifoldFacts(ws.worldJoined("grant-1"));
+        assertThat(facts.path("system.repaired").asBoolean()).isTrue();
+    }
 }

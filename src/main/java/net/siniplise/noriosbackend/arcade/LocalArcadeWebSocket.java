@@ -273,6 +273,18 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
         knownFacts = facts == null
                 ? java.util.Set.of()
                 : java.util.Collections.unmodifiableSet(new java.util.LinkedHashSet<>(facts));
+        // G22：读档/登出/换账号后，manifold.web 的 state 必须一起回到出生形状再写进新 facts。
+        // 以前这里只换了 knownFacts（单例 WS 上的副本），state.facts 还是旧的/空的：
+        // world_joined 给前端的快照就是空 facts → 世界停在初始（管理页却有 73 条）；
+        // 而 syncFacts 比对 knownFacts 会早退，再也不补，刷新多少次都没用。
+        // G22-step2：先摆成「出生形状、facts 为空」的卡带，再让 syncFacts 把新 facts 当作一次
+        // 真实变化广播出去（transition + fence + invalidated）。若只重建 state 不广播，而 WS 已在
+        // openWorld 完成前连上（world_joined 带的是旧/空 facts，见 open_my_web_world 注释），
+        // 前端就停在旧快照，直到某次重连才恢复。
+        mounted.clear();
+        mounted.put("manifold.web", CartridgeRuntime.stateless("manifold.web", manifoldState(Set.of())));
+        mounted.put("chat", CartridgeRuntime.of(new ChatEngine()));
+        syncFacts(knownFacts);
         log.info("arcade: facts 投影已重置（{} 条）", knownFacts.size());
     }
 
@@ -492,6 +504,9 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
             case "manifold.chip.status" -> reply.accept(
                     eventFrame("manifold.chip.status.result", cartridgeId, requestId, chipStatus())
                             .toString());
+            case "manifold.bounty.submit" -> reply.accept(
+                    eventFrame("manifold.bounty.submit.result", cartridgeId, requestId,
+                            bountySubmit(payload)).toString());
             default -> {
                 // 上行 fact（剧情推进靠它）。多数 channel 上游也不回执，所以不回。
                 // 但必须留日志：否则"剧情不动"时无从判断是前端没发还是我们没接。
@@ -522,7 +537,7 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
         long now = System.currentTimeMillis();
         for (JsonNode artifact : list) {
             if (visibleArtifact(type, artifact, now)) {
-                arr.add(sealedArtifact(type, artifact));
+                arr.add(withBountyMark(sealedArtifact(type, artifact)));
             }
         }
         root.put("ok", true);
@@ -779,13 +794,24 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
                 if (!knownFacts.contains(SIGNAL_UNLOCKED_FACT)) {
                     return false;
                 }
-                long batch = this.signalUnlockBatch;
+                // 解锁批次 = 包里 signal 工件的最小 surfacedAt + 5 分钟（WorldPack.sigUnlockBatch，
+                // 照 Node 版 SIG_UNLOCK_BATCH）。不能取「登录那一刻的 now」——会把丹尼尔死信、
+                // OpenFlaw 托管、托付附件等更晚的消息一起放出来（G19）。
+                long batch = this.worldPack == null ? 0L : this.worldPack.sigUnlockBatch();
                 if (batch > 0 && surfacedAt > 0 && surfacedAt <= batch) {
                     return true;
                 }
+                // 核验通过后，丹尼尔线程里托付的附件立即可见（Node 版 daniel.evidence_unlocked 分支）。
                 if ("signal_message".equals(type)
-                        && knownFacts.contains("daniel.deadman.delivered")
+                        && knownFacts.contains("daniel.evidence_unlocked")
                         && "daniel".equals(a.path("data").path("thread_id").asString(""))) {
+                    return true;
+                }
+                // 丹尼尔的死信 dm1：官方与 daniel.deadman.delivered 同一刻出现（Node 版
+                // SIGNAL_MSG_FACT 只认这一条，不按 thread 放宽）。
+                if ("signal_message".equals(type)
+                        && "signal.daniel.dm1".equals(id)
+                        && knownFacts.contains("daniel.deadman.delivered")) {
                     return true;
                 }
                 return false;
@@ -925,7 +951,7 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
             return root;
         }
         root.put("ok", true);
-        root.set("artifact", artifact);
+        root.set("artifact", withBountyMark(artifact));
         return root;
     }
 
@@ -959,6 +985,13 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
                 root.put("error", "payload.factId is required");
                 return root;
             }
+            // 【G18】前端走的是 manifold.command.request（event 帧），不经 observeUpstreamFrame，
+            // 只在上面 ack 一句"queued" 是不会记账的 —— 存档里永远没有这个 fact，
+            // 于是「下载」目录里看不到刚下载的论文。这里直接交给会话记账：
+            // onFactInLoop 会 emit fact、推 StoryBeats，并经 syncFacts 广播刷新工件可见性。
+            if (observer != null) {
+                observer.acceptServerFact(factId);
+            }
             root.put("ok", true);
             root.putObject("result").put("queued", true);
             return root;
@@ -986,6 +1019,149 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
         root.put("ok", false);
         root.put("error", "local backend does not implement command: " + command);
         return root;
+    }
+
+    // ── 省钱喵（bounty）：提交页面/文件 → dirt 事实 + 可提交标记 ──────────────
+
+    /** 省钱喵可提交的网页：url 含关键字 → dirt 事实（Node 版 BOUNTY_MATERIAL / Rust bounty_submit）。 */
+    private static final String[][] BOUNTY_URL_FACTS = {
+        {"frank_mercer48", "dirt.frank"},
+        {"mags_cole", "dirt.maggie"},
+        {"jackwhite", "dirt.jack"},
+    };
+
+    /** 省钱喵可提交的 PDF：file 工件 id / display_path 关键字 → dirt 事实。 */
+    private static final String[][] BOUNTY_FILE_FACTS = {
+        {"daniel_retraction", "dirt.daniel"},
+        {"撤稿往来", "dirt.daniel"},
+        {"hanyue_consent", "dirt.hanyue_ssh"},
+        {"deep-dive-consent", "dirt.hanyue_ssh"},
+        {"futurum_aleph_obs", "dirt.futurum_aleph_obs"},
+        {"aleph-obs", "dirt.futurum_aleph_obs"},
+    };
+
+    /** 省钱喵可识别的页面标记（Node 版 MARK_DIV 原文）：页内脚本见到它就上报「可提交」。 */
+    private static final String BOUNTY_MARK = "<div data-arcade-submit id=\"arcade-bounty-slot\" "
+            + "style=\"min-height:52vh;display:flex;align-items:center;justify-content:center;margin:24px 0;"
+            + "border:1px dashed #c9d3e2;border-radius:12px;color:#7b8798;"
+            + "font:14px/1.8 system-ui,-apple-system,sans-serif\">"
+            + "这里有可兑换的优惠凭据 · 省钱喵可识别</div>";
+
+    /** 省钱喵标记关键字（Node 版 BOUNTY_MATERIAL）。 */
+    private static final String[] BOUNTY_MATERIAL = {
+        "frank_mercer48", "mags_cole", "daniel_retraction", "撤稿往来",
+        "futurum_aleph_obs", "aleph-obs", "hanyue_consent", "deep-dive-consent",
+    };
+
+    /**
+     * `manifold.bounty.submit`：省钱喵提交页面/文件 → 发 dirt 事实（Rust `bounty_submit` 语义）。
+     * 门控：knownFacts 里没有 `bounty.ext_installed` 时一律不认（玩家还没装扩展）。
+     */
+    private ObjectNode bountySubmit(JsonNode payload) {
+        ObjectNode root = MAPPER.createObjectNode();
+        if (!knownFacts.contains("bounty.ext_installed")) {
+            root.put("ok", false);
+            return root;
+        }
+        JsonNode p = payload == null ? MAPPER.createObjectNode() : payload;
+        String fileId = p.path("fileId").asString("").trim();
+        String url = p.path("url").asString("").trim().toLowerCase();
+        String fact = null;
+        if (!fileId.isEmpty()) {
+            fact = bountyFileFact(fileId);
+        }
+        if (fact == null && !url.isEmpty() && bountyPageKnown(url)) {
+            for (String[] g : BOUNTY_URL_FACTS) {
+                if (url.contains(g[0])) {
+                    fact = g[1];
+                    break;
+                }
+            }
+        }
+        if (fact == null) {
+            root.put("ok", false);
+            return root;
+        }
+        if (observer != null && !knownFacts.contains(fact)) {
+            observer.acceptServerFact(fact);
+        }
+        root.put("ok", true);
+        root.put("fact", fact);
+        log.info("arcade: 省钱喵提交 → {}（{}）", fact, fileId.isEmpty() ? url : fileId);
+        return root;
+    }
+
+    /** fileId 按 file 工件的 id / display_path 匹配 dirt 事实（大小写不敏感）。 */
+    private String bountyFileFact(String fileId) {
+        String hay = fileId.toLowerCase();
+        for (JsonNode artifact : store().list("file", null)) {
+            String id = artifact.path("id").asString("");
+            String path = artifact.path("data").path("display_path").asString("");
+            String name = path.contains("/") ? path.substring(path.lastIndexOf('/') + 1) : path;
+            if (id.equalsIgnoreCase(fileId) || path.equalsIgnoreCase(fileId) || name.equalsIgnoreCase(fileId)
+                    || hay.contains(id.toLowerCase())) {
+                for (String[] g : BOUNTY_FILE_FACTS) {
+                    if (id.toLowerCase().contains(g[0])) {
+                        return g[1];
+                    }
+                }
+            }
+        }
+        for (String[] g : BOUNTY_FILE_FACTS) {
+            if (hay.contains(g[0])) {
+                return g[1];
+            }
+        }
+        return null;
+    }
+
+    /** url 必须对应世界包里真实存在的 browser_page（去尾斜杠、大小写不敏感；Rust 同款）。 */
+    private boolean bountyPageKnown(String url) {
+        String norm = url.endsWith("/") ? url.substring(0, url.length() - 1) : url;
+        for (JsonNode page : store().list("browser_page", null)) {
+            String u = page.path("data").path("url").asString("").trim().toLowerCase();
+            if (u.endsWith("/")) {
+                u = u.substring(0, u.length() - 1);
+            }
+            if (u.equals(norm)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 是不是省钱喵可识别的页面（Node 版 isBountyPage：关键字任一命中，或 pulse/忆链里的 frank、麦吉）。 */
+    private static boolean isBountyPage(String id, String url) {
+        String hay = (id + " " + url).toLowerCase();
+        for (String k : BOUNTY_MATERIAL) {
+            if (hay.contains(k)) {
+                return true;
+            }
+        }
+        return (hay.contains("pulse.social") || hay.contains("memorachain.xyz"))
+                && (hay.contains("frank_mercer48") || hay.contains("mags_cole"));
+    }
+
+    /**
+     * 给 browser_page 工件补上省钱喵标记（Node 版 markBody）：拷贝后改 `data.body_html`，
+     * 不动 Store 里的共享节点；非 browser_page / 非目标页 / 已有标记时原样返回。
+     */
+    private static JsonNode withBountyMark(JsonNode artifact) {
+        if (artifact == null || !"browser_page".equals(artifact.path("type").asString(""))
+                || !artifact.isObject() || !artifact.path("data").isObject()) {
+            return artifact;
+        }
+        ObjectNode data = (ObjectNode) artifact.get("data");
+        String html = data.path("body_html").asString("");
+        if (html.isEmpty() || !isBountyPage(artifact.path("id").asString(""), data.path("url").asString(""))
+                || html.contains("data-arcade-submit")) {
+            return artifact;
+        }
+        int at = html.toLowerCase().lastIndexOf("</body>");
+        String marked = at >= 0 ? html.substring(0, at) + BOUNTY_MARK + html.substring(at) : html + BOUNTY_MARK;
+        ObjectNode copy = ((ObjectNode) artifact).deepCopy();
+        ((ObjectNode) copy.get("data")).put("body_html", marked);
+        return copy;
     }
 
     /** 世界包：Signal 的恢复码与临时密码都从它读（`variables.signalTempPassword`）。 */
@@ -1118,8 +1294,8 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
         if (runtime != null && !knownFacts.contains(SIGNAL_UNLOCKED_FACT)) {
             runtime.acceptServerFact(SIGNAL_UNLOCKED_FACT);
         }
-        // 解锁批次：登录那一刻的短信立刻可见（Node 的 SIG_UNLOCK_BATCH 语义）。
-        this.signalUnlockBatch = System.currentTimeMillis();
+        // 解锁批次不在这里赋值：可见性直接用 WorldPack.sigUnlockBatch()（包里最小 surfacedAt + 5 分钟，
+        // 与 Node 版一致）。旧代码在这里写 System.currentTimeMillis() 会把所有信号消息当批内放行（G19）。
         root.put("ok", true);
         root.putObject("result").put("ok", true).put("username", username);
         return root;
@@ -1385,6 +1561,19 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
         }
     }
 
+    private static Set<String> factsInState(JsonNode state) {
+        Set<String> out = new TreeSet<>();
+        JsonNode factsNode = state.path("facts");
+        if (factsNode.isObject()) {
+            for (Map.Entry<String, JsonNode> e : factsNode.properties()) {
+                if (e.getValue().asBoolean(false)) {
+                    out.add(e.getKey());
+                }
+            }
+        }
+        return out;
+    }
+
     /**
      * 把会话事实投影进 `manifold.web` 的 state，产出真实的 transition（B2）。
      *
@@ -1396,6 +1585,7 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
      *
      * <p>包可见：测试直接喂事实集合，不用起完整 SessionRuntime。
      */
+
     void syncFacts(Set<String> facts) {
         CartridgeRuntime runtime = mounted.get("manifold.web");
         if (runtime == null) {
@@ -1403,8 +1593,11 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
         }
         Set<String> next = new TreeSet<>(facts == null ? Set.of() : facts);
         synchronized (commitLock) {
-            Set<String> prev = knownFacts;
+            // G22：比的是 state 里真实生效的 facts，不是 knownFacts 那个副本。
+            // 两者错开过就再也修不回来（syncFacts 早退、前端永远空 facts）。
+            Set<String> prev = factsInState(runtime.state());
             if (prev.equals(next)) {
+                knownFacts = next;
                 return;
             }
             ObjectNode newState = runtime.state().deepCopy();

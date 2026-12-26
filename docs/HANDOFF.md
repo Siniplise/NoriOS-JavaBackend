@@ -932,3 +932,123 @@ node tools/cdp-net-fail.js 4183 15
 - 未验证/未做：浏览器 `#/ai` 页面人工点击（本轮只做 curl + 静态/VM 语法检查）；Inworld 真实合成未复测（key 未配置）；OpenAI 兼容 / GPT-SoVITS 未实现（C2 留扩展位：加实现类 + 配置段）。
 - 备份：`backups/<相对路径>.before-tts-providers-20261226`、`backups/<相对路径>.before-presigned-url-20261226`、`backups/docs/{HANDOFF,OPEN_QUESTIONS}.md.before-tts-providers-20261226`；删除文件在 `backups/removed-tts-providers-20261226/`。
 
+
+
+## 2026-12-26 · 真机通剧情 G17–G20（台词双声、下载不入文件、信息提前、浏览器白屏/忆链页）
+
+- **G17 台词声音重复**：同一句被两条链路各播一遍 —— 新链路（`/nori-line` 台词 → Java 经 WS 音频帧推给前端 AudioProvider）与旧注入脚本 `frontend/nori-game-voice.js` 自己 `POST /nori-tts` 出声。修：`frontend/nori-game-voice.js`（备份 `.before-g17-speak-20261226`）把 `var SPEAK = true` 改 `false`，保留轮询 / 振幅接管 / `/nori-spoken` 回报，只是不再本地出声。静态脚本即时生效。
+- **G18 下载论文不进「文件」**：三层 —— ① `client.emitFact` 的 ack 只回 `{ok:true,result:{queued:true}}`，不记事实（`LocalArcadeWebSocket` 的 emitFact 分支补 `observer.acceptServerFact(factId)`，已加 `LocalArcadeWebSocketEmitFactTest`）；② 下载→文件映射已有（`DOWNLOAD_FACT_FILES` / `downloadedByFact`）；③ 静态资源缺 pdf：`LocalStaticHandler` EXTENSIONS 加 `pdf` + `MediaType.APPLICATION_PDF`。
+- **G19 信息过早出现丹尼尔死讯 / OpenFlaw 验证通过**：`LocalArcadeWebSocket.signalUnlockBatch` 在 signalLogin 时被设成 `System.currentTimeMillis()`，覆盖了 `WorldPack.sigUnlockBatch()`（信号工件最小 surfacedAt + 5 分钟余量），且死信分支按 thread_id=daniel 全放。修：用 `worldPack.sigUnlockBatch()`；收紧为 `signal.daniel.dm1` + `daniel.deadman.delivered`；补 `signal_message && daniel.evidence_unlocked && thread_id==daniel`（对齐旧 Node `visibleArtifact`）。回归 `LocalArcadeWebSocketArtifactsTest.signalBatchUsesPackTimelineNotWallClock`。
+- **G20 弗图姆云网页白屏 + 其他浏览器页白屏**：① 世界包 `WorldPack.captureRaw` 丢了顶层 `aliases`、`ArtifactStore` 不收 aliases，且前端 lookup_key 恒为 https 去 query/hash → http 页查不到；修：raw 保留 aliases、lookupKeys 收 aliases、fetch 对 URL 键做 http↔https 互换重试。② 世界包里只收了李翔一张忆链（MemoraChain）页，frank/mags 的快照链接全部指向不存在的页；旧 Node 版 `buildMemoryChain()` 按 pulse 用户页帖子时间线现生成，Java 版无此逻辑。新增 `content/MemoryChainPages.java`（照 Node 精确复刻 mcStrip/mcPosts/mcFixText/mcShell/MARK_DIV），`ArtifactStore.from` 里生成 2 site + 19 snap = 21 页并入 browser_page（`MemoryChainPagesTest` 3 例；带 `NORI_TEST_WORLD_PACK` 跑真实包全过，frank 10 张 / mags 9 张）。
+- **待验证**：以上 Java 改动都需重启 4183 才生效（当时 4183 仍是 13:29:35 启动的 IDEA 进程 pid 66707）；G17 静态已生效待刷新复测。未移植：旧 Node `injectLocalPages` 的 BOUNTY markBody 注入（isBountyPage / MARK_DIV），待评估。
+- 备份：对应源文件 `.before-*-20261226`；docs `.before-g17-g20-docs-20261226`。
+
+## 2026-12-26 · G21 忆链麦吉/Frank 页按官方示例页重做（+ G17–G20 全量测试）
+
+- **结论（先查新前端）**：Nori.Web v2.0.0 没有忆链（MemoraChain）页面 —— `frontend/webAssets/timecapsule` 只有 favicon.svg 与字体，`frontend` 的 js/html 里 grep `memorachain`/`timecapsule` 无页面命中。frank/mags 的 `https://memorachain.xyz/site/<handle>` 与 `/snap/<handle>/<date>` 仍须由后端按世界包的官方忆链页生成。
+- **重写** `src/main/java/net/siniplise/noriosbackend/content/MemoryChainPages.java`（备份 `.before-g21-official-template-20261226`；旧的自造米色 mcShell + arcade-bounty-slot 已删除）：运行时从世界包官方忆链页取模板 —— site 模板 `browser.timecapsule.site.lixiang_indata.lixiang_indata` 的两个 `<style>` 块，snap 模板 `browser.timecapsule.snap.*` 的 `<nav class="sidenav">`、`<div class="engage">`（点赞数字清空成 `<b></b>`）与三段内联 `<script>` —— 再按官方结构拼页面：
+  - **site**：bg-gradient/bg-grid/glow + logonav + `profile-header`（头像、名 @handle、pulse.social/user/handle、快照总数/首次存档/最新快照）+「📅 快照日历」（2026 年按月分组，`LocalDate` 算出首日空白格，有快照的日期是 `a.cal-day.has-snap` 链到 `/snap/<handle>/MM-DD`）。
+  - **snap**：`snap-view`/`archive-bar`（已归档 URL、✓ 原样保存 / ⛓️ 已上链 / 🤖 Vibe Coded、📅 全部 N 张快照、◀ ▶ 步进、`第 i / total 张`）+ `capture` 内嵌 pulse 主页（sidenav + 原样 profile 块 + ptabs + `#tab-posts` 帖子 + feed-end 没有更多内容了）。
+  - **数据语义不变**（照 Node `nori_proxy.js` 的 buildMemoryChain）：按 pulse 页「X 月 Y 日」解析帖子、cap frank 10 / mags 9、MC_FIX 8 对还原（如「鸤醯」）、快照取该日期及之前 tail(5) 帖子；id/url 命名、`read_fact=timecapsule.archive.seen`、favicon、fonts 不变。缺官方模板 → 返回空（不回落到手写页面）。
+- **测试** `src/test/java/net/siniplise/noriosbackend/content/MemoryChainPagesTest.java` 重写（备份 `.before-g21-official-template-20261226`）：合成包断言官方样式与日历（10 个 has-snap、cal-month 1）、快照归档条/「第 10 / 10 张」/profile 块/点赞清空/MC_FIX、缺模板返回空；真实包断言页面数 ≥ 359+21、frank 10 张跨 6/7 月、mags 9 张、从 mags site 取快照链接可 fetch 到 snap。
+- **验证**：IDEA `build_project` problems=0；`set -lx NORI_TEST_WORLD_PACK /home/siniplise/WorkBuddy/NoriOSNew/Cleaned_Space_Current/01_runtime/proxy/backend/data/live_world_pack.json; ./tools/gtest.sh --offline test --tests 'net.siniplise.noriosbackend.content.MemoryChainPagesTest'` → BUILD SUCCESSFUL，3 tests / 0 skipped / 0 failures；全量 `./tools/gtest.sh --offline test` → BUILD SUCCESSFUL in 53s，849 tests / 0 failures / 0 errors / 0 skipped（build/tmp/full-test-20261226.log；无 env 复跑 build/tmp/full-test-noenv-20261226.log 同结果）。
+- **待用户**：重启 4183 后真机复测 G17–G21（G17 静态刷新即可；G18/G19/G20/G21 需 Java 重启）。
+- 备份：源码/测试 `.before-g21-official-template-20261226`、docs `.before-g21-docs-20261226`。
+
+
+## 2026-12-26 · G21 续：忆链异常快照 + 省钱喵（bounty）提交与页面标记注入
+
+- **剧情语义（用户 m26557 纠正）**：忆链（memorychain）不是装饰页，是通关线索 —— Pulse 上麦吉/Frank 的帖子显示「已编辑」，玩家要去忆链翻未被编辑的原版快照比对；麦吉 7/21 起有异常（头像花斑、帖子大量乱码与瞎话）；把可疑页面/文件提交到省钱喵（driftnet 包装的弗图姆证据提交器，旧称蜜罐支线）才拿到 dirt.* 事实，5 份齐（dirt.frank / dirt.maggie / dirt.daniel / dirt.hanyue_ssh / dirt.futurum_aleph_obs）由 StoryBeats 触发 arg.honeypot_access（StoryBeats.java:132，800ms）。
+- **MemoryChainPages（备份 .before-g21-anomaly-20261226）**：新增 ANOMALY_HANDLE="mags_cole"、ANOMALY_FROM="07-21"；isAnomaly(handle,date) => mags_cole 且 date >= 07-21。异常快照：帖子正文用 anomalyText(handle,date,seq)（确定性 seed = floorMod((handle+"|"+date+"|"+seq).hashCode(),9973)，2~3 段乱码 + 1 段瞎话），帖子头像与页面头像换成 SPECKLE_AVATAR（data:image/svg+xml;base64 花斑 96x96：feTurbulence fractalNoise + 3 枚色斑 ellipse）；7-20 及之前的 mags 快照、以及 frank 全部快照仍按 MC_FIX 还原原版。异常快照文案为**自拟**（世界包/旧 Node/新前端都无原文），待用户翻 record 录屏校准（约束 C6：不抽帧）。
+- **LocalArcadeWebSocket（备份 .before-g21-bounty-20261226）**：
+  - 新事件通道 `manifold.bounty.submit`（handleEvent switch :495-497）→ 回 `manifold.bounty.submit.result`；bountySubmit(payload)：须 knownFacts 含 `bounty.ext_installed`；fileId 走 BOUNTY_FILE_FACTS（daniel_retraction/撤稿往来 → dirt.daniel；hanyue_consent/deep-dive-consent → dirt.hanyue_ssh；futurum_aleph_obs/aleph-obs → dirt.futurum_aleph_obs）；否则 url（去尾斜杠小写，须是世界包 browser_page 的 data.url）按 BOUNTY_URL_FACTS（frank_mercer48→dirt.frank、mags_cole→dirt.maggie、jackwhite→dirt.jack）；命中则 `observer.acceptServerFact(fact)` 并回 `{ok:true,fact}`，否则 `{ok:false}`。对齐 Rust 版 `nori-core/events.rs:408 bounty_submit`（含 bounty.ext_installed 门控、FILE_GATE 未移植——三个目标文件无 recover_when）。`bounty.installExtension` 命令不用实现：新前端安装扩展时直接 `client.emitFact("bounty.ext_installed")`（已由 G18 的 emitFact 修复承接）。
+  - 页面可提交标记：前端 BrowserPageView 的 iframe 用 IntersectionObserver 找 `[data-arcade-submit]`（≥50% 可见或覆盖视口 ≥50%）才上报 submittable。世界包 359 页里 data-arcade-submit 出现 0 次 → 由 Java 注入旧 Node 的 MARK_DIV（`<div data-arcade-submit id="arcade-bounty-slot" style="min-height:52vh;...">这里有可兑换的优惠凭据 · 省钱喵可识别</div>`，插在最后一个 `</body>` 前）。注入点：`artifactsResponse` 可见列表与 `fetchResponse` 的 artifact 都过 `withBountyMark(artifact)`（deepCopy 后再改 data.body_html，不动 ArtifactStore 共享节点）；isBountyPage(id,url) = BOUNTY_MATERIAL 关键字命中，或 pulse.social / memorachain.xyz + frank_mercer48/mags_cole；已含 data-arcade-submit 不重复插。
+- **测试**：新增 `src/test/java/net/siniplise/noriosbackend/arcade/LocalArcadeWebSocketBountyTest.java`（2 例：提交门控/bounty.ext_installed 门控/文件与 URL 命中、artifacts.request 与 fetch 带标记而 store 原节点不带）；`MemoryChainPagesTest` 增 mags 异常快照例（07-20 原版、07-21/07-22 花斑+乱码）与真实包断言（mags 07-21 含 data:image/svg+xml、07-20 不含）。注意 handleEvent 末尾 requestFactsRefresh() 会把 ws.knownFacts 同步成会话真实事实，测试要先 `runtime.acceptServerFact("bounty.ext_installed")` 再 resetFacts。
+- **验证**：IDEA build_project problems=0；带 `NORI_TEST_WORLD_PACK` 跑两测试类 6 tests 全过（build/tmp/g21-test-real.log）；全量 `./tools/gtest.sh --offline test` → BUILD SUCCESSFUL in 1m 4s，852 tests / 0 failures / 0 errors / 46 skipped（build/tmp/full-test-g21.log；46 skip 为未设环境变量时的真实包用例）。
+- **待验证/待用户**：重启 4183 后真机复测 —— 忆链 mags 7/21 快照花斑+乱码、7/20 原版；弗图姆云网页/PDF；浏览器页可提交标记（省钱喵扩展弹「发现可提交页面」）；提交页面/文件得到 dirt.* 事实与 5 份齐后 arg.honeypot_access。异常文案待用户录屏校准。
+- 备份：源码/测试 `.before-g21-anomaly-20261226` `.before-g21-bounty-20261226` `.before-g21-tests-20261226`；docs `.before-g21-anomaly-bounty-docs-20261226`。
+
+## 2026-12-26 · G21 续：忆链麦吉/Frank 快照页按官方录屏抽帧重做（异常快照 + 日历日期表）
+
+用户提供了官方录屏的抽帧（工作区 docs/NoriOS视频抽帧(手动)/MemoryChain/，25 张：弗兰克1–9、弗兰克10 - 异常 及 -1..-6、麦吉1–3、麦吉 - 异常-1..-5），据此把上一版的「自拟异常文案」换成抽帧里的真实内容。
+
+### 定下的快照语义（与抽帧逐张核对）
+- **日历日期表**（不是每天都有快照，取日历高亮的日期）：
+  - frank_mercer48 共 10 张：05-04、05-15、05-26、06-06、06-16、06-27、07-08、07-19、07-29、07-30
+  - mags_cole 共 9 张：03-12、04-01、04-22、05-12、06-01、06-22、07-12、07-22、07-23
+- **正常快照**：显示截至该日最近 5 条 pulse 帖子，沿用 pulse 原文（含畸变字，如 鸤醯、澡洮），不再做 MC_FIX 整句还原。
+- **异常快照**：frank 07-29（第 9/10 张）与 mags 07-22（第 8/9 张）—— 头像换成花斑噪点 SVG（data URI），所有「已编辑」帖换成乱码/错字长句（ANOMALY_FRANK 13 条、ANOMALY_MAGS 6 条，按 pulse 里已编辑帖的新旧顺序一一对应）。7/26 已编辑帖是「真真真…」刷屏。
+- **异常后的下一张**：frank 07-30、mags 07-23 恢复为「已编辑」后的短文本（即 pulse 当前页面），头像恢复正常。
+- 原文里的「已编辑」标记（post-edited）照原样保留。
+
+### 改动
+- src/main/java/net/siniplise/noriosbackend/content/MemoryChainPages.java：快照日期改成固定表（SNAP_DATES）；异常判定按「异常日」；乱码文案取抽帧转录；花斑头像 SPECKLE_AVATAR；MC_FIX 由「无条件替换」改为不再用于正常页（保持 pulse 原样）。
+- src/test/java/net/siniplise/noriosbackend/content/MemoryChainPagesTest.java 整文件重写（备份 .before-g21-frames-20261226）：合成包 + 真实包 4 例，含 07-29 异常 / 07-19 正常、07-22 异常 / 07-23 已编辑、日历张数与 title。
+- 注意：Java 源码里 uXXXX 转义曾写错（ㄹ vs ㄋ），已用 build/tmp/fix_unescape.py 反转义为普通中文并修正；个别乱码字与抽帧可能有一两个字的出入。
+- 定向测试（带 NORI_TEST_WORLD_PACK）：4 tests / 0 failures。
+- 全量测试（./tools/gtest.sh --offline test，未设 NORI_TEST_WORLD_PACK）：BUILD SUCCESSFUL in 50s，852 tests / 0 failures / 0 errors / 46 skipped（build/tmp/full-test-g21-frames.log）。
+
+
+## 2026-12-27 · G22 重启/登出后再登录世界回退到初始状态（facts 投影没进 state）
+
+- 现象：dev6 账户玩过一段时间、管理页 73 条 fact，但重启浏览器或登出再登录后世界回到 system repair 之前的初始状态，ColdOpen 不播，邮件同步。刷新（F5 / Ctrl+Shift+R）无效。
+- 排除：不是把 data 标记为 IDE excluded（只影响索引，不影响运行期读盘）；data/accounts/<uuid>/save.json 落盘正常。
+- 根因（两处叠加）：
+  1. SessionRuntime.restoreInLoop 读档后走 arcadeReset（GatewayWebSocketConfig:78 → LocalArcadeWebSocket.resetFacts），resetFacts 原来只换 knownFacts 副本（73 条），不动 manifold.web 卡带的 state.facts；world_joined 给前端的快照 state.facts 仍是空的 → 前端 NormalApp-Cn6agT0F.js RepairController 判 has("system.repaired") 为假，重播 system repair，世界回到初始。
+  2. syncFacts 原来比的是 prev = knownFacts 与 next，相等就早退，state 空也不会补 → 刷新多少次都没用。
+- 修复（src/main/java/net/siniplise/noriosbackend/arcade/LocalArcadeWebSocket.java，备份 .before-g22-facts-projection / .before-g22-reset-broadcast）：
+  - resetFacts：先把 mounted 重建为「出生形状、facts 空」的卡带，再 syncFacts(knownFacts) 把新 facts 当一次真实变化广播（runtime_transition + visibility_fence_advanced + manifold.artifacts.invalidated），堵住「WS 先连上、openWorld（getSession 异步）后完成」的竞态。
+  - syncFacts：prev 改读 factsInState(runtime.state())（facts 节点里为 true 的键），早退分支也写 knownFacts = next。
+  - 新增 private static Set<String> factsInState(JsonNode state)。
+- 回归测试：src/test/java/net/siniplise/noriosbackend/arcade/LocalArcadeWebSocketArtifactsTest.java（备份 .before-g22-facts-test / .before-g22-reset-broadcast-test）新增 3 例：resetFactsProjectsIntoWorldSnapshot、syncFactsRepairsStaleStateEvenWhenKnownFactsMatch、resetFactsBroadcastsTransition；该类 11/11 通过。
+- 全量：./tools/gtest.sh --offline test → BUILD SUCCESSFUL in 48s，tests=855 skipped=46 failures=0 errors=0（build/tmp/full-test-g22.log；46 skip 为未设 NORI_TEST_WORLD_PACK 时的真实包用例）。
+- 待用户验证（A25）：重启 4183 后 dev6 登录，世界应恢复到之前的进度、不再播 system repair。
+
+## 2026-12-27 · G21 续：忆链异常快照头像改用录屏抽帧截取
+
+- 用户反馈：麦吉、弗兰克异常快照那天的头像不对，要用录屏抽帧里截下的花斑头像。
+- 截取：ImageMagick 从 docs/NoriOS视频抽帧(手动)/MemoryChain/ 裁圆形头像（96x96，圆外透明）：麦吉 - 异常-1.png crop 96x96+789+448 → frontend/webAssets/memorychain/avatar-mags-anomaly.png（15219B）；弗兰克10 - 异常.png crop 96x96+790+450 → frontend/webAssets/memorychain/avatar-frank-anomaly.png（16557B）。
+- 代码：src/main/java/net/siniplise/noriosbackend/content/MemoryChainPages.java（备份 .before-g21-anomaly-avatar-frames-20261227）删掉 SPECKLE_AVATAR / speckleSvg() / dataUri()，新增 SPECKLE_AVATAR_MAGS / SPECKLE_AVATAR_FRANK 与 speckleAvatar(handle)；异常快照页的 profile 头像和帖内头像按 handle 指向抽帧头像，正常快照与 site 页仍用 pulse 原头像。
+- 测试：MemoryChainPagesTest（备份同名）把 data:image/svg+xml 断言换成 /webAssets/memorychain/，真实包用例断言 frank 07-29 含 avatar-frank-anomaly.png、mags 07-22 含 avatar-mags-anomaly.png；带 NORI_TEST_WORLD_PACK 跑 4/4 通过。
+- 4183（pid 263087，00:05:34 启动）是改动前起的，需重启生效；两张静态图 curl 200。
+
+## 2026-12-27 · 弗兰克 07-29「真」刷屏加 4 倍
+
+- 用户反馈：弗兰克 07-29 异常快照里 7/26 那条「真」字刷屏太少。
+- 改：content/MemoryChainPages.java:89 `"真".repeat(240)` → `"真".repeat(960)`（备份 MemoryChainPages.java.before-g21-zhen-x4-20261227）。
+- 验证：IDEA build 0 problems；带 NORI_TEST_WORLD_PACK 跑 MemoryChainPagesTest 4/4 通过。需重启 4183 生效。
+
+## 2026-12-27 · 会话交接（开新 session 用）
+
+**当前环境**
+- 4183：pid 291961，IDEA 于 2026-12-27 00:19:58 启动（class 文件 00:16，G17–G21 全部 Java 改动已编译进去）；4184（管理台）未起。IDEA 运行日志不落盘；要落盘日志用 `build/tmp/start_play_4183.py`（读 .env 注入 DEEPSEEK_API_KEY / INWORLD_API_KEY / DASHSCOPE_API_KEY，setsid 跑 `./tools/gtest.sh --offline bootRun --args='--server.port=4183'`，输出 `build/tmp/play-4183.log`）。
+- 测试：最近一次全量 `./tools/gtest.sh --offline test` = 852 tests / 0 failures / 0 errors / 46 skipped（`build/tmp/full-test-g21.log`，G21 异常快照+省钱喵时）。此后「真」×4、异常头像、bounty 只跑过定向：MemoryChainPagesTest 4/4、LocalArcadeWebSocketBountyTest 2 例。建议开新 session 后重跑一次全量。
+- git：HEAD `d8080ec`；未提交改动 19 项（G17–G21 的 Java 改动、测试、docs 全在里面，`git status --short` 可看）：M docs/HANDOFF.md、docs/OPEN_QUESTIONS.md、arcade/LocalArcadeWebSocket.java、content/ArtifactStore.java、content/WorldPack.java、gateway/LocalStaticHandler.java、3 个测试；?? content/MemoryChainPages.java、MemoryChainPagesTest、LocalArcadeWebSocketBountyTest、LocalArcadeWebSocketEmitFactTest、PROJECT-CARDS.md、docs/inworld/、docs/NoriOS视频抽帧(手动)/、output/、voicetmp.json、BailianVoiceClone.java。
+- 备份：所有改动在同目录留了 `*.before-*`（细节见 OPEN_QUESTIONS 各 Q）。
+
+**等待用户真机验证的项（代码已改，未收到确认）**
+- G17 台词双声：`frontend/nori-game-voice.js` 的 `var SPEAK = true;` 改 false（静态直托，刷新即生效），保留轮询 /nori-line 与 /nori-spoken 回报；期望台词只出一声、口型/振幅仍走 /nori-line。
+- G18 下载不入「文件」三层根因：① LocalArcadeWebSocket commandResponse 的 client.emitFact 改为 先调用 observer.acceptServerFact(factId) 再回 ack；② 下载按钮 gateFact=mail.act2_hinge.read 已满足；③ LocalStaticHandler EXTENSIONS 加 "pdf"（application/pdf）。期望下载论文出现在「文件」并能打开。
+- G19 信息提前：信号可见性按世界包 `sigUnlockBatch()`（不再用墙钟），死信只放 `signal.daniel.dm1` 且要求 `daniel.deadman.delivered`，`daniel.evidence_unlocked` 才放 daniel 线程消息。期望开局「信息」只有弗图姆云 PDF。
+- G20 浏览器白屏：WorldPack 保留 artifacts aliases；ArtifactStore 用 aliases 建键并对 URL 形态键做 http↔https 互换重试一次；MemoryChainPages 生成 21 页（2 site + 19 snap，frank 10 / mags 9）。期望虚拟网址页能开、忆链页在。
+- G21 忆链按抽帧重做：mags 07-22 乱码无标点长句 + 异常头像，07-23 已编辑版（MC_FIX）；frank 07-29 异常 + 7/26「真」×960。异常头像 `frontend/webAssets/memorychain/avatar-mags-anomaly.png`、`avatar-frank-anomaly.png`（抽帧裁 96x96 圆形透明）。A26：异常快照头像要和抽帧一致。抽帧 25 张在 `docs/NoriOS视频抽帧(手动)/MemoryChain/`。
+- 省钱喵 bounty：handleEvent 里 `manifold.bounty.submit` → 回 `manifold.bounty.submit.result`；`bounty.ext_installed` 门控；fileId 匹配 file.daniel_retraction→dirt.daniel、file.hanyue_consent→dirt.hanyue_ssh、file.futurum_aleph_obs→dirt.futurum_aleph_obs；url 匹配 frank_mercer48→dirt.frank、mags_cole→dirt.maggie、jackwhite→dirt.jack；5 份 dirt → `arg.honeypot_access`；artifacts 响应注入 `data-arcade-submit` 标记。
+- 全量测试 852 是上一版结果；改动完要再跑。
+
+**已知遗留 / 下一步**
+- 忆链页其它内容（快照日期表、每张快照帖文、上一张/下一张按钮、未登录仅显示精选帖子、没有更多内容了）还没逐张按抽帧校对——只做了异常头像与「真」×4。用户 m08597：找不到原版就等他翻 record 录屏，**不要抽帧录屏**（docs/NoriOS视频抽帧(手动)/ 里的已有抽帧可读）。
+- 日志噪声（gateway.MediaHub「新连接顶掉旧连接」WARN、Netty SSL 握手 ClosedChannel 堆栈）用户说先放着，未处理。
+- 约束：C1 停用 CDP，用户自测，Nori 只看日志/改代码；C5 TTS 以 Inworld 官方文档为准（docs/inworld/ 有下载文档）；R1–R9 见 PROJECT-CARDS.md。
+- task brief rev138 为空（G16 通剧情已归档 T13；G17–G21 的条目已随归档清掉）。开新 session 后若要继续，从上面的「等待用户真机验证的项」接着看。
+
+## 2026-12-27 · 真机通剧情验收（用户口径）+ src 备份清理 + 本地提交
+
+- 用户验收（m09650，2026-12-27 00:24）：「G17,G19,G20,G21已验证,G18部分缺失,省钱喵剧情线路还差东西,现在无法验证,MemoryChain已校对,现在commit然后更新文档」。
+  - 已验证：G17 台词双声（nori-game-voice.js 的 SPEAK=false）、G19 信息/信号时间线门控（WorldPack.sigUnlockBatch + 死信只认 signal.daniel.dm1）、G20 浏览器页白屏（aliases 保留 + ArtifactStore http↔https 互换重试 + 忆链补页）、G21 忆链麦吉/Frank 页重做（官方录屏抽帧、异常快照、花斑头像、「真」×4）。
+  - 部分缺失：G18（浏览器下载论文不进「文件」）——已修 emitFact 落库与 pdf 静态 MIME，用户判「部分缺失」，缺哪一项待下一轮真机确认。
+  - 无法验证：省钱喵剧情线（bounty 提交 / dirt 事实 / arg.honeypot_access）仍差东西，等后续。
+  - MemoryChain 页面：用户已校对。
+  - G22（重启/登出再登录世界回退）代码+单测已完成，待用户验证（本次用户口径未提及）。
+- 备份清理（用户 m09661「清理散落在src的备份文件」→ 先移 `_bak`，再按 m09697「把_bak合并到backups」并入 `backups/`）：src 下 23 个 `*.before-*` 最终位于 `backups/<原相对路径>`（即 `backups/src/...`），清单 `backups/MANIFEST-src-backups-20261227.txt`；`backups/src` 原有 247 个旧备份仍在；`_bak` 全部并入 `backups/`（44 个文件、无同名冲突），空目录 `_bak` 已删除；src 下已无 `*.before-*`。还原：`cp "backups/<原相对路径>" "<原相对路径>"`。
+- 本地提交：本次提交含 G17–G22 的 Java 代码/测试与 docs；保持未跟踪不入库：`docs/NoriOS视频抽帧(手动)/`、`docs/inworld/`、`output/`、`voicetmp.json`、`BailianVoiceClone.java`、`PROJECT-CARDS.md`；frontend 注入脚本沿用 .gitignore 忽略。
+- 全量测试依据：build/tmp/full-test-g22.log（855 tests / 0 failures / 0 errors / 46 skipped）。

@@ -785,3 +785,101 @@ admin 页附带坑：
 - 未实现（C2 留位）：OpenAI 兼容 TTS、GPT-SoVITS —— 新增 provider 只需加一个 `TtsProvider` 实现类 + `NoriConfig.Tts` 一个配置段 + `snapshot/validate` 白名单项，不改路由/控制器/代理端点公共代码。
 - 备份：见 HANDOFF 2026-12-26 条目。
 
+
+
+## Q53 · 2026-12-26：真机通剧情 G17–G20（台词双声、下载不入文件、信息提前、浏览器白屏 / 忆链页缺失）
+
+- 现象（用户真机反馈，m07679 / m08014）：台词重复；浏览器下载论文不出现在「文件」；「信息」过早出现丹尼尔死讯与 OpenFlaw 验证通过；弗图姆云网页与 PDF 显示不正确（白屏只显示 URL），其他浏览器页也白屏。
+- G17 机制：`frontend/nori-game-voice.js`（旧注入脚本，index.html 加载）轮询 /nori-line 后又 `POST /nori-tts` 自己出声；Java 侧 `NoriLineController.speakLines` 已把同句经 WS 音频帧推给新前端 AudioProvider → 双声。修：SPEAK=false（保留轮询/回报/振幅接管）。
+- G18 机制：`client.emitFact` 在 `LocalArcadeWebSocket` 只回 ack 不记录 fact → `futurum.doc2.downloaded` 永不进 knownFacts；另 `LocalStaticHandler` 无 pdf 扩展名与 MIME。修：emitFact ack 前 `observer.acceptServerFact(factId)`；EXTENSIONS 加 pdf。
+- G19 机制：`LocalArcadeWebSocket` signalLogin 把 `signalUnlockBatch` 设成 now，覆盖 `WorldPack.sigUnlockBatch()`（最小 surfacedAt+5min）；死信分支按 thread 全放。修：改用 pack 时间线；dm1 认 `daniel.deadman.delivered`；补 `daniel.evidence_unlocked` 分支。回归测试见 HANDOFF。
+- G20 机制：`WorldPack.captureRaw` 丢 `aliases` + ArtifactStore 不收 aliases + 前端 lookup_key 恒 https；另忆链页缺动态生成。修：aliases + http↔https 互换；新增 `MemoryChainPages`（21 页并入 browser_page，真实包 fetch 通过）。
+- 状态：代码 + 单测已过（MemoryChainPagesTest、ArtifactStoreTest、LocalArcadeWebSocket*Test 等），**待重启 4183 真机复测**；未移植 BOUNTY 注入。
+- 详细文件清单与备份见 HANDOFF 同日段。
+
+## Q54 · 2026-12-26：G21 忆链麦吉/Frank 页按官方示例页重做
+
+- 起因（用户 m26011）：忆链里麦吉与 Frank 的页面之前是按旧 Node 版兼容现生成的；先看新前端有没有对应页面，没有就照 MemoraChain 作者的示例页重做。
+- 勘察：新前端（Nori.Web v2.0.0）`frontend/webAssets/timecapsule` 只有 favicon.svg 与 9 个 woff2，无页面；官方示例页只在世界包 `browser_pages`（李翔 site + 2 snap），结构/样式/侧栏/脚本均可从那里提取复用。
+- 实现：`MemoryChainPages` 改为以官方 site/snap 页为模板（2 style 块 + sidenav + engage + 3 段 script），按官方 DOM 生成 site（profile-header + 快照日历）与 snap（snap-view/archive-bar + capture 内嵌主页 + ptabs + tab-posts）；帖子解析/条数上限（frank 10 / mags 9）/MC_FIX 还原/链接与 id 命名与旧版一致。旧的自造样式（mcShell、arcade-bounty-slot、MARK_DIV）删除。
+- 风险/待验证：① 生成的 snap 页仍引用官方页同款 `/webAssets/timecapsule/*` 字体与样式内联，字体在 `frontend/webAssets/timecapsule/fonts` 已有；② 快照页帖子不加 `data-nav-href`（不链到不存在的 status 页）；③ 需重启 4183 真机打开 `https://memorachain.xyz/site/frank_mercer48` / `mags_cole` 各一张快照核对渲染；④ G21 前几轮的 G17–G20 修复仍待重启 4183 复测。
+- 验证：MemoryChainPagesTest 3 例全过（含真实包 0 skipped）；全量 849/0/0/0。备份见 HANDOFF 同日段。
+
+
+## Q55 · 2026-12-26：G21 忆链异常快照 + 省钱喵提交（剧情线索链）
+
+- 起因（用户 m26557 / m26934 / m08399）：忆链的麦吉/Frank 页是通关线索 —— Pulse 显示「已编辑」，忆链能查到未编辑原版；麦吉 7/21 起有异常（花斑头像、帖子乱码与瞎话）；把页面/文件提交到省钱喵（driftnet 包装的弗图姆证据提交器，旧称蜜罐）给 5 份 dirt.*，齐 5 份触发 arg.honeypot_access。
+- 权威参照：
+  - 新前端 TS：`frontend-src/services/manifold.ts:77 submitBounty` 走 event 通道 `manifold.bounty.submit` → `manifold.bounty.submit.result`；`browser-extension-install.ts:15` 安装扩展时直接 emitFact("bounty.ext_installed")；`browser-page-runtime.ts:452` IntersectionObserver 找 `[data-arcade-submit]`；`browser-bounty-extension.tsx` 目标 5 页 + `BOUNTY_PROGRESS_FACTS` / `arg.honeypot_access` 完成判定。
+  - Rust：`rust/crates/nori-core/src/events.rs:408 bounty_submit`（fileId→file_artifacts 的 id/path 末段匹配，FILE_GATE 门控；否则 url 匹配 browser_pages 的 data.url，按 /user/<handle> 或 /snap/<handle>/ 归 fact；门控 bounty.ext_installed）；`story_commands.rs:237 bounty.installExtension`。
+  - 旧 Node：`/home/siniplise/WorkBuddy/NoriOSNew/_backup/20260926_205025_gamechat/nori_proxy.js:1089-1129` BOUNTY_MATERIAL 关键字表、:1236-1260 MARK_DIV / isBountyPage / markBody、:1388-1394 BOUNTY 注入点；旧剧情文档 `/home/siniplise/WorkBuddy/NoriOSNew/_arch/105_honeypot_jack_backend_retrovisits.md`（Frank 最近十几条全「已编辑」、网友 nullroute 指路忆链；麦吉 7/22、7/21 已编辑内容、7/12「你们是真的看不见还是装的」、6/16「胡椒」猫被否认 等条目）。
+- Java 实现（见 HANDOFF 同日段）：`MemoryChainPages` 加 mags 07-21 起异常快照（花斑 data-URI SVG 头像 + 乱码/瞎话正文，确定性生成）；`LocalArcadeWebSocket` 加 `manifold.bounty.submit` 事件、bountySubmit（含 bounty.ext_installed 门控、BOUNTY_FILE_FACTS/BOUNTY_URL_FACTS）、withBountyMark 注入 MARK_DIV（artifactsResponse + fetchResponse）。
+- 测试：LocalArcadeWebSocketBountyTest 2 例 + MemoryChainPagesTest 增 2 例；带真实包 6/6 过；全量 852 / 0 failures / 0 errors / 46 skipped。
+- 待验证：
+  1. 重启 4183 真机走：忆链 mags 07-21 花斑+乱码、07-20 原版；省钱喵扩展识别可提交页并提交得 dirt.*；5 份齐触发 arg.honeypot_access。
+  2. **异常快照文案是自拟**（世界包、旧 Node、新前端 TS 均无原文；全 NoriOSNew grep「花斑」0 处）——用户 m08597 定约束：等用户翻 record 录屏（唯一真官方来源）校准，不抽帧。等用户提供后替换 ANOMALY_GARBLE / ANOMALY_NONSENSE / SPECKLE_AVATAR。
+  3. 老 Node 的 CLAMP_TS（被 fact 提前放出的工件把 surfacedAt 压到首次放出时刻）未移植；旧 Node markBody 的 BOUNTY_ON 开关（NORI_BOUNTY）未移植（Java 恒定开启）。
+  4. FILE_GATE 对 fileId 的 STORY 门控未移植（三个目标文件 file.daniel_retraction / file.hanyue_consent / file.futurum_aleph_obs 均无 recover_when，当前不影响）。
+- 备份：`src/main/java/net/siniplise/noriosbackend/content/MemoryChainPages.java.before-g21-anomaly-20261226`、`src/main/java/net/siniplise/noriosbackend/arcade/LocalArcadeWebSocket.java.before-g21-bounty-20261226`、`src/test/java/net/siniplise/noriosbackend/content/MemoryChainPagesTest.java.before-g21-tests-20261226`、`docs/*.md.before-g21-anomaly-bounty-docs-20261226`。
+
+## Q56 · 2026-12-26：G21 忆链快照页按官方录屏抽帧重做
+
+- **现象（重建前）**：麦吉/Frank 的忆链快照页原本是按旧 Node 版自拟的「异常快照 + 乱码文案」，与官方录屏不符：日期表是按 pulse 帖子日期截最近 N 个、异常文案是自拟胡话、头像花斑是自拟噪点 SVG。
+- **用户线索**：官方录屏（唯一的真官方来源）抽帧放在工作区 docs/NoriOS视频抽帧(手动)/MemoryChain/（25 张）；官方快照日期不是每天都有，只按日历高亮日期（用户 m08985/m08990「其他的没有的日期你按时间补上,这些不是所有日期的」「不是每天」）。
+- **核对结果**：
+  - 日历：frank 10 张（05-04/05-15/05-26/06-06/06-16/06-27/07-08/07-19/07-29/07-30），mags 9 张（03-12/04-01/04-22/05-12/06-01/06-22/07-12/07-22/07-23）。
+  - 正常页 = 截至该日最近 5 条 pulse 帖（帖子下方「未登录仅显示精选帖子」+「没有更多内容了」）。
+  - 异常页：frank 07-29 花斑头像 + 乱码长句（7/29 两条、7/28 四条、7/27 三条、7/26「刚发的啥？…」+「真真真…」刷屏、7/19/7/13 正常），mags 07-22 花斑头像 + 无标点长句（7/22 两条、7/21、7/20 两条、7/19、7/12、7/7）。
+  - 异常后一张（frank 07-30 / mags 07-23）= pulse 当前的「已编辑」短文本。
+- **实现**：MemoryChainPages.java 的 SNAP_DATES 固定日期表 + ANOMALY_FRANK/ANOMALY_MAGS 来自抽帧 + SPECKLE_AVATAR 噪点 SVG；正常页不再做 MC_FIX 还原（保留 pulse 原文畸变字）。
+- **验证**：MemoryChainPagesTest 4/4（含真实包）。
+- **待办**：全量测试重跑；4183 重启后由用户验收；乱码文本有个别字与截图不完全一致（不影响剧情线索）：异常快照的乱码/错字属于可接受的近似。
+
+
+## Q57 · 2026-12-27：重启浏览器/登出再登录后世界回退到初始状态（G22）
+
+**现象**：dev6 账户玩过一段时间、管理页显示已解锁 73 条 fact，但重启浏览器或登出再登录后世界回到 system repair 之前的初始状态，ColdOpen 不播，邮件是同步的；F5 与 Ctrl+Shift+R 都无效。
+
+**排除项**：IDE 把 data 标记为 excluded 只影响索引，不影响运行期读盘；data/accounts/<uuid>/save.json 正常落盘；管理页能读到 73 条是因为它读 SessionRuntime.lifecycle 的事实集，与前端拿到的快照不是同一份。
+
+**机制**：
+1. src/main/java/net/siniplise/noriosbackend/app/SessionRuntime.java 的 restoreInLoop 读档后触发 arcadeReset（GatewayWebSocketConfig.java:78 bind 的是 LocalArcadeWebSocket.resetFacts），原来 resetFacts 只把 knownFacts 副本换成 73 条，manifold.web 卡带 state.facts 不动。
+2. world_joined 里 mountedCartridges → manifold.web → state.facts 是空的 → 前端 NormalApp-Cn6agT0F.js 的 RepairController 判 has(system.repaired) 为假，重播 system repair，世界回到初始。
+3. syncFacts 原来 prev = knownFacts，与 next 相等就早退，所以 state 空也补不回来（刷新无效的根因）。
+4. 另一竞态：AlephProAuthController.getSession 里的 openWorld 是异步不等待，WS 可能在 openWorld 完成前连上，world_joined 带的是旧/空 facts。
+
+**修复**（LocalArcadeWebSocket.java）：
+- resetFacts 先把 mounted 重建为「出生形状、facts 空」的卡带，再用 syncFacts(knownFacts) 广播一次真实变化（runtime_transition + fence + invalidated），把新 facts 投进 state 并通知前端。
+- syncFacts 改成比较 factsInState(runtime.state())（state.facts 里为 true 的键），早退分支也写 knownFacts = next。
+- 新增 private static Set<String> factsInState(JsonNode state)。
+
+**测试**：LocalArcadeWebSocketArtifactsTest 新增 3 例（resetFacts 进 world_joined 快照、state 错位时 syncFacts 补发 transition、resetFacts 广播)，11/11 过；全量 855 tests / 0 failures / 46 skipped。
+
+**备份**：LocalArcadeWebSocket.java.before-g22-facts-projection、.before-g22-reset-broadcast；LocalArcadeWebSocketArtifactsTest.java.before-g22-facts-test、.before-g22-reset-broadcast-test；docs/HANDOFF.md.before-g22-docs-20261227、docs/OPEN_QUESTIONS.md.before-g22-docs-20261227。
+
+**待验证（A25）**：重启 4183 后 dev6 登录，世界应恢复到之前进度、不再播 system repair。
+
+## Q58 · 2026-12-27：忆链异常快照头像改用抽帧截取（G21 续）
+
+**现象**：麦吉（07-22）与弗兰克（07-29）异常快照页的头像原来是程序自绘的 SVG 花斑，与官方录屏里的花斑头像不一致。
+
+**处理**：
+- 从 docs/NoriOS视频抽帧(手动)/MemoryChain/ 的官方录屏抽帧裁圆形头像：麦吉 - 异常-1.png 的 96x96+789+448；弗兰克10 - 异常.png 的 96x96+790+450（ImageMagick，圆外透明）。
+- 存为 frontend/webAssets/memorychain/avatar-mags-anomaly.png、avatar-frank-anomaly.png。
+- MemoryChainPages.java 删掉 SVG 花斑头像与 dataUri，改为按 handle 引用这两张图（异常快照页 profile 与帖内头像）；正常快照与站点页头像不变。
+
+**验证**：MemoryChainPagesTest 4/4（真实包断言两个 handle 各自用各自的头像、正常页不含）；两张图在 4183 上 curl 200。
+
+**待验证（A26）**：重启 4183 后浏览忆链麦吉 07-22 / 弗兰克 07-29 快照页，头像应与抽帧一致。
+
+**备份**：MemoryChainPages.java.before-g21-anomaly-avatar-frames-20261227、MemoryChainPagesTest.java.before-g21-anomaly-avatar-frames-20261227、docs/*.before-g21-avatar-frames-20261227。
+
+**2026-12-27 续**：弗兰克 07-29 的 7/26「真」字刷屏按用户要求加 4 倍：MemoryChainPages.java:89 `"真".repeat(240)` → `"真".repeat(960)`（备份 MemoryChainPages.java.before-g21-zhen-x4-20261227）。IDEA build 0 problems，MemoryChainPagesTest 4/4 通过；需重启 4183 生效。
+
+## Q59 · 2026-12-27：真机通剧情验收结论（用户口径）与备份归档
+
+- 验收（用户 m09650）：G17 / G19 / G20 / G21 已验证；G18 部分缺失；省钱喵剧情线还差东西、当前无法验证；MemoryChain 已校对。
+- G18 现状（对应 Q53）：已修 `client.emitFact` 落库（LocalArcadeWebSocket.java 在 ack 前调 `observer.acceptServerFact(factId)`）与 `/webAssets/**/*.pdf` 静态 MIME（LocalStaticHandler.java EXTENSIONS 加 pdf）；用户判「部分缺失」但未说明缺哪项 → 待下一轮真机确认（候选：下载后文件列表可见性、下载后再打开、其它下载入口）。
+- 省钱喵（对应 Q55）：`manifold.bounty.submit` 事件、`bounty.ext_installed` 门控、`data-arcade-submit` 标记注入均已实现并有单测（LocalArcadeWebSocketBountyTest），但整条剧情线仍差东西，当前无法验证。
+- G22（对应 Q57）：代码+单测（LocalArcadeWebSocketArtifactsTest 11/11）+ 全量 855 tests / 0 failures 已完成，待用户验证。
+- 备份归档（m09661 / m09673 / m09697）：src 下 23 个 `*.before-*` 最终并入 `backups/`（清单 `backups/MANIFEST-src-backups-20261227.txt`），`_bak` 整体并入 `backups/` 后删除，`backups/src` 原有 247 个旧备份保留原处。

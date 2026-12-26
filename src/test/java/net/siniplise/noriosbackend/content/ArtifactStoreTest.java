@@ -94,6 +94,50 @@ class ArtifactStoreTest {
         assertThat(ArtifactStore.from(null, "w").size("mail")).isZero();
     }
 
+    @Test
+    @DisplayName("G20：aliases 登记成查找键；http/https 换协议命中同一页")
+    void browserPageAliasesAndSchemeSwap(@TempDir Path dir) throws Exception {
+        ArtifactStore store = ArtifactStore.from(new WorldPack(write(dir, """
+                {"browser_pages":[
+                  {"key":"http://cloud.example/drive/folders/f1",
+                   "aliases":["http://cloud.example/drive/folders/f1","https://cloud.example/drive/folders/f1"],
+                   "id":"page.drive","data":{"url":"http://cloud.example/drive/folders/f1",
+                            "title":"Drive","body_html":"<a href='/file/d/x1/view'>f</a>"}},
+                  {"key":"https://cloud.example/file/d/x1/view",
+                   "aliases":["https://cloud.example/file/d/x1/view"],
+                   "id":"page.file","data":{"url":"https://cloud.example/file/d/x1/view",
+                            "title":"PDF","body_html":"<p>pdf</p>"}}]}
+                """)), "w");
+
+        // aliases 里的 https 写法也要能命中
+        assertThat(store.fetch("browser_page", "https://cloud.example/drive/folders/f1"))
+                .isNotNull();
+        // 用户从 http 页点进 file 页：包里的 file 页只登记了 https，必须换协议才算命中
+        JsonNode viaHttp = store.fetch("browser_page", "http://cloud.example/file/d/x1/view");
+        assertThat(viaHttp).isNotNull();
+        assertThat(viaHttp.path("id").asString()).isEqualTo("page.file");
+        // 内部字段不进通道
+        assertThat(viaHttp.has("_aliases")).isFalse();
+        assertThat(viaHttp.has("_lookup")).isFalse();
+    }
+
+    @Test
+    @DisplayName("G20 真实包：弗图姆云 http 链接能命中只登记 https 的 file 页")
+    void realPackFuturumFilePageByHttp() {
+        Assumptions.assumeTrue(REAL != null, net.siniplise.noriosbackend.TestFixtures.howToFix("live_world_pack.json"));
+        WorldPack pack = new WorldPack(REAL);
+        Assumptions.assumeTrue(pack.loaded(), "世界包没读到：" + REAL);
+        ArtifactStore store = ArtifactStore.from(pack, "w-1");
+
+        JsonNode viaHttps = store.fetch("browser_page",
+                "https://[2001:db8:f7c0::1a]/file/d/1m4Pb8wYtC3zRnQe/view");
+        assertThat(viaHttps).as("包里登记的 https 键本身要能命中").isNotNull();
+        JsonNode viaHttp = store.fetch("browser_page",
+                "http://[2001:db8:f7c0::1a]/file/d/1m4Pb8wYtC3zRnQe/view");
+        assertThat(viaHttp).as("http 写法换协议后命中同一页").isNotNull();
+        assertThat(viaHttp.path("id").asString()).isEqualTo(viaHttps.path("id").asString());
+    }
+
     private static Path write(Path dir, String json) throws Exception {
         Path file = dir.resolve("pack.json");
         Files.writeString(file, json);

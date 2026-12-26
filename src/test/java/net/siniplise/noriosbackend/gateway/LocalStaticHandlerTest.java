@@ -52,6 +52,16 @@ class LocalStaticHandlerTest {
     }
 
     @Test
+    @DisplayName("G18：剧情论文 PDF 走本地托管，Content-Type 是 application/pdf")
+    void pdfDocsAreServedLocally() {
+        String p = "/webAssets/docs/futurum-aleph-obs.pdf";
+        assertThat(LocalStaticHandler.isStaticPath(p)).as("文件预览直链要本地托管").isTrue();
+        assertThat(LocalStaticHandler.mediaTypeFor(Path.of(p)))
+                .as("PDF 不能被当 octet-stream 或 HTML 猜")
+                .isEqualTo(org.springframework.http.MediaType.APPLICATION_PDF);
+    }
+
+    @Test
     @DisplayName("★★ 路径遍历必须挡住（含 %2e%2e 编码绕过）")
     void rejectsTraversal(@TempDir Path root) throws Exception {
         Files.writeString(root.resolve("ok.txt"), "hello");

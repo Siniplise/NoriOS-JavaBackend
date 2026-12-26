@@ -71,8 +71,12 @@ public final class ArtifactStore {
         }
         Map<String, List<JsonNode>> byType = new LinkedHashMap<>();
         Map<String, Map<String, JsonNode>> byKey = new LinkedHashMap<>();
+        List<JsonNode> browserRaw = null;
         for (Map.Entry<String, List<JsonNode>> e : pack.artifactsByType().entrySet()) {
             String type = e.getKey();
+            if ("browser_page".equals(type)) {
+                browserRaw = e.getValue();
+            }
             List<JsonNode> out = new ArrayList<>();
             Map<String, JsonNode> keys = new LinkedHashMap<>();
             for (JsonNode raw : e.getValue()) {
@@ -87,6 +91,28 @@ public final class ArtifactStore {
             }
             byType.put(type, List.copyOf(out));
             byKey.put(type, Collections.unmodifiableMap(keys));
+        }
+        // 忆链（MemoraChain）动态页：包里只收了李翔那一张官方页，frank / mags 的
+        // 历史快照链接点进去就 404 白屏（G20）。旧 Node 版按 pulse 用户页的帖子
+        // 时间线现生成，这里补进 browser_page，查找键照常取 data.url。
+        if (browserRaw != null) {
+            List<JsonNode> extra = MemoryChainPages.build(browserRaw);
+            if (!extra.isEmpty()) {
+                List<JsonNode> out = new ArrayList<>(byType.getOrDefault("browser_page", List.of()));
+                Map<String, JsonNode> keys = new LinkedHashMap<>(byKey.getOrDefault("browser_page", Map.of()));
+                for (JsonNode raw : extra) {
+                    if (maxPerType > 0 && out.size() >= maxPerType) {
+                        break;
+                    }
+                    JsonNode artifact = exposed(raw);
+                    out.add(artifact);
+                    for (String key : lookupKeys(raw)) {
+                        keys.putIfAbsent(key, artifact);
+                    }
+                }
+                byType.put("browser_page", List.copyOf(out));
+                byKey.put("browser_page", Collections.unmodifiableMap(keys));
+            }
         }
         return new ArtifactStore(worldId, Collections.unmodifiableMap(byType),
                 Collections.unmodifiableMap(byKey), maxPerType);
@@ -143,6 +169,22 @@ public final class ArtifactStore {
         if (keys == null) {
             return null;
         }
+        JsonNode hit = lookupIn(keys, lookupKey);
+        if (hit != null) {
+            return hit;
+        }
+        // http ↔ https 互认：世界里的弗图姆云归档是 http 页，页内链接是相对路径，
+        // 前端按当前 tab 的 http 地址解析；而包里 file 页只登记了 https 键。
+        // 同一台主机、同一路径，换协议再找一次，否则点文件行就 404 白屏。
+        String swapped = swapHttpScheme(lookupKey);
+        if (swapped != null) {
+            return lookupIn(keys, swapped);
+        }
+        return null;
+    }
+
+    /** 单键匹配：原样 → 小写 → 剥 query 各试一次。 */
+    private static JsonNode lookupIn(Map<String, JsonNode> keys, String lookupKey) {
         JsonNode hit = keys.get(lookupKey);
         if (hit != null) {
             return hit;
@@ -162,9 +204,18 @@ public final class ArtifactStore {
             if (hit == null) {
                 hit = keys.get(base.toLowerCase(Locale.ROOT));
             }
-            if (hit != null) {
-                return hit;
-            }
+        }
+        return hit;
+    }
+
+    /** http:// ↔ https:// 互换；不是 http(s) 地址返回 null。 */
+    private static String swapHttpScheme(String url) {
+        String lower = url.toLowerCase(Locale.ROOT);
+        if (lower.startsWith("https://")) {
+            return "http://" + url.substring("https://".length());
+        }
+        if (lower.startsWith("http://")) {
+            return "https://" + url.substring("http://".length());
         }
         return null;
     }
@@ -184,6 +235,15 @@ public final class ArtifactStore {
         List<String> keys = new ArrayList<>(4);
         addKey(keys, text(raw, "id"));
         addKey(keys, text(raw, "_lookup"));
+        // 世界包里每页的 aliases（完整 URL 列表），http/https 两种写法都登记
+        JsonNode aliases = raw.get("_aliases");
+        if (aliases != null && aliases.isArray()) {
+            for (JsonNode alias : aliases) {
+                if (alias != null && alias.isString()) {
+                    addKey(keys, alias.asString());
+                }
+            }
+        }
         JsonNode data = raw.get("data");
         if (data != null && data.isObject()) {
             addKey(keys, text(data, "url"));
