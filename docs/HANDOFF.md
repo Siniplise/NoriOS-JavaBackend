@@ -1052,3 +1052,11 @@ node tools/cdp-net-fail.js 4183 15
 - 备份清理（用户 m09661「清理散落在src的备份文件」→ 先移 `_bak`，再按 m09697「把_bak合并到backups」并入 `backups/`）：src 下 23 个 `*.before-*` 最终位于 `backups/<原相对路径>`（即 `backups/src/...`），清单 `backups/MANIFEST-src-backups-20261227.txt`；`backups/src` 原有 247 个旧备份仍在；`_bak` 全部并入 `backups/`（44 个文件、无同名冲突），空目录 `_bak` 已删除；src 下已无 `*.before-*`。还原：`cp "backups/<原相对路径>" "<原相对路径>"`。
 - 本地提交：本次提交含 G17–G22 的 Java 代码/测试与 docs；保持未跟踪不入库：`docs/NoriOS视频抽帧(手动)/`、`docs/inworld/`、`output/`、`voicetmp.json`、`BailianVoiceClone.java`、`PROJECT-CARDS.md`；frontend 注入脚本沿用 .gitignore 忽略。
 - 全量测试依据：build/tmp/full-test-g22.log（855 tests / 0 failures / 0 errors / 46 skipped）。
+
+## 2026-12-27 · G18 剩余部分修复（弗图姆云 doc1/doc3 下载后不进「文件」）
+
+- 用户 m61 指出现象：弗图姆云三份 PDF 里只有接入记录（doc2、`file.futurum_aleph_obs`）能下载后看到，doc1（FT-SI-EVAL）、doc3（FT-ALEPH-UNK）下载后文件列表没有。
+- 根因：旧 Node `injectVaultFiles` 的两条 `DRIVE_FILES`（+ `file.cult_truth`）没迁到 Java，包内也就没有这两个 file 工件；另新前端缺两份对应 PDF。
+- 修复：新增 `content/VaultFiles.java`（三条补丁 file 工件，`download_fact` 门控）；`ArtifactStore.from()` 末尾注入且不重复包内条目；复制 `futurum-si-eval.pdf`(233490) 与 `futurum-aleph-unk.pdf`(555478) 到 `frontend/webAssets/docs/`。详见 OPEN_QUESTIONS Q60。
+- 验证：IDEA 构建 0 problems；全量 `./tools/gtest.sh --offline test` = 858 tests / 0 failures / 0 errors / 46 skipped（`build/tmp/full-test-g18-vault.log`）；4183 上两份 PDF 静态直链 200 application/pdf 且字节数与包内一致。
+- 用户真机验收（m531）：2026-12-27 验证通过——下载 doc1/doc3 后两份 PDF 均出现在「文件」→「下载」并可打开。G18 关闭。备份在 `backups/`（`*.before-g18-vault-files-20261227`）。

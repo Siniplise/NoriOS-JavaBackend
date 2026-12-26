@@ -879,7 +879,33 @@ admin 页附带坑：
 ## Q59 · 2026-12-27：真机通剧情验收结论（用户口径）与备份归档
 
 - 验收（用户 m09650）：G17 / G19 / G20 / G21 已验证；G18 部分缺失；省钱喵剧情线还差东西、当前无法验证；MemoryChain 已校对。
-- G18 现状（对应 Q53）：已修 `client.emitFact` 落库（LocalArcadeWebSocket.java 在 ack 前调 `observer.acceptServerFact(factId)`）与 `/webAssets/**/*.pdf` 静态 MIME（LocalStaticHandler.java EXTENSIONS 加 pdf）；用户判「部分缺失」但未说明缺哪项 → 待下一轮真机确认（候选：下载后文件列表可见性、下载后再打开、其它下载入口）。
+- G18 现状（对应 Q53）：已修 `client.emitFact` 落库（LocalArcadeWebSocket.java 在 ack 前调 `observer.acceptServerFact(factId)`）与 `/webAssets/**/*.pdf` 静态 MIME（LocalStaticHandler.java EXTENSIONS 加 pdf）；用户判「部分缺失」但未说明缺哪项 → 待下一轮真机确认（候选：下载后文件列表可见性、下载后再打开、其它下载入口）。**补充**：剩余缺失已定位并修复（见 Q60），用户 m531 于 2026-12-27 真机验证通过。
 - 省钱喵（对应 Q55）：`manifold.bounty.submit` 事件、`bounty.ext_installed` 门控、`data-arcade-submit` 标记注入均已实现并有单测（LocalArcadeWebSocketBountyTest），但整条剧情线仍差东西，当前无法验证。
 - G22（对应 Q57）：代码+单测（LocalArcadeWebSocketArtifactsTest 11/11）+ 全量 855 tests / 0 failures 已完成，待用户验证。
 - 备份归档（m09661 / m09673 / m09697）：src 下 23 个 `*.before-*` 最终并入 `backups/`（清单 `backups/MANIFEST-src-backups-20261227.txt`），`_bak` 整体并入 `backups/` 后删除，`backups/src` 原有 247 个旧备份保留原处。
+
+## Q60 · 2026-12-27：G18 剩余部分——弗图姆云 doc1/doc3 下载后文件列表看不到
+
+**现象（用户 m61 卡片）**：「G18在下载丹尼尔发来的文件时候只能下载接入记录那条,其余两条下载后文件列表看不到.」
+三条指弗图姆云共享的三份 PDF：FT-SI-EVAL（`futurum.doc1.downloaded`）、FT-ALEPH-OBS-01 接入监测记录（`futurum.doc2.downloaded`）、FT-ALEPH-UNK（`futurum.doc3.downloaded`）。
+
+**机制（旧 Node → Java 迁移漏项）**：
+- 世界包 `file_artifacts` 里只有 `file.futurum_aleph_obs`（doc2），doc1/doc3 对应的 file 工件不存在；旧 Node `nori_proxy.js` 的 `injectVaultFiles(k)` 在拦截 `manifold.artifacts.response` 时按事实 `futurum.doc1.downloaded`/`futurum.doc3.downloaded` 动态补两条 `DRIVE_FILES`（另补 `file.cult_truth`，事实 `cult.unpacked`）。
+- Java 只搬了 `LocalArcadeWebSocket.DOWNLOAD_FACT_FILES` 映射（doc1→`file.futurum_si_eval`、doc3→`file.futurum_unk`），没有对应工件 → 下载事实已记但「下载」目录列不出来；doc2 因包内已有工件而正常。
+- 新前端 `frontend/webAssets/docs/` 缺 `futurum-si-eval.pdf` 与 `futurum-aleph-unk.pdf`（旧前端备份里有），即便列出也会 404。
+
+**修复**：
+- 新增 `src/main/java/net/siniplise/noriosbackend/content/VaultFiles.java`：照旧 Node injectVaultFiles 提供三条补丁 file 工件（`file.cult_truth`、`file.futurum_si_eval`、`file.futurum_unk`），`surfacedAt=0`，data 带 `download_fact`（cult.unpacked / futurum.doc1.downloaded / futurum.doc3.downloaded）与 `binary_asset_path`；`file.cult_truth` 另带 `read_fact=arg.cult_truth` 与旧 Node 原文 `body_md`。
+- `content/ArtifactStore.java` `from()` 末尾追加注入：包内已有同 id 则跳过，否则 exposed + lookupKeys 进 file 类型；可见性仍由 `LocalArcadeWebSocket.visibleArtifact` 的「下载」分支按下载事实门控（不用改 WS 逻辑）。
+- 复制旧前端备份里的两份 PDF 到 `frontend/webAssets/docs/`：`futurum-si-eval.pdf`（233490）、`futurum-aleph-unk.pdf`（555478），与包内 size_bytes 一致（R2：前端只加静态文件，未改前端代码）。
+
+**验证**：
+- 全量 `./tools/gtest.sh --offline test`：858 tests / 0 failures / 0 errors / 46 skipped（`build/tmp/full-test-g18-vault.log`），BUILD SUCCESSFUL。
+- 新增测试：ArtifactStoreTest `vaultFilesAreInjected`、`vaultFilesDoNotDuplicatePackEntry`；LocalArcadeWebSocketArtifactsTest `vaultFilesVisibleOnlyAfterDownloadFacts`（无事实→不列出；syncFacts 后列出）；真实包 file 数量断言 46→49。IDEA 构建 0 problems。
+- 4183 静态直链（旧 class 也立即生效）：`/webAssets/docs/futurum-si-eval.pdf` → 200 application/pdf 233490；`futurum-aleph-unk.pdf` → 200 application/pdf 555478。
+
+**已验证（用户 m531，2026-12-27）**：用户真机验证通过——弗图姆云下载 doc1/doc3 后，两份 PDF 出现在「文件」→「下载」并打开。另 doc3 前端 selectKey 写的是 `file:file.futurum_aleph_unk`，与后端 id `file.futurum_unk` 不一致——只影响下载完成后的自动选中高亮，不影响列出（未改前端）。
+
+**已知遗留**：`futurum-aleph-obs.pdf` 实际 408597 字节，与世界包 `size_bytes` 354778 不一致（既有差异，未处理）。
+
+**备份**：backups/src/main/java/net/siniplise/noriosbackend/content/ArtifactStore.java.before-g18-vault-files-20261227；backups/src/test/java/net/siniplise/noriosbackend/content/ArtifactStoreTest.java.before-g18-vault-files-20261227；backups/src/test/java/net/siniplise/noriosbackend/arcade/LocalArcadeWebSocketArtifactsTest.java.before-g18-vault-files-20261227；backups/docs/HANDOFF.md.before-g18-vault-files-20261227；backups/docs/OPEN_QUESTIONS.md.before-g18-vault-files-20261227。

@@ -151,6 +151,19 @@ class LocalArcadeWebSocketArtifactsTest {
         assertThat(missing.path("status").asInt()).isEqualTo(404);
     }
 
+    private static List<String> fileIds(LocalArcadeWebSocket ws) {
+        List<String> out = new ArrayList<>();
+        ws.handleEvent(json("""
+                {"type":"event","channel":"manifold.artifacts.request","cartridgeId":"manifold.web",
+                 "requestId":"r-files","payload":{"artifactType":"file"}}
+                """), out::add);
+        List<String> ids = new ArrayList<>();
+        for (JsonNode a : json(out.get(0)).path("payload").path("artifacts")) {
+            ids.add(a.path("id").asString());
+        }
+        return ids;
+    }
+
     private static JsonNode fetch(LocalArcadeWebSocket ws, String type, String key) {
         List<String> out = new ArrayList<>();
         ws.handleEvent(json("""
@@ -158,6 +171,21 @@ class LocalArcadeWebSocketArtifactsTest {
                  "requestId":"r-f","payload":{"artifactType":"%s","lookup_key":"%s"}}
                 """.formatted(type, key)), out::add);
         return json(out.get(0)).path("payload");
+    }
+
+    @Test
+    @DisplayName("G18：弗图姆云 doc1/doc3 与宇宙真相.txt 只在对应下载事实到位后进「下载」目录")
+    void vaultFilesVisibleOnlyAfterDownloadFacts(@TempDir Path dir) throws Exception {
+        LocalArcadeWebSocket ws = wsWithPack(writePack(dir));
+
+        assertThat(fileIds(ws)).doesNotContain(
+                "file.futurum_si_eval", "file.futurum_unk", "file.cult_truth");
+
+        ws.syncFacts(Set.of("futurum.doc1.downloaded", "futurum.doc3.downloaded",
+                "cult.unpacked"));
+
+        assertThat(fileIds(ws)).contains(
+                "file.futurum_si_eval", "file.futurum_unk", "file.cult_truth");
     }
 
     @Test

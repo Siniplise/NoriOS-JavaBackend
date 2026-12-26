@@ -34,7 +34,7 @@ class ArtifactStoreTest {
 
         assertThat(store.worldId()).isEqualTo("w-1");
         assertThat(store.size("mail")).isGreaterThanOrEqualTo(15);
-        assertThat(store.size("file")).isGreaterThanOrEqualTo(46);
+        assertThat(store.size("file")).isGreaterThanOrEqualTo(49);   // 包内 46 + VaultFiles 补 3 条
         assertThat(store.size("signal_thread")).isGreaterThanOrEqualTo(6);
         assertThat(store.size("signal_message")).isGreaterThanOrEqualTo(36);
         assertThat(store.size("browser_page")).isGreaterThanOrEqualTo(359);
@@ -136,6 +136,55 @@ class ArtifactStoreTest {
                 "http://[2001:db8:f7c0::1a]/file/d/1m4Pb8wYtC3zRnQe/view");
         assertThat(viaHttp).as("http 写法换协议后命中同一页").isNotNull();
         assertThat(viaHttp.path("id").asString()).isEqualTo(viaHttps.path("id").asString());
+    }
+
+    @Test
+    @DisplayName("G18：世界包没有的弗图姆云两份 PDF 与宇宙真相.txt 作为补丁工件注入")
+    void vaultFilesAreInjected(@TempDir Path dir) throws Exception {
+        ArtifactStore store = ArtifactStore.from(new WorldPack(write(dir, """
+                {"file_artifacts":[
+                  {"id":"file.note","type":"file","data":{"display_path":"文稿/note.txt","folder":"文稿"}}]}
+                """)), "w");
+
+        assertThat(store.size("file")).isEqualTo(4); // 包里 1 条 + 补 3 条
+        JsonNode siEval = store.fetch("file", "file.futurum_si_eval");
+        assertThat(siEval).isNotNull();
+        assertThat(siEval.path("data").path("display_path").asString())
+                .isEqualTo("下载/FT-SI-EVAL 流形研究所收购评估.pdf");
+        assertThat(siEval.path("data").path("binary_asset_path").asString())
+                .isEqualTo("/webAssets/docs/futurum-si-eval.pdf");
+        assertThat(siEval.path("data").path("size_bytes").asInt()).isEqualTo(233490);
+        assertThat(siEval.path("data").path("download_fact").asString())
+                .isEqualTo("futurum.doc1.downloaded");
+        assertThat(siEval.path("surfacedAt").asLong()).isZero();
+
+        JsonNode unk = store.fetch("file", "file.futurum_unk");
+        assertThat(unk).isNotNull();
+        assertThat(unk.path("data").path("binary_asset_path").asString())
+                .isEqualTo("/webAssets/docs/futurum-aleph-unk.pdf");
+        assertThat(unk.path("data").path("size_bytes").asInt()).isEqualTo(555478);
+        assertThat(unk.path("data").path("download_fact").asString())
+                .isEqualTo("futurum.doc3.downloaded");
+
+        JsonNode truth = store.fetch("file", "file.cult_truth");
+        assertThat(truth).isNotNull();
+        assertThat(truth.path("data").path("body_md").asString()).startsWith("# 宇宙真相");
+        assertThat(truth.path("data").path("read_fact").asString()).isEqualTo("arg.cult_truth");
+        assertThat(truth.path("data").path("download_fact").asString()).isEqualTo("cult.unpacked");
+    }
+
+    @Test
+    @DisplayName("G18：世界包自带同 id 工件时不重复注入，以包为准")
+    void vaultFilesDoNotDuplicatePackEntry(@TempDir Path dir) throws Exception {
+        ArtifactStore store = ArtifactStore.from(new WorldPack(write(dir, """
+                {"file_artifacts":[
+                  {"id":"file.futurum_unk","type":"file",
+                   "data":{"display_path":"下载/包里的版本.pdf","folder":"下载"}}]}
+                """)), "w");
+
+        assertThat(store.size("file")).isEqualTo(3); // 包里 1 条 + 补另 2 条
+        assertThat(store.fetch("file", "file.futurum_unk").path("data")
+                .path("display_path").asString()).isEqualTo("下载/包里的版本.pdf");
     }
 
     private static Path write(Path dir, String json) throws Exception {

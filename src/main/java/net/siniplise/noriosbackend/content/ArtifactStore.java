@@ -114,6 +114,29 @@ public final class ArtifactStore {
                 byKey.put("browser_page", Collections.unmodifiableMap(keys));
             }
         }
+        // 下载目录的本地补文件（旧 Node injectVaultFiles）：世界包里没有「宇宙真相.txt」
+        // 和弗图姆云共享的两份 PDF（G18：下载后文件列表看不到）。这里只补工件本体，
+        // 可见性仍由 LocalArcadeWebSocket.visibleArtifact 的「下载」事实门控决定。
+        List<JsonNode> vaultFiles = VaultFiles.build();
+        if (!vaultFiles.isEmpty()) {
+            List<JsonNode> out = new ArrayList<>(byType.getOrDefault("file", List.of()));
+            Map<String, JsonNode> keys = new LinkedHashMap<>(byKey.getOrDefault("file", Map.of()));
+            for (JsonNode raw : vaultFiles) {
+                if (maxPerType > 0 && out.size() >= maxPerType) {
+                    break;
+                }
+                if (keys.containsKey(text(raw, "id"))) {
+                    continue; // 世界包自己带了这条，不重复注入
+                }
+                JsonNode artifact = exposed(raw);
+                out.add(artifact);
+                for (String key : lookupKeys(raw)) {
+                    keys.putIfAbsent(key, artifact);
+                }
+            }
+            byType.put("file", List.copyOf(out));
+            byKey.put("file", Collections.unmodifiableMap(keys));
+        }
         return new ArtifactStore(worldId, Collections.unmodifiableMap(byType),
                 Collections.unmodifiableMap(byKey), maxPerType);
     }
