@@ -1104,3 +1104,11 @@ node tools/cdp-net-fail.js 4183 15
 - 待办：桌面壁纸（QtWebEngine 本地页面）黑条注入手段；dock 上 system.repair 修复进度条缺失（RepairController / app-install-runtime 线索）。
 - 备份：backups/src/main/resources/static/nori-render-fix.js.before-shroud-latch-20261227、...before-shimmer-fix-20261227、...before-default-shroud-20261227；docs 备份 *.before-render-fix-20261227。
 
+## 2026-12-27 · 修复 dock 上 system.repair 修复进度条缺失（syncFacts 不再发 system.setState）
+
+- 根因：syncFacts 的 runtime_transition 带 cmd.type="system.setState" → Nori.Web qbe onTransition 把 system.setState 当剧情跳转（jumpEpoch++）→ 桌面壳 Fragment key=jumpEpoch 整壳重挂载 → boot-shroud 重播（黑屏）、app-install-runtime 重置后直接 downloaded（无进度条/弹跳/红点）；Nx 订阅也因 jumpEpoch 重置被静默（toast 等不触发）。
+- 修复：LocalArcadeWebSocket.java 新增 FACTS_SYNC_CMD="system.syncFacts"（:1723），syncFacts 的 cmd.type 改用它（:1768）；LocalArcadeWebSocketArtifactsTest 加断言。详见 OPEN_QUESTIONS Q65。
+- 验证：IDEA 构建 0 problems；全量 876 tests / 0 failures / 0 errors / 46 skipped（build/tmp/full-test-facts-sync-cmd.log）；4183 重启并 curl 200。
+- 待验证：用户真机触发 system.repair 看 dock 进度条/弹跳，及新出现的 toast 是否正常。
+- 备份：*.before-facts-sync-cmd-20261227（LocalArcadeWebSocket.java / LocalArcadeWebSocketArtifactsTest.java / docs）。
+

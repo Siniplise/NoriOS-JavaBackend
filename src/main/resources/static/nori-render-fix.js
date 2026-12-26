@@ -211,6 +211,133 @@
       console.info("[renderprobe] mark", probe.marks[probe.marks.length - 1]);
     };
 
+    // ---- v9（2026-12-27）：dock 安装进度条 + 事实时序观测（排查 system.repair 修复进度条缺失） ----
+    probe.factEvents = [];
+    probe.dockEvents = [];
+    probe.dockScans = 0;
+    probe.dockScanErr = "";
+    probe.dockAnims = [];
+    probe.factPush = function (ev) {
+      probe.factEvents.push(ev);
+      if (probe.factEvents.length > 120) probe.factEvents.shift();
+      console.info("[renderprobe] fact", ev);
+    };
+    // 观察 WebSocket：收帧里的事实事件（factEmitted / facts 快照）、发帧里的 client.emitFact。
+    try {
+      var WS0 = window.WebSocket;
+      if (WS0 && !WS0.__noriFactPatched) {
+        var WS = function (url, protocols) {
+          var ws = protocols === undefined ? new WS0(url) : new WS0(url, protocols);
+          try {
+            ws.addEventListener("message", function (ev) {
+              try {
+                var s = typeof ev.data === "string" ? ev.data : "";
+                if (!s || s.length > 200000) return;
+                if (s.indexOf("fact") < 0 && s.indexOf("system.repaired") < 0 && s.indexOf("mail.help.read") < 0) return;
+                var at = Math.round(performance.now());
+                var j = JSON.parse(s);
+                var out = { at: at, dir: "in", type: String(j.type || j.kind || "").slice(0, 40) };
+                var found = [];
+                var tr = j.transition || (j.message && j.message.transition) || null;
+                if (tr && tr.events) {
+                  for (var i = 0; i < tr.events.length && i < 40; i++) {
+                    var e2 = tr.events[i];
+                    if (e2 && /fact/i.test(String(e2.type || ""))) found.push(String(e2.type) + ":" + String(e2.fact || ""));
+                  }
+                }
+                if (j.facts && j.facts.length !== undefined) {
+                  found.push("facts:" + (Array.isArray(j.facts) ? j.facts.length : typeof j.facts));
+                  if (Array.isArray(j.facts)) {
+                    if (j.facts.indexOf("system.repaired") >= 0) found.push("has:system.repaired");
+                    if (j.facts.indexOf("mail.help.read") >= 0) found.push("has:mail.help.read");
+                  }
+                }
+                for (var k in j) {
+                  if (k === "fact" || k === "factId") found.push(k + "=" + String(j[k]));
+                }
+                if (found.length) {
+                  out.ev = found.slice(0, 10);
+                  probe.factPush(out);
+                }
+              } catch (e) {}
+            });
+            var send0 = ws.send;
+            ws.send = function (data) {
+              try {
+                if (typeof data === "string" && data.indexOf("emitFact") >= 0) {
+                  var j = JSON.parse(data);
+                  var fid = (j.cmd && (j.cmd.factId || j.cmd.fact)) || j.factId || "";
+                  probe.factPush({ at: Math.round(performance.now()), dir: "out", type: String(j.type || "").slice(0, 40), ev: ["emitFact:" + String(fid)] });
+                }
+              } catch (e) {}
+              return send0.apply(this, arguments);
+            };
+          } catch (e) {}
+          return ws;
+        };
+        WS.prototype = WS0.prototype;
+        ["CONNECTING", "OPEN", "CLOSING", "CLOSED"].forEach(function (k) { try { WS[k] = WS0[k]; } catch (e) {} });
+        WS.__noriFactPatched = true;
+        window.WebSocket = WS;
+      }
+    } catch (e) {}
+    // 观察 dock 上安装态：进度条 div[class*="bottom-[12%]"] 与下载角标 svg[class*="text-amber-400"]。
+    var dockLastKey = "";
+    var dockScan = function (at) {
+      probe.dockScans++;
+      try {
+        var bars = doc.querySelectorAll('div[class*="bottom-[12%]"]');
+        var items = [];
+        for (var i = 0; i < bars.length && i < 12; i++) {
+          var b = bars[i];
+          var cs = getComputedStyle(b);
+          var inner = b.firstElementChild;
+          var op = parseFloat(cs.opacity || "1");
+          items.push({
+            op: Math.round(op * 100) / 100,
+            vis: cs.display !== "none" && cs.visibility !== "hidden" && op > 0.01,
+            w: inner ? Math.round(inner.getBoundingClientRect().width) : -1,
+            bw: Math.round(b.getBoundingClientRect().width)
+          });
+        }
+        var dots = doc.querySelectorAll('svg[class*="text-amber-400"]');
+        var dotsVisible = 0;
+        for (var d = 0; d < dots.length && d < 12; d++) {
+          var pr = dots[d].parentElement;
+          var pcs = pr ? getComputedStyle(pr) : null;
+          if (pcs && parseFloat(pcs.opacity || "1") > 0.01) dotsVisible++;
+        }
+        var key = JSON.stringify(items.map(function (o) { return (o.vis ? 1 : 0) + ":" + o.w + ":" + o.op; })) + "|" + dotsVisible;
+        if (key !== dockLastKey) {
+          dockLastKey = key;
+          probe.dockEvents.push({ at: at, bars: items, dots: dotsVisible });
+          if (probe.dockEvents.length > 80) probe.dockEvents.shift();
+        }
+      } catch (e) {
+        probe.dockScanErr = String(e).slice(0, 140);
+      }
+    };
+    // 记录 dock 弹跳等 WAAPI 动画（desktop-dock.tsx 的 slotRef.current.animate）。
+    try {
+      var anim0 = window.Element && Element.prototype && Element.prototype.animate;
+      if (typeof anim0 === "function" && !anim0.__noriAnimPatched) {
+        var animWrapped = function (kf, opts) {
+          try {
+            var dur = opts && typeof opts === "object" ? Number(opts.duration) : NaN;
+            if (isFinite(dur) && dur > 0) {
+              var el = this;
+              var cls = String(el.className && el.className.baseVal !== undefined ? el.className.baseVal : el.className || "").slice(0, 80);
+              var rc = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+              probe.dockAnims.push({ at: Math.round(performance.now()), dur: Math.round(dur), tag: el.tagName, cls: cls, top: rc ? Math.round(rc.top) : -1, h: rc ? Math.round(rc.height) : -1, bot: rc ? Math.round(rc.bottom) : -1, nearBottom: rc ? rc.bottom > innerHeight - 180 : false });
+              if (probe.dockAnims.length > 60) probe.dockAnims.shift();
+            }
+          } catch (e) {}
+          return anim0.apply(this, arguments);
+        };
+        animWrapped.__noriAnimPatched = true;
+        Element.prototype.animate = animWrapped;
+      }
+    } catch (e) {}
     // ---- v3（2026-12-27）：全屏覆盖层检测 + 自动上报 ----
     probe.coverEvents = [];
     probe.rootRebuilds = [];
@@ -663,6 +790,7 @@
         });
         if (t - lastBarScan > 450) {
           lastBarScan = t;
+          try { dockScan(Math.round(t)); } catch (e) {}
           // 450ms 一次的全量扫描：DOM 横列扫描 + WebGL 两行（第二道保险）
           Promise.resolve().then(function () {
             try { barScan(Math.round(t)); } catch (e) { probe.barScanErr = String(e).slice(0, 140); }
@@ -779,6 +907,11 @@
         glSamples: GL_CTXS.map(function (g) { return { cls: g.cls, w: g.canvas.width, h: g.canvas.height, rows: g.lastRows || [] }; }),
         barScans: probe.barScans,
         barScanErr: probe.barScanErr,
+        factEvents: probe.factEvents.slice(-80),
+        dockEvents: probe.dockEvents.slice(-60),
+        dockAnims: probe.dockAnims.slice(-40),
+        dockScans: probe.dockScans,
+        dockScanErr: probe.dockScanErr,
         traceLogs: (probe.traceLogs || []).slice(-6),
         unknownShaders: probe.unknownShaders || [],
         visibility: doc.visibilityState,

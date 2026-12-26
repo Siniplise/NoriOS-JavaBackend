@@ -1014,3 +1014,27 @@ admin 页附带坑：
 
 **本轮新增备份**：backups/src/main/resources/static/nori-render-fix.js.before-shroud-latch-20261227、backups/src/main/resources/static/nori-render-fix.js.before-shimmer-fix-20261227、backups/src/main/resources/static/nori-render-fix.js.before-default-shroud-20261227、backups/docs/OPEN_QUESTIONS.md.before-render-fix-20261227、backups/docs/HANDOFF.md.before-render-fix-20261227。
 
+---
+
+## Q65 · dock 上 system.repair 修复进度条缺失 = 每次 facts 同步都把桌面壳整壳重挂载（cmd.type=system.setState 误触 jumpEpoch）
+
+**现象**（用户 m1546 三条症状之三）：系统修复（system.repair）时 dock 上该应用的安装/修复进度动画（下载中→进度条→弹跳/红点）完全不出现，图标直接出现。前两条（黑屏、黑条）已修（见上 Q64 后续节）。
+
+**根因（前端因果链，打包版 frontend/assets/NormalApp-Cn6agT0F.js）**：
+1. 后端 `LocalArcadeWebSocket.syncFacts` 每轮 facts 变化发一条 `runtime_transition`，其中 `transition.cmd.type = "system.setState"`（改前 :1755）。
+2. 前端 qbe 的 `E.onTransition(...)`（@1245312）：`const C = M.cmd?.type === "system.setState"; ... C ? (k && R({silent:!0}), f(), d(P=>P+1)) : (N||A) && R({silent:!1});` —— `d` 是 `jumpEpoch` 的 setState，**system.setState 被当成「剧情跳转」递增 jumpEpoch**。
+3. 桌面壳 vV 内层 `b.jsxs(g.Fragment, {children:[...]}, h)` 的 key `h = Uh() = useContext(Fh).jumpEpoch`（@3317678）→ jumpEpoch 每变一次，整个桌面壳（含 boot-shroud、app-install-runtime 等 11 个组件）重挂载。
+4. app-install-runtime 的 aGe（@2376250–2380200）在挂载时用 ref 记住「第一次同步」；重挂载把 ref 重置 → 下一次同步见 system.repaired 已存在，直接 `Hc(id,"downloaded")`，跳过 notDownloaded→downloading→downloaded → dock 无进度条/弹跳/红点（对应 v9 探针 dockEvents 无 op=1 条）。
+5. 同一 jumpEpoch 还被 Nx（@1255491，d0/Ox 订阅）当「重置已见 facts」的开关：`if (o.current !== r) s.current = null; if (s.current === null) { s.current = new Set(t); return; }` → 每次 jumpEpoch 变化都把已有 facts 设成新 baseline、**不触发 handler** → 正常应弹的 system.repaired 修复 toast、邮件到达 toast、文件恢复 toast、qfr.installed toast、arg.manifold_unlocked 触发等全被静默。
+6. 黑屏的来源也是它：boot-shroud 随壳重挂载重播 0.6s 淡出（Q64 已用 latch 兜住症状，本次修根因）。
+
+**修复（后端，最小改动）**：
+- `LocalArcadeWebSocket.java:1723` 新增 `static final String FACTS_SYNC_CMD = "system.syncFacts";`（带注释说明）；`:1768` 把 `cmd.put("type","system.setState")` 改为 `cmd.put("type", FACTS_SYNC_CMD)`。前端 `system.setState` 字符串全文件仅 @1245312 一处判断；`CartridgeRuntime.commitState` 在 cmd==null 时合成的 system.setState 无调用方（唯一调用者 syncFacts 传了 cmd）。改后前端走 onTransition 的普通分支 `(N||A) && R({silent:!1})`：facts store replace 有变化时 R 注册刷新（fallback setTimeout(0) → f() 全量重拉 artifactSignal；或 jbe 事件到达 → h(changedArtifactTypes)/f()），jumpEpoch 不变。
+- 测试：`LocalArcadeWebSocketArtifactsTest.syncFactsProducesRealTransition` 加断言 `t.path("cmd").path("type") == "system.syncFacts"`。
+
+**行为变化（预期，属原设计）**：jumpEpoch 不再随 facts 变 → d0/Ox 的「fact 到达」回调首次真正触发：修复 toast、邮件到达 toast、文件恢复 toast、qfr.installed toast、arg.manifold_unlocked（y2.trigger() + Z8e(Ett)）、dGe 的 memoryLockdown 钩子 d0(f0/h0, V4)。真实剧情跳转（jumpScenario 未 commit 分支的 `f(), d(w=>w+1)`）仍 bump，保持原来「跳转重置 baseline」语义。nori-render-fix.js 的 watchShroud latch 保留作兜底。
+
+**验证**：IDEA build_project isSuccess、problems []；全量 `./tools/gtest.sh --offline test` 876 tests / 0 failures / 0 errors / 46 skipped，EXIT=0（build/tmp/full-test-facts-sync-cmd.log）；4183 重启（04:19:19 Started），curl / 200 SIZE=49222、/api/terminal/config 正常。**待用户真机验证**：触发系统修复（system.repaired）时 dock 上出现安装/修复进度条与弹跳/红点，且无多余异常。
+
+**备份**：backups/src/main/java/net/siniplise/noriosbackend/arcade/LocalArcadeWebSocket.java.before-facts-sync-cmd-20261227、backups/src/test/java/net/siniplise/noriosbackend/arcade/LocalArcadeWebSocketArtifactsTest.java.before-facts-sync-cmd-20261227、backups/docs/OPEN_QUESTIONS.md.before-q65-20261227、backups/docs/HANDOFF.md.before-q65-20261227。
+

@@ -1698,6 +1698,19 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
     }
 
     /**
+     * facts 投影同步（{@link #syncFacts}）所用 transition 的 cmd 类型。
+     *
+     * <p>不能写 {@code system.setState}：Nori.Web 桌面壳的 onTransition（qbe）把
+     * {@code cmd.type === "system.setState"} 当成剧情跳转，会递增 {@code Fh.jumpEpoch}；
+     * 桌面壳内层 Fragment 以 jumpEpoch 作 key，于是整壳重挂载——boot-shroud 重播（整屏黑一下）、
+     * app-install-runtime 的安装运行时 aGe 被重置后首次同步就把 system.repaired 判成已下载，
+     * dock 上的安装进度条/弹跳/红点全被跳过（见 docs/OPEN_QUESTIONS.md Q65）。
+     * facts 同步不是跳转，用中性类型，让前端走 onTransition 的普通刷新分支
+     * （facts store replace + artifacts.invalidated）。
+     */
+    static final String FACTS_SYNC_CMD = "system.syncFacts";
+
+    /**
      * 把会话事实投影进 `manifold.web` 的 state，产出真实的 transition（B2）。
      *
      * <p>前端只认两件事：
@@ -1752,7 +1765,7 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
                 event.put("fact", fact);
             }
             ObjectNode cmd = MAPPER.createObjectNode();
-            cmd.put("type", "system.setState");
+            cmd.put("type", FACTS_SYNC_CMD);
             CartridgeRuntime.Commit commit = runtime.commitState("system", cmd, newState, events);
             knownFacts = next;
             if (!commit.committed()) {

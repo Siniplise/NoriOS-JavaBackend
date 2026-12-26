@@ -220,6 +220,9 @@ class LocalArcadeWebSocketArtifactsTest {
         assertThat(transition.path("cartridgeId").asString()).isEqualTo("manifold.web");
         assertThat(transition.path("version").asLong()).isEqualTo(1L);
         JsonNode t = transition.path("transition");
+        // Q65：cmd.type 不能是 system.setState——Nori.Web 桌面壳收到它会递增 jumpEpoch 重挂载整个壳
+        // （boot-shroud 重播黑屏、app-install-runtime 重置后跳过 dock 安装进度条）。
+        assertThat(t.path("cmd").path("type").asString()).isEqualTo("system.syncFacts");
         assertThat(t.path("patches")).hasSize(1);
         assertThat(t.path("patches").path(0).path("op").asString()).isEqualTo("replace");
         assertThat(t.path("patches").path(0).path("path").asString()).isEqualTo("/facts");
