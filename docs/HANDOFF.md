@@ -1078,3 +1078,12 @@ node tools/cdp-net-fail.js 4183 15
 - 待验证：用户真机 ssh 两种主机 → ls/cat/download PDF → 文件进下载 → 提交省钱喵。
 - 备份：`*.before-nas-20261227`（LocalArcadeWebSocket.java / docs）。
 
+## 2026-12-27 · G6：deep-dive PDF 在未连 ssh 的新账户提前出现（downloadedFiles 跨账号泄漏）
+
+- 现象（用户 m5626）：新账户没连 ssh、没有 download.hanyue_consent 事实，文件列表里却先出现了「下载/deep-dive-consent-review.pdf」。
+- 根因：单例 LocalArcadeWebSocket 的 downloadedFiles（LocalArcadeWebSocket.java:1344）跨账号共享，download 时（:1115）add 后永不清理；新账号/登出/读档的 resetFacts 只重置 knownFacts/mounted，没清它，visibleArtifact 的 downloadedFiles.contains 让文件提前可见。
+- 修复：resetFacts 里加 `downloadedFiles.clear();`；新增单测 `LocalArcadeWebSocketNasTest.downloadedFilesDoNotLeakAcrossAccounts`。详见 OPEN_QUESTIONS Q63。
+- 验证：IDEA 构建 0 problems；全量 870 tests / 0 failures / 0 errors / 46 skipped（`build/tmp/full-test-g6.log`）；4183 重启后 /api/terminal/config 200。
+- 待验证：用户真机新账户文件列表不出现 deep-dive PDF、ssh 下载后正常出现。
+- 备份：`*.before-g6-downloaded-20261227`（LocalArcadeWebSocket.java / LocalArcadeWebSocketNasTest.java / docs）。
+

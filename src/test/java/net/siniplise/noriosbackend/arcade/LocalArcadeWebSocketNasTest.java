@@ -250,6 +250,34 @@ class LocalArcadeWebSocketNasTest {
     }
 
     @Test
+    @DisplayName("G6：换账号后上一个账号的下载记录不泄漏——新账号「下载」目录看不到没下载过的 deep-dive PDF")
+    void downloadedFilesDoNotLeakAcrossAccounts(@TempDir Path dir) throws Exception {
+        LocalArcadeWebSocket ws = new LocalArcadeWebSocket();
+        ws.attachArtifacts(ArtifactStore.from(new WorldPack(writePack(dir)), "w"));
+
+        // 新账号（空 facts）：下载目录里还看不到
+        ws.resetFacts(Set.of());
+        assertThat(fileIds(ws)).doesNotContain("file.hanyue_consent");
+
+        // 账号 A：ssh 下载 deep-dive（没有 observer，事实不落账，只走 downloadedFiles 记录）
+        JsonNode ok = result(ws, "nas.download",
+                MAPPER.createObjectNode().put("path", "/work/deep-dive-consent-review.pdf"), "r-1");
+        assertThat(ok.path("ok").asBoolean()).isTrue();
+        assertThat(fileIds(ws)).contains("file.hanyue_consent");
+
+        // 换到账号 B：投影重置成空 facts，账号 A 的下载记录不能跟过来
+        ws.resetFacts(Set.of());
+        assertThat(fileIds(ws)).doesNotContain("file.hanyue_consent");
+
+        // 账号 B 自己下载后正常出现
+        JsonNode again = result(ws, "nas.download",
+                MAPPER.createObjectNode().put("path", "/work/deep-dive-consent-review.pdf"), "r-2");
+        assertThat(again.path("ok").asBoolean()).isTrue();
+        assertThat(again.path("already").asBoolean()).isFalse();
+        assertThat(fileIds(ws)).contains("file.hanyue_consent");
+    }
+
+    @Test
     @DisplayName("G5：NasSimulator 路径规范化与主机判定（旧 Node nasResolve 语义）")
     void simulatorPathAndHostRules() {
         assertThat(NasSimulator.resolve("")).isEqualTo("/");

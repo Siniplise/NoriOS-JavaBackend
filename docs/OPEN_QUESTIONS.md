@@ -954,3 +954,25 @@ admin 页附带坑：
 
 **备份**：backups/src/main/java/net/siniplise/noriosbackend/gateway/LocalStaticHandler.java.before-terminal-20261227；backups/src/main/java/net/siniplise/noriosbackend/gateway/HttpReverseProxy.java.before-terminal-api-20261227；backups/src/main/resources/static/terminal/TerminalWindow.js.before-terminal-20261227；backups/src/main/resources/static/terminal/TerminalWindow.js.before-terminal-naming-20261227；backups/src/main/resources/static/admin.html.before-terminal-20261227；backups/src/main/resources/config/nori-backend.json.before-terminal-20261227；backups/frontend-assets/TerminalWindow-Hb4yqnNK.js.before-terminal-20261227；backups/docs/HANDOFF.md.before-terminal-20261227；backups/docs/OPEN_QUESTIONS.md.before-terminal-20261227。
 
+## Q63 · 2026-12-27：deep-dive PDF（file.hanyue_consent）在未连 ssh 下载的新账户上提前出现
+
+**现象（用户 m5626）**：「deep-dive 的 PDF 会在没连 ssh 下载的新账户上出现（没 fact 提前出现）」——新账户还没连 ssh、没有 download.hanyue_consent 事实，文件列表里却已经有「下载/deep-dive-consent-review.pdf」。
+
+**机制**：
+- LocalArcadeWebSocket 是单例（GatewayWebSocketConfig 只 new 一次），字段 `downloadedFiles`（src/main/java/net/siniplise/noriosbackend/arcade/LocalArcadeWebSocket.java:1344，ConcurrentHashMap.newKeySet）挂在它上面，跨账号共享；download 成功时 `:1115` 执行 downloadedFiles.add(fileId)，之后永不清理。
+- 新账号/登出/读档走 SessionRuntime.java:1478/:1496/:1537/:1567 → resetWorldInLoop(:1606) → arcadeReset.accept(Set.of()) → resetFacts，原本只重置 knownFacts/mounted，没有清 downloadedFiles。
+- visibleArtifact（LocalArcadeWebSocket.java:783-847）的下载门控里 `downloadedFiles.contains(id)` 仍为真 → 新账户即使 knownFacts 为空也能看见 `file.hanyue_consent`（deep-dive PDF）。
+- 旧 Node 的 DOWNLOADED 同样是模块级全局（nori_proxy.js:1855），是历史遗留语义被一起搬过来。
+
+**修复**：
+- resetFacts 在 knownFacts 赋值后加 `downloadedFiles.clear();` + 注释（换账号/登出/读档时跟 facts 一起清掉；已在 facts 里的下载仍由 visibleArtifact 放行）。
+- 新增单测 `LocalArcadeWebSocketNasTest.downloadedFilesDoNotLeakAcrossAccounts`：无 observer 的 ws，空 facts 时不含 file.hanyue_consent → nas.download 后含 → resetFacts(Set.of()) 后又不含 → 再下载 already=false 且含。
+
+**验证**：
+- IDEA build_project → isSuccess true problems []；全量 `./tools/gtest.sh --offline test` = 870 tests / 0 failures / 0 errors / 46 skipped，106 classes（build/tmp/full-test-g6.log，EXIT=0）。
+- 4183 重启后 curl /api/terminal/config → 200 {"ok":true,"user":"researcher001","hostname":"ManifoldInstitute"}（服务正常）。
+
+**待验证**：用户真机验证——新账户（未连 ssh、无 download.hanyue_consent）文件列表不出现 deep-dive PDF；连 ssh 下载后正常出现。【待用户真机验证】
+
+**备份**：backups/src/main/java/net/siniplise/noriosbackend/arcade/LocalArcadeWebSocket.java.before-g6-downloaded-20261227；backups/src/test/java/net/siniplise/noriosbackend/arcade/LocalArcadeWebSocketNasTest.java.before-g6-downloaded-20261227；backups/docs/OPEN_QUESTIONS.md.before-g6-downloaded-20261227；backups/docs/HANDOFF.md.before-g6-downloaded-20261227。
+

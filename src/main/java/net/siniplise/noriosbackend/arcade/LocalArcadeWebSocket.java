@@ -273,6 +273,10 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
         knownFacts = facts == null
                 ? java.util.Set.of()
                 : java.util.Collections.unmodifiableSet(new java.util.LinkedHashSet<>(facts));
+        // G6：downloadedFiles 挂在单例 WS 上，跨账号共享。上一个账号下载过的文件会漏进下一个
+        // 账号的「下载」目录（没下载事实也看得见）。换账号/登出/读档时跟 facts 一起清掉；
+        // 已在 facts 里的下载（download.hanyue_consent、*.downloaded）仍由 visibleArtifact 放行。
+        downloadedFiles.clear();
         // G22：读档/登出/换账号后，manifold.web 的 state 必须一起回到出生形状再写进新 facts。
         // 以前这里只换了 knownFacts（单例 WS 上的副本），state.facts 还是旧的/空的：
         // world_joined 给前端的快照就是空 facts → 世界停在初始（管理页却有 73 条）；
