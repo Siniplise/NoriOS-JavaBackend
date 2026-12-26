@@ -1,6 +1,7 @@
 package net.siniplise.noriosbackend.gateway;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -8,10 +9,12 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import net.siniplise.noriosbackend.mod.ModRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.core.io.buffer.DataBuffer;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
@@ -71,6 +74,15 @@ public class LocalStaticHandler {
 
     /** mod 资源前缀。刻意固定在这里：不许 mod 占用 `/assets/`，否则会互相覆盖文件。 */
     static final String MODS_PREFIX = "/_mods/";
+
+    /**
+     * 维护版前端模块的静态路由覆盖：请求路径 → classpath 资源。
+     * 前端包（frontend/）是第三方产物不手改（R2），游戏内终端的改造版放
+     * {@code src/main/resources/static/terminal/TerminalWindow.js}，用同 URL 覆盖旧模块，
+     * 这样模块之间的相对 import 与前端包里的动态引用都不用动。
+     */
+    static final Map<String, String> OVERRIDES = Map.of(
+            "/assets/TerminalWindow-Hb4yqnNK.js", "static/terminal/TerminalWindow.js");
 
     public LocalStaticHandler(ObjectProvider<
             net.siniplise.noriosbackend.config.ConfigLoader.Loaded> configProvider,
@@ -214,24 +226,34 @@ public class LocalStaticHandler {
         ServerHttpRequest request = exchange.getRequest();
         ServerHttpResponse response = exchange.getResponse();
         String rawPath = request.getURI().getRawPath();
-        // mod 资源走自己的目录；其余走主静态根目录
-        Path file = rawPath != null && rawPath.startsWith(MODS_PREFIX)
-                ? resolveModFile(rawPath)
-                : resolve(rawPath);
-        if (file == null) {
-            return Mono.just(false);   // 越界或不存在 ⇒ 交给调用方走 SPA 兜底/404
-        }
-
+        // 维护版模块优先：命中覆盖表的 URL 直接从 classpath 读（见 OVERRIDES）
         byte[] body;
-        try {
-            body = Files.readAllBytes(file);
-        } catch (IOException e) {
-            log.warn("static: 读不了 {}: {}", file, e.toString());
-            return Mono.just(false);
+        long mtime;
+        Path typeHint;
+        ClasspathOverride override = overrideFor(rawPath);
+        if (override != null) {
+            body = override.body();
+            mtime = override.mtime();
+            typeHint = override.typeHint();
+        } else {
+            // mod 资源走自己的目录；其余走主静态根目录
+            Path file = rawPath != null && rawPath.startsWith(MODS_PREFIX)
+                    ? resolveModFile(rawPath)
+                    : resolve(rawPath);
+            if (file == null) {
+                return Mono.just(false);   // 越界或不存在 ⇒ 交给调用方走 SPA 兜底/404
+            }
+            try {
+                body = Files.readAllBytes(file);
+            } catch (IOException e) {
+                log.warn("static: 读不了 {}: {}", file, e.toString());
+                return Mono.just(false);
+            }
+            mtime = lastModifiedMillis(file);
+            typeHint = file;
         }
 
         long size = body.length;
-        long mtime = lastModifiedMillis(file);
         // ETag 用"大小+修改时间"：内容变了它必变，且不用读两遍算哈希。
         // 强 ETag（不加 W/ 前缀），因为范围请求要靠它判断分片是否还对应同一份内容。
         String etag = "\"" + Long.toHexString(size) + "-" + Long.toHexString(mtime) + "\"";
@@ -243,7 +265,7 @@ public class LocalStaticHandler {
         // 所以用 no-cache（**允许**缓存，但每次要回来确认），既省流量又不会拿陈旧文件。
         headers.set(HttpHeaders.CACHE_CONTROL, "no-cache, no-transform");
         headers.set(HttpHeaders.ACCEPT_RANGES, "bytes");
-        headers.setContentType(mediaTypeFor(file));
+        headers.setContentType(mediaTypeFor(typeHint));
         headers.set(HttpHeaders.CONTENT_LENGTH, Long.toString(size));
 
         // 入口页要注入登录补丁（原先是对上游返回的 HTML 做，现在换我们自己的文件，逻辑不变）
@@ -395,6 +417,32 @@ public class LocalStaticHandler {
             }
             return new long[]{start, Math.min(end, size - 1)};
         } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    private record ClasspathOverride(byte[] body, long mtime, Path typeHint) {}
+
+    /**
+     * 查覆盖表并从 classpath 读维护版模块；没命中或资源缺失返回 {@code null}（退回原静态文件）。
+     * 资源缺失只记一条 warn：退回旧模块仍能跑，不至于让整个终端模块 404。
+     */
+    private static ClasspathOverride overrideFor(String rawPath) {
+        String resourcePath = rawPath == null ? null : OVERRIDES.get(rawPath);
+        if (resourcePath == null) {
+            return null;
+        }
+        ClassPathResource res = new ClassPathResource(resourcePath);
+        if (!res.exists()) {
+            log.warn("static: 覆盖资源不存在，退回原文件：{}", resourcePath);
+            return null;
+        }
+        try (InputStream in = res.getInputStream()) {
+            long mtime = res.lastModified();
+            return new ClasspathOverride(in.readAllBytes(),
+                    mtime > 0 ? mtime : System.currentTimeMillis(), Path.of(resourcePath));
+        } catch (IOException e) {
+            log.warn("static: 读不了覆盖资源 {}: {}", resourcePath, e.toString());
             return null;
         }
     }

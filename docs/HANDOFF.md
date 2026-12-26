@@ -1060,3 +1060,12 @@ node tools/cdp-net-fail.js 4183 15
 - 修复：新增 `content/VaultFiles.java`（三条补丁 file 工件，`download_fact` 门控）；`ArtifactStore.from()` 末尾注入且不重复包内条目；复制 `futurum-si-eval.pdf`(233490) 与 `futurum-aleph-unk.pdf`(555478) 到 `frontend/webAssets/docs/`。详见 OPEN_QUESTIONS Q60。
 - 验证：IDEA 构建 0 problems；全量 `./tools/gtest.sh --offline test` = 858 tests / 0 failures / 0 errors / 46 skipped（`build/tmp/full-test-g18-vault.log`）；4183 上两份 PDF 静态直链 200 application/pdf 且字节数与包内一致。
 - 用户真机验收（m531）：2026-12-27 验证通过——下载 doc1/doc3 后两份 PDF 均出现在「文件」→「下载」并可打开。G18 关闭。备份在 `backups/`（`*.before-g18-vault-files-20261227`）。
+
+## 2026-12-27 · 游戏内终端扩展（bash 样式 + 管理页 hostname/user + Tab 补全）
+
+- 需求与实现详见 OPEN_QUESTIONS Q61。核心文件：src/main/resources/static/terminal/TerminalWindow.js（覆盖 /assets/TerminalWindow-Hb4yqnNK.js，LocalStaticHandler 的 classpath OVERRIDES）、admin/TerminalConfigController.java（/api/terminal/config 与 /api/admin/terminal/config）、gateway/HttpReverseProxy.java（放行 /api/terminal/config）、src/main/resources/static/admin.html（终端视图）。
+- 模版命名/参数按用户补充：Nori Plasma / norios-plasmashell / norios-kernel；内核 norios-1.2.0-lts、内存 256GB、存储 68TiB；CPU BMD Ryzon 90 850X4D（256 核/512 线程）、GPU NVIDIY H9000 500GB PCIe；只保留 fastfetch，logo 用 icon.png 转字符画。
+- 验证：IDEA 构建 0 problems；单测 --tests TerminalConfigControllerTest 5 tests 通过，全量 865 tests / 0 failures / 0 errors / 46 skipped（build/tmp/full-test-terminal3.log，含 TerminalEndpointRoutingTest）；4183 重启后 GET /api/terminal/config 200、JS 覆盖 200（56735 字节）、/api/admin/terminal/config 未登录 401。
+- 用户验收：2026-12-27 任务卡片标记完成（归档 T16），终端改造项通过。
+- 备份：见 Q61 末尾（*.before-terminal-20261227 / *.before-terminal-naming-20261227 / *.before-terminal-api-20261227）。
+

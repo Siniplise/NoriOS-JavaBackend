@@ -226,7 +226,10 @@ public class HttpReverseProxy implements WebFilter, Ordered {
                 || LOCAL_ARCADE_PATHS.contains(path)
                 // 本地人格服务（2026-11-22 加）：Java 进程自己承当原 25503 的那批端点。
                 // 仍然逐个精确列，不按前缀划 —— 理由见上面的注释（`/nori-*.js` 踩过）。
-                || PERSONA_PATHS.contains(path);
+                || PERSONA_PATHS.contains(path)
+                // 游戏内终端配置（2026-12-27 加）：GET /api/terminal/config 是公开只读的 user/hostname。
+                // 不在这里放行的话，请求会掉进下面的静态/SPA 分支并被 404 JSON 顶掉。
+                || path.equals("/api/terminal/config");
     }
 
     /**

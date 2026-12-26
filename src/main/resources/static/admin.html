@@ -364,6 +364,7 @@
       <a class="nav-link" data-view="peek" href="#/peek"><span class="nav-ico">✦</span>Nori 现状</a>
       <a class="nav-link" data-view="ops" href="#/ops"><span class="nav-ico">⚙</span>运维</a>
       <a class="nav-link" data-view="config" href="#/config"><span class="nav-ico">▤</span>配置</a>
+      <a class="nav-link" data-view="terminal" href="#/terminal"><span class="nav-ico">⌨</span>终端</a>
       <a class="nav-link" data-view="ai" href="#/ai"><span class="nav-ico">♪</span>AI 与语音</a>
       <a class="nav-link" data-view="prompts" href="#/prompts"><span class="nav-ico">✎</span>提示词</a>
       <a class="nav-link" data-view="mods" href="#/mods"><span class="nav-ico">◫</span>模组</a>
@@ -514,6 +515,16 @@
         </div>
       </section>
 
+      <!-- 终端 -->
+      <section class="view" id="view-terminal" hidden>
+        <div class="view-head">
+          <div><h2>终端</h2><p>游戏内终端的提示符身份（user 与 hostname）；保存写入 config/nori-backend.json 并自动备份，终端刷新后立即生效。</p></div>
+          <button class="btn small" id="terminal-reload" type="button">重新读取</button>
+        </div>
+        <div class="banner hidden" id="err-terminal"></div>
+        <div id="terminal-body"><div class="loading">加载中…</div></div>
+      </section>
+
       <!-- AI 与语音 -->
       <section class="view" id="view-ai" hidden>
         <div class="view-head">
@@ -595,7 +606,7 @@
 
   var VIEWS = {
     overview: '概览', accounts: '账户', world: '世界', peek: 'Nori 现状',
-    ops: '运维', config: '配置', ai: 'AI 与语音', prompts: '提示词', mods: '模组'
+    ops: '运维', config: '配置', terminal: '终端', ai: 'AI 与语音', prompts: '提示词', mods: '模组'
   };
   var ACCOUNT_ACTION_TEXT = {
     backup: '备份存档',
@@ -620,6 +631,7 @@
     opsAt: 0,
     config: null,
     configMeta: null,
+    terminal: null,
     ai: null,
     aiOverridden: [],
     aiBackup: '',
@@ -987,7 +999,7 @@
   function ensureLoad(view) {
     var map = {
       overview: loadOverview, accounts: loadAccounts, world: loadWorld,
-      peek: loadPeek, ops: loadOps, config: loadConfig, ai: loadAi, prompts: loadPrompts, mods: loadMods
+      peek: loadPeek, ops: loadOps, config: loadConfig, terminal: loadTerminal, ai: loadAi, prompts: loadPrompts, mods: loadMods
     };
     if (map[view]) map[view]();
   }
@@ -3000,6 +3012,78 @@
     return pref ? pref.name : '';
   }
 
+  // ── 终端身份 ──────────────────────────────────────────────────
+  async function loadTerminal(quiet) {
+    if (state.loading.terminal) return;
+    state.loading.terminal = true;
+    if (!quiet && !state.loaded.terminal) $('terminal-body').innerHTML = '<div class="loading">加载中…</div>';
+    try {
+      var d = await api('/api/admin/terminal/config');
+      state.terminal = d;
+      state.loaded.terminal = true;
+      clearErr('terminal');
+      markUpdated();
+      renderTerminal();
+    } catch (e) {
+      if (!(e && e.status === 401)) {
+        showErr('terminal', e);
+        if (!state.loaded.terminal) {
+          $('terminal-body').innerHTML = '<div class="empty">终端配置加载失败：' + esc((e && e.message) || '') + '</div>';
+        }
+      }
+    } finally {
+      state.loading.terminal = false;
+    }
+  }
+
+  function renderTerminal() {
+    var d = state.terminal;
+    var el = $('terminal-body');
+    if (!d) { el.innerHTML = '<div class="loading">加载中…</div>'; return; }
+    var defaults = d.defaults || {};
+    el.innerHTML = '<div class="section">'
+      + '<h2>提示符身份</h2>'
+      + '<div class="banner info" style="margin-bottom:12px"><span class="b-title">提示符预览</span>'
+      + '<span class="mono">' + esc(d.user || '—') + '@' + esc(d.hostname || '—') + ':/#</span>'
+      + ' <span class="muted">（user 绿色、hostname 蓝色、路径青色；sudo/su 后整段金色 #）</span></div>'
+      + '<div class="field"><label for="terminal-user">user</label>'
+      + '<input id="terminal-user" type="text" value="' + esc(d.user || '') + '" placeholder="' + esc(defaults.user || '') + '" autocomplete="off" spellcheck="false"></div>'
+      + '<div class="small muted" style="margin-top:4px">默认：' + esc(defaults.user || '—') + '；字母数字开头，后可含 . _ -，最长 64。</div>'
+      + '<div class="field"><label for="terminal-hostname">hostname</label>'
+      + '<input id="terminal-hostname" type="text" value="' + esc(d.hostname || '') + '" placeholder="' + esc(defaults.hostname || '') + '" autocomplete="off" spellcheck="false"></div>'
+      + '<div class="small muted" style="margin-top:4px">默认：' + esc(defaults.hostname || '—') + '；规则同上。</div>'
+      + '<div style="margin-top:14px;display:flex;gap:8px;flex-wrap:wrap">'
+      + '<button class="btn primary" type="button" data-terminal-act="save">保存</button>'
+      + '<button class="btn small ghost" type="button" data-terminal-act="reset">填入默认值</button>'
+      + '</div></div>';
+  }
+
+  async function saveTerminal() {
+    var u = ($('terminal-user').value || '').trim();
+    var h = ($('terminal-hostname').value || '').trim();
+    if (!u && !h) { toast('user 与 hostname 至少填一个', 'bad'); return; }
+    var re = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+    if (u && !re.test(u)) { toast('user 不合法：需字母数字开头，后可含 . _ -，最长 64', 'bad'); return; }
+    if (h && !re.test(h)) { toast('hostname 不合法：需字母数字开头，后可含 . _ -，最长 64', 'bad'); return; }
+    try {
+      var res = await api('/api/admin/terminal/config', { method: 'POST', body: { user: u, hostname: h }, timeout: 15000 });
+      if (!res || res.ok === false) {
+        var msg = (res && res.errors && res.errors.join('；')) || (res && (res.error || res.message)) || '保存失败';
+        throw new Error(msg);
+      }
+      state.terminal = {
+        ok: true, user: res.user, hostname: res.hostname,
+        defaults: (state.terminal && state.terminal.defaults) || {}
+      };
+      renderTerminal();
+      var tmsg = '已保存：' + res.user + '@' + res.hostname + '（终端刷新后生效）';
+      if (res.backup) tmsg += '\n备份：' + res.backup;
+      toast(tmsg);
+    } catch (e) {
+      if (!(e && e.status === 401)) toast('保存失败：' + ((e && e.message) || ''), 'bad');
+    }
+  }
+
   async function loadPrompts(quiet) {
     if (state.loading.prompts) return;
     state.loading.prompts = true;
@@ -3310,6 +3394,9 @@
     $('ai-reload').addEventListener('click', function () {
       withBusy($('ai-reload'), function () { return loadAi(true); });
     });
+    $('terminal-reload').addEventListener('click', function () {
+      withBusy($('terminal-reload'), function () { return loadTerminal(true); });
+    });
     $('prompts-reload').addEventListener('click', function () {
       withBusy($('prompts-reload'), function () { return loadPrompts(true); });
     });
@@ -3357,6 +3444,18 @@
         if (promptAct === 'pick') promptPick(promptBtn.getAttribute('data-prompt-name') || '');
         else if (promptAct === 'save') promptSave();
         else if (promptAct === 'reload') promptReload();
+        return;
+      }
+      var termBtn = t.closest('[data-terminal-act]');
+      if (termBtn) {
+        e.preventDefault();
+        var termAct = termBtn.getAttribute('data-terminal-act');
+        if (termAct === 'save') saveTerminal();
+        else if (termAct === 'reset') {
+          var td = (state.terminal && state.terminal.defaults) || {};
+          if ($('terminal-user')) $('terminal-user').value = td.user || '';
+          if ($('terminal-hostname')) $('terminal-hostname').value = td.hostname || '';
+        }
         return;
       }
       var aiBtn = t.closest('[data-ai-act]');

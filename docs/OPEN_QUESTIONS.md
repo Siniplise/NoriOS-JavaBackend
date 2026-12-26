@@ -909,3 +909,25 @@ admin 页附带坑：
 **已知遗留**：`futurum-aleph-obs.pdf` 实际 408597 字节，与世界包 `size_bytes` 354778 不一致（既有差异，未处理）。
 
 **备份**：backups/src/main/java/net/siniplise/noriosbackend/content/ArtifactStore.java.before-g18-vault-files-20261227；backups/src/test/java/net/siniplise/noriosbackend/content/ArtifactStoreTest.java.before-g18-vault-files-20261227；backups/src/test/java/net/siniplise/noriosbackend/arcade/LocalArcadeWebSocketArtifactsTest.java.before-g18-vault-files-20261227；backups/docs/HANDOFF.md.before-g18-vault-files-20261227；backups/docs/OPEN_QUESTIONS.md.before-g18-vault-files-20261227。
+
+## Q61 · 2026-12-27：游戏内终端扩展为真实 bash 样式（颜色/ls 权限列/Arch 常用命令/Tab 补全/管理页 hostname·user）
+
+**需求（用户 m1584，后续 m1752/m2454/m2772/m2839/m3256/m00985 补充）**：
+- 终端改成真实 bash 终端样子：tty+fish 高亮（root 绿色、hostname、sudo 金色等），ls 带 drwxrwx 权限列（参照本机 ls 排版），保留 download 等游戏内语法；补全 linux 常用命令（仅视觉模版，systemctl/journalctl/pacman 等，按 Arch 风格 K1）。
+- ssh 同时支持 Linux 语法 ssh -i ./xxx.pem user@hostname 与游戏内语法（ssh nas.hanyue.tech / ssh 198.51.100.74）。
+- hostname 与 user 可在管理页配置；Tab 补全覆盖新命令与子命令/参数、路径；系统命名 Nori Plasma / norios-plasmashell / norios-kernel（G4）；系统参数按设定：内核 norios-1.2.0-lts、内存 256GB、存储 68TiB（C1）、CPU BMD Ryzon 90 850X4D（256 核/512 线程）、GPU NVIDIY H9000 500GB PCIe（C2，按用户原拼写）；fastfetch 用 icon.png 转的字符画 logo（只保留 fastfetch，不要 neofetch，C3）。
+
+**实现**：
+- 静态覆盖：LocalStaticHandler 新增 OVERRIDES（/assets/TerminalWindow-Hb4yqnNK.js → classpath static/terminal/TerminalWindow.js），classpath 覆盖层优先于 frontend 原文件；入口页登录注入、ETag/Range/304 逻辑未动。
+- 前端模块：src/main/resources/static/terminal/TerminalWindow.js（由备份的原模块拷贝改造）：stripAnsi 让光标宽度计算忽略 ANSI；命令表 H 扩展为 bash/Arch 常用命令（含 systemctl/journalctl/pacman/whoami/hostname/.../sudo/su/fastfetch 等）；help 重写；parseSshArgs 支持 -i/-p/-l 等带值选项与 user@host；ls 输出 eza 风（权限列着色、size、owner、日期、目录蓝粗）；新增 promptOf（fish 风格 ANSI 提示符，sudo 后 elevated 金色）、virtualFile（/etc/os-release、/etc/hostname、/proc/version）、sudoCommand/suCommand、toyCommand 模版输出、argComplete（systemctl/journalctl/pacman/ssh/sudo 等子命令与参数补全）；refreshIdentity 从 GET /api/terminal/config 取 user/hostname。
+- 后端：新增 admin/TerminalConfigController.java：GET /api/terminal/config（公开只读）、GET /api/admin/terminal/config、POST /api/admin/terminal/config（校验 SAFE_NAME，写 config/nori-backend.json 的 terminal 段并备份 nori-backend.json.before-admin-terminal-<时间戳>，原子写）。
+- 网关放行：gateway/HttpReverseProxy.java isOwnEndpoint 增加 /api/terminal/config（否则掉进静态/SPA 兜底返回 404 JSON {"error":"not found"}——本轮实测踩到并修复）。
+- 管理页：src/main/resources/static/admin.html 新增「终端」视图（nav ⌨ 终端、表单 terminal-user/terminal-hostname、保存/重置、备份提示）。
+
+**验证**：
+- 全量 ./tools/gtest.sh --offline test（最后一轮，含新增网关放行测试 TerminalEndpointRoutingTest）：865 tests / 0 failures / 0 errors / 46 skipped（build/tmp/full-test-terminal3.log）；IDEA 构建 0 problems。
+- 4183 实测（重启后）：GET /api/terminal/config → 200 {"ok":true,"user":"siniplise","hostname":"SinipliseLinux"}；/assets/TerminalWindow-Hb4yqnNK.js → 200 size=56735（覆盖生效，含 Nori Plasma/norios-plasmashell/norios-kernel 新名）；/api/admin/terminal/config 未登录 → 401（网关放行、鉴权生效）。
+- 用户验收（2026-12-27，任务卡片标记完成，T16 归档）：终端改造项通过——提示符着色、ls 权限列排版、ssh 两种语法、常用命令视觉效果、Tab 补全、管理页改 hostname/user 生效、fastfetch/uname/ps 等输出无旧名。
+
+**备份**：backups/src/main/java/net/siniplise/noriosbackend/gateway/LocalStaticHandler.java.before-terminal-20261227；backups/src/main/java/net/siniplise/noriosbackend/gateway/HttpReverseProxy.java.before-terminal-api-20261227；backups/src/main/resources/static/terminal/TerminalWindow.js.before-terminal-20261227；backups/src/main/resources/static/terminal/TerminalWindow.js.before-terminal-naming-20261227；backups/src/main/resources/static/admin.html.before-terminal-20261227；backups/src/main/resources/config/nori-backend.json.before-terminal-20261227；backups/frontend-assets/TerminalWindow-Hb4yqnNK.js.before-terminal-20261227；backups/docs/HANDOFF.md.before-terminal-20261227；backups/docs/OPEN_QUESTIONS.md.before-terminal-20261227。
+
