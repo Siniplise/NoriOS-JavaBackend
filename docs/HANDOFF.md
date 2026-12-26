@@ -1069,3 +1069,12 @@ node tools/cdp-net-fail.js 4183 15
 - 用户验收：2026-12-27 任务卡片标记完成（归档 T16），终端改造项通过。
 - 备份：见 Q61 末尾（*.before-terminal-20261227 / *.before-terminal-naming-20261227 / *.before-terminal-api-20261227）。
 
+## 2026-12-27 · ssh 剧情 nas.* 命令移植（终端连虚拟服务器/下载 PDF/提交省钱喵）
+
+- 现象（用户 m3864）：`ssh nas.hanyue.tech` 或 `ssh 198.51.100.74` 报 `local backend does not implement command: nas.connect`。
+- 根因：旧 Node `nori_proxy.js:2140-2225 handleNas` 的 `nas.connect/list/read/download` 未迁到 Java，`LocalArcadeWebSocket.commandResponse` 落到兜底文案。
+- 修复：新增 `arcade/NasSimulator.java`（主机/MOTD/虚拟文件逐字搬旧 Node）；`LocalArcadeWebSocket` 加 nas.* 分派（connect 记 `nas.connected`，download 记 `download.hanyue_consent` + 工件进下载 + 可提交省钱喵 → `dirt.hanyue_ssh`）。详见 OPEN_QUESTIONS Q62。
+- 验证：单测 `LocalArcadeWebSocketNasTest` 5 tests；全量 869 tests / 0 failures / 0 errors / 46 skipped（`build/tmp/full-test-nas.log`）；4183 重启后 Node WS 实测 nas.connect/list/read 通过（`build/tmp/ws_nas_probe*.mjs`）。
+- 待验证：用户真机 ssh 两种主机 → ls/cat/download PDF → 文件进下载 → 提交省钱喵。
+- 备份：`*.before-nas-20261227`（LocalArcadeWebSocket.java / docs）。
+

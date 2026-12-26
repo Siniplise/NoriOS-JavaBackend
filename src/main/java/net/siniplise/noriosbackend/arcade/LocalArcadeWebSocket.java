@@ -1015,10 +1015,129 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
         if ("vault.unlock".equals(command)) {
             return vaultUnlock(payload);
         }
+        if (command.startsWith("nas.")) {
+            // 终端 ssh 剧情（nas.connect / nas.list / nas.read / nas.download）：
+            // 旧 Node 的 handleNas 搬过来；不认识的子命令返回 null，走下面的未实现分支。
+            ObjectNode answer = nasCommand(command.substring(4), payload.path("payload"));
+            if (answer != null) {
+                return answer;
+            }
+        }
         log.debug("arcade: 未实现的本地命令 {}（回 ok:false）", command);
         root.put("ok", false);
         root.put("error", "local backend does not implement command: " + command);
         return root;
+    }
+
+    // ── 寒月（韩越）的家用 NAS：终端 ssh 剧情（旧 Node handleNas 的 Java 版）─────────────
+
+    /**
+     * 处理 {@code nas.connect / nas.list / nas.read / nas.download}。
+     *
+     * <p>返回形状对齐前端命令桥：外层 {@code {ok:true, result:{...}}}，
+     * 业务失败（连接被拒、路径不存在、二进制不能 cat）放在 {@code result.ok=false} 里 ——
+     * 前端 {@code F()} 读的是 result.ok，不是外层 ok。
+     *
+     * <p>连通 / 下载成功都走 {@code observer.acceptServerFact} 记账：onFactInLoop 会 emit fact、
+     * 推 StoryBeats，并经 syncFacts 广播刷新工件可见性（与 G18 的 client.emitFact 同一路径）。
+     *
+     * <p>不认识子命令返回 null，由调用方回 "does not implement"（不假装成功）。
+     */
+    private ObjectNode nasCommand(String sub, JsonNode payload) {
+        JsonNode p = payload == null ? MAPPER.createObjectNode() : payload;
+        ObjectNode result = MAPPER.createObjectNode();
+        switch (sub) {
+            case "connect" -> {
+                String host = firstNonBlank(p, "host", "target");
+                if (!NasSimulator.hostAllowed(host)) {
+                    result.put("ok", false);
+                    result.put("error", "连接被拒绝");
+                    break;
+                }
+                result.put("ok", true);
+                result.put("motd", NasSimulator.MOTD);
+                // 连通事实：旧 Node 只在第一次成功连接时补一条 nas.connected。
+                if (observer != null && !knownFacts.contains(NasSimulator.CONNECTED_FACT)) {
+                    observer.acceptServerFact(NasSimulator.CONNECTED_FACT);
+                }
+            }
+            case "list" -> {
+                String path = NasSimulator.resolve(firstNonBlank(p, "path", "dir", "target", "cwd"));
+                if (!NasSimulator.exists(path)) {
+                    result.put("ok", false);
+                    result.put("error", "ls: " + path + ": No such file or directory");
+                    break;
+                }
+                result.put("ok", true);
+                ArrayNode arr = result.putArray("entries");
+                for (NasSimulator.Entry e : NasSimulator.dirEntries(path)) {
+                    arr.addObject().put("name", e.name()).put("kind", e.kind());
+                }
+            }
+            case "read" -> {
+                String path = NasSimulator.resolve(firstNonBlank(p, "path", "dir", "target", "cwd"));
+                NasSimulator.File f = NasSimulator.file(path);
+                if (f == null) {
+                    result.put("ok", false);
+                    result.put("error", "cat: " + path + ": No such file or directory");
+                } else if (f.binary()) {
+                    result.put("ok", false);
+                    result.put("error", "cat: " + path + ": binary file, 请用 download");
+                } else {
+                    result.put("ok", true);
+                    result.put("text", f.text());
+                }
+            }
+            case "download" -> {
+                String path = NasSimulator.resolve(firstNonBlank(p, "path", "dir", "target", "cwd"));
+                NasSimulator.File f = NasSimulator.file(path);
+                if (f == null || !f.binary()) {
+                    result.put("ok", false);
+                    result.put("error", "找不到可下载的文件：" + path);
+                    break;
+                }
+                if (f.error() != null) {
+                    result.put("ok", false);
+                    result.put("error", f.error() + ": " + path);
+                    break;
+                }
+                String fact = f.downloadFact();
+                String fileId = f.fileId();
+                boolean already = (fact != null && knownFacts.contains(fact))
+                        || (fileId != null && downloadedFiles.contains(fileId));
+                result.put("ok", true);
+                result.put("filename", NasSimulator.base(path));
+                if (fact != null) {
+                    result.put("downloadFact", fact);
+                }
+                result.put("already", already);
+                if (fileId != null) {
+                    downloadedFiles.add(fileId);
+                }
+                // 下载事实走会话记账：onFactInLoop 会 emit fact、推 StoryBeats、syncFacts 广播刷新工件。
+                if (observer != null && fact != null) {
+                    observer.acceptServerFact(fact);
+                }
+            }
+            default -> {
+                return null;
+            }
+        }
+        ObjectNode root = MAPPER.createObjectNode();
+        root.put("ok", true);
+        root.set("result", result);
+        return root;
+    }
+
+    /** 旧 Node 的 {@code p.path || p.dir || p.target || p.cwd || ''}：按顺序取第一个非空字符串。 */
+    private static String firstNonBlank(JsonNode p, String... keys) {
+        for (String k : keys) {
+            JsonNode v = p.path(k);
+            if (v.isString() && !v.asString().isBlank()) {
+                return v.asString();
+            }
+        }
+        return "";
     }
 
     // ── 省钱喵（bounty）：提交页面/文件 → dirt 事实 + 可提交标记 ──────────────

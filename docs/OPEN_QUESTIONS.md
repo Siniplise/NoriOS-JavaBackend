@@ -929,5 +929,28 @@ admin 页附带坑：
 - 4183 实测（重启后）：GET /api/terminal/config → 200 {"ok":true,"user":"siniplise","hostname":"SinipliseLinux"}；/assets/TerminalWindow-Hb4yqnNK.js → 200 size=56735（覆盖生效，含 Nori Plasma/norios-plasmashell/norios-kernel 新名）；/api/admin/terminal/config 未登录 → 401（网关放行、鉴权生效）。
 - 用户验收（2026-12-27，任务卡片标记完成，T16 归档）：终端改造项通过——提示符着色、ls 权限列排版、ssh 两种语法、常用命令视觉效果、Tab 补全、管理页改 hostname/user 生效、fastfetch/uname/ps 等输出无旧名。
 
+## Q62 · 2026-12-27：ssh 剧情——终端 nas.* 命令未迁到 Java（local backend does not implement command: nas.connect）
+
+**现象（用户 m3864）**：游戏内终端 `ssh nas.hanyue.tech` 或 `ssh 198.51.100.74` 报 `local backend does not implement command: nas.connect`，进不了虚拟服务器，也就下不到 PDF、走不了提交省钱喵的剧情。
+
+**机制**：
+- 旧 Node `nori_proxy.js:2140-2225` 的 `handleNas` 实现了 `nas.connect / nas.list / nas.read / nas.download`（常量 `NAS_HOSTS`、`NAS_MOTD`、`NAS_FILES` 虚拟文件系统），并且 connect 成功记 `nas.connected` 事实、download 成功记 `download.hanyue_consent` 事实并 `DOWNLOADED.add(file.hanyue_consent)`。
+- Java `LocalArcadeWebSocket.commandResponse` 只迁了 client.emitFact / signal.recover / idle.sync / signal.login / signal.daniel.verify / vault.unlock，`nas.*` 落到兜底文案 `"local backend does not implement command: " + command`（LocalArcadeWebSocket.java:1020 附近）。
+- 前端 `TerminalWindow.js` 的 `F(e, cmd, args)` 经 `manifold.command.request` 发命令，读外层 `{ok,result}`、再读内层 `result.ok`；ssh 期望 result `{ok:true,motd}`，download 期望 `{ok:true,filename,downloadFact,already}`（downloads 与 `download.hanyue_consent` 表项绑定 `file.hanyue_consent`）。
+
+**修复**：
+- 新增 `src/main/java/net/siniplise/noriosbackend/arcade/NasSimulator.java`：逐字搬旧 Node 的 `HOSTS`（nas.hanyue.tech / 198.51.100.74 / ft-homenas / 2001:db8:f7c0::1a）、`MOTD`、`FILES`（README.txt、personal/日记.md、personal/photos/README.txt、personal/homenas-backup.log、work/deep-dive-consent-review.pdf、work/q3-forecast.xlsx、work/standup-notes.txt）与 resolve/parent/base/dirEntries/hostAllowed 规则；`NORI_NAS=0/off/false` 可关。
+- `LocalArcadeWebSocket.commandResponse` 在 vault.unlock 之后分派 `nas.*`；新增 `nasCommand(sub, payload)`：外层 `{ok:true,result:{...}}`。connect 成功回 motd 并在 observer 存在且 knownFacts 无 `nas.connected` 时 `observer.acceptServerFact("nas.connected")`；download 成功回 `{ok:true, filename:<basename>, downloadFact:"download.hanyue_consent", already}` 并 `downloadedFiles.add("file.hanyue_consent")` + `observer.acceptServerFact("download.hanyue_consent")`。list/read/download 的错误文案与旧 Node 逐字一致（如 `ls: /nope: No such file or directory`、`cat: ...: binary file, 请用 download`、`错误：设备或资源忙: /work/q3-forecast.xlsx`）。
+- 省钱喵链路无需改：`bountySubmit` 的 `BOUNTY_FILE_FACTS` 已有 `file.hanyue_consent -> dirt.hanyue_ssh`。
+
+**验证**：
+- 单测 `LocalArcadeWebSocketNasTest` 5 tests 通过（connect 合法主机/带端口拒绝、list/read 与错误文案、download 记事实+工件进下载+省钱喵提交、路径与主机规则）；全量 `./tools/gtest.sh --offline test` = 869 tests / 0 failures / 0 errors / 46 skipped（`build/tmp/full-test-nas.log`）。
+- 4183 重启（bootRun pid 529872）后 Node WS 实测：`nas.connect nas.hanyue.tech` → motd + `nas.connected` transition；`nas.list /work` 三条；`nas.read /work/standup-notes.txt` 文本；`nas.list /nope` 报错逐字（探针 `build/tmp/ws_nas_probe.mjs / ws_nas_probe2.mjs`）。
+- 注：IDEA MCP 本次不可用（`MCP connection closed` / `Not connected`），按 R4 用 `./tools/gtest.sh` 构建与测试。
+
+**待验证**：用户真机验证 ssh 两种主机、ls/cat/download PDF、文件进「下载」、提交省钱喵。【待用户真机验证】
+
+**备份**：backups/src/main/java/net/siniplise/noriosbackend/arcade/LocalArcadeWebSocket.java.before-nas-20261227；backups/docs/OPEN_QUESTIONS.md.before-nas-20261227；backups/docs/HANDOFF.md.before-nas-20261227。
+
 **备份**：backups/src/main/java/net/siniplise/noriosbackend/gateway/LocalStaticHandler.java.before-terminal-20261227；backups/src/main/java/net/siniplise/noriosbackend/gateway/HttpReverseProxy.java.before-terminal-api-20261227；backups/src/main/resources/static/terminal/TerminalWindow.js.before-terminal-20261227；backups/src/main/resources/static/terminal/TerminalWindow.js.before-terminal-naming-20261227；backups/src/main/resources/static/admin.html.before-terminal-20261227；backups/src/main/resources/config/nori-backend.json.before-terminal-20261227；backups/frontend-assets/TerminalWindow-Hb4yqnNK.js.before-terminal-20261227；backups/docs/HANDOFF.md.before-terminal-20261227；backups/docs/OPEN_QUESTIONS.md.before-terminal-20261227。
 
