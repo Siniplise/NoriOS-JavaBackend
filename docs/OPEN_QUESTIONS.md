@@ -1034,7 +1034,7 @@ admin 页附带坑：
 
 **行为变化（预期，属原设计）**：jumpEpoch 不再随 facts 变 → d0/Ox 的「fact 到达」回调首次真正触发：修复 toast、邮件到达 toast、文件恢复 toast、qfr.installed toast、arg.manifold_unlocked（y2.trigger() + Z8e(Ett)）、dGe 的 memoryLockdown 钩子 d0(f0/h0, V4)。真实剧情跳转（jumpScenario 未 commit 分支的 `f(), d(w=>w+1)`）仍 bump，保持原来「跳转重置 baseline」语义。nori-render-fix.js 的 watchShroud latch 保留作兜底。
 
-**验证**：IDEA build_project isSuccess、problems []；全量 `./tools/gtest.sh --offline test` 876 tests / 0 failures / 0 errors / 46 skipped，EXIT=0（build/tmp/full-test-facts-sync-cmd.log）；4183 重启（04:19:19 Started），curl / 200 SIZE=49222、/api/terminal/config 正常。**待用户真机验证**：触发系统修复（system.repaired）时 dock 上出现安装/修复进度条与弹跳/红点，且无多余异常。
+**验证**：IDEA build_project isSuccess、problems []；全量 `./tools/gtest.sh --offline test` 876 tests / 0 failures / 0 errors / 46 skipped，EXIT=0（build/tmp/full-test-facts-sync-cmd.log）；4183 重启（04:19:19 Started），curl / 200 SIZE=49222、/api/terminal/config 正常。**用户真机验证（m03788 卡片按钮「验过了，动画正常」）**：dock 上 system.repair 修复动画正常显示。A6 三症状（黑条、黑屏、修复动画）均已验证通过；仅余桌面壁纸黑条按用户选择「先放着等上游」（见 Q64 后续）。
 
 **备份**：backups/src/main/java/net/siniplise/noriosbackend/arcade/LocalArcadeWebSocket.java.before-facts-sync-cmd-20261227、backups/src/test/java/net/siniplise/noriosbackend/arcade/LocalArcadeWebSocketArtifactsTest.java.before-facts-sync-cmd-20261227、backups/docs/OPEN_QUESTIONS.md.before-q65-20261227、backups/docs/HANDOFF.md.before-q65-20261227。
 

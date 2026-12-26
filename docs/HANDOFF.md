@@ -1109,6 +1109,6 @@ node tools/cdp-net-fail.js 4183 15
 - 根因：syncFacts 的 runtime_transition 带 cmd.type="system.setState" → Nori.Web qbe onTransition 把 system.setState 当剧情跳转（jumpEpoch++）→ 桌面壳 Fragment key=jumpEpoch 整壳重挂载 → boot-shroud 重播（黑屏）、app-install-runtime 重置后直接 downloaded（无进度条/弹跳/红点）；Nx 订阅也因 jumpEpoch 重置被静默（toast 等不触发）。
 - 修复：LocalArcadeWebSocket.java 新增 FACTS_SYNC_CMD="system.syncFacts"（:1723），syncFacts 的 cmd.type 改用它（:1768）；LocalArcadeWebSocketArtifactsTest 加断言。详见 OPEN_QUESTIONS Q65。
 - 验证：IDEA 构建 0 problems；全量 876 tests / 0 failures / 0 errors / 46 skipped（build/tmp/full-test-facts-sync-cmd.log）；4183 重启并 curl 200。
-- 待验证：用户真机触发 system.repair 看 dock 进度条/弹跳，及新出现的 toast 是否正常。
+- 用户真机验证（m03788 卡片「验过了，动画正常」）：dock 上 system.repair 修复动画正常显示。A6 三症状全部验收通过；仅余桌面壁纸黑条按用户选择先放着等上游。
 - 备份：*.before-facts-sync-cmd-20261227（LocalArcadeWebSocket.java / LocalArcadeWebSocketArtifactsTest.java / docs）。
 
