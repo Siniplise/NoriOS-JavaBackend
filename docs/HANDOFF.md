@@ -1087,3 +1087,20 @@ node tools/cdp-net-fail.js 4183 15
 - 待验证：用户真机新账户文件列表不出现 deep-dive PDF、ssh 下载后正常出现。
 - 备份：`*.before-g6-downloaded-20261227`（LocalArcadeWebSocket.java / LocalArcadeWebSocketNasTest.java / docs）。
 
+## 2026-12-27 · 渲染黑屏/黑条诊断：探针 v3 + 落盘端点 + 热键 Ctrl+Shift+F
+
+- 背景：A6 三症状——KDE+NVIDIA 本机黑条、三端动画/页面首载黑屏、dock system.repair 修复动画缺失；backdrop-filter 假说被用户实测否定（m02158）。
+- 探针 v3（src/main/resources/static/nori-render-fix.js，内联注入入口页）+ 后端 admin/RenderProbeController（POST/GET /api/renderprobe）落盘 build/tmp/renderprobe/latest.json；热键按用户 m02306 改为 **Ctrl+Shift+F**（记录 mark + 立即上报）。
+- 第二份 diag 要点：bootCount=1；longFrameCount=23（最大 5554ms）；contextCount=119；热键 mark 命中一次 `DIV.fixed inset-0 bg-zinc-950` 全屏黑层（boot-shroud，打包 NormalApp@3265790）。
+- 验证：IDEA build_project 0 problems；全量 876 tests / 0 failures / 0 errors / 46 skipped（build/tmp/full-test-renderprobe3.log）；4183 重启后入口页注入与 /api/renderprobe 冒烟通过。详见 OPEN_QUESTIONS Q64。
+- 待验证：用户 ?renderprobe=diag 复现 → Ctrl+Shift+F → 读 latest.json 定位全屏黑层来源。
+- 备份：见 Q64。
+
+## 2026-12-27 · A6 渲染：黑屏（boot-shroud）与黑条（背景 shader NaN）修复
+
+- **黑屏**：打包 boot-shroud（NormalApp-Cn6agT0F.js @3265790，bet 组件 useState(!1)+useLayoutEffect）在桌面壳重挂载时重播 0.6s 淡出；nori-render-fix.js 默认改为「首次保留（挡登录→ColdOpen 桌面闪现）、之后立即隐藏」（watchShroud latch）。用户确认黑屏消失。
+- **黑条**：BACKGROUND_SHADER（Nori.Web frontend-src/live2d/scene-materials.js:161）`pow(shimmer(uv, time), 4.0)` 负底数在 NVIDIA 驱动产生 NaN → 帧缓冲纯黑带；nori-render-fix.js hook shaderSource 改 `pow(max(shimmer(uv, time), 0.0), 4.0)`（`?renderprobe=shimmer-raw` 回退）。用户 m03192「黑条没了」。
+- 定位手段：探针 v4–v7.1（DOM 横列扫描 + WebGL readPixels 暗带采样 + shaderSource/attachShader/linkProgram/useProgram/draw 归因 + v7.1 参考点/unknownShaders）。详见 OPEN_QUESTIONS Q64。
+- 待办：桌面壁纸（QtWebEngine 本地页面）黑条注入手段；dock 上 system.repair 修复进度条缺失（RepairController / app-install-runtime 线索）。
+- 备份：backups/src/main/resources/static/nori-render-fix.js.before-shroud-latch-20261227、...before-shimmer-fix-20261227、...before-default-shroud-20261227；docs 备份 *.before-render-fix-20261227。
+

@@ -84,6 +84,15 @@ public class LocalStaticHandler {
     static final Map<String, String> OVERRIDES = Map.of(
             "/assets/TerminalWindow-Hb4yqnNK.js", "static/terminal/TerminalWindow.js");
 
+    /** 渲染对照脚本在 classpath 里的位置（入口页内联注入，不走 HTTP）。 */
+    static final String RENDER_FIX_RESOURCE = "static/nori-render-fix.js";
+
+    /** 注入标记：已含它就不再插（与 injectLoginScript 的防重复同理）。 */
+    static final String RENDER_FIX_MARKER = "data-nori-render-fix";
+
+    /** 渲染对照脚本正文缓存（3KB 的静态文件，入口页注入不重复读盘）。 */
+    private static volatile String renderFixBody;
+
     public LocalStaticHandler(ObjectProvider<
             net.siniplise.noriosbackend.config.ConfigLoader.Loaded> configProvider,
                               ObjectProvider<ModRegistry> modRegistry) {
@@ -276,6 +285,11 @@ public class LocalStaticHandler {
             } catch (RuntimeException e) {
                 log.warn("static: 注入登录脚本失败，原样输出: {}", e.toString());
             }
+            try {
+                html = injectRenderFixScript(html);
+            } catch (RuntimeException e) {
+                log.warn("static: 注入渲染对照脚本失败，原样输出: {}", e.toString());
+            }
             byte[] patched = html.getBytes(StandardCharsets.UTF_8);
             headers.remove(HttpHeaders.CONTENT_LENGTH);
             headers.setContentLength(patched.length);
@@ -422,6 +436,46 @@ public class LocalStaticHandler {
     }
 
     private record ClasspathOverride(byte[] body, long mtime, Path typeHint) {}
+
+    /**
+     * 在入口页 head 末尾内联渲染对照脚本（不改 frontend/index.html，合 R2）。
+     * 脚本自己读 ?renderprobe= 或 localStorage 开关，默认什么都不做。
+     * 内联而非 script src：frontend/ 是第三方产物没有这个文件，而 classpath:/static/ 下的
+     * nori-*.js 不在静态托管根目录里（请求会 404）。
+     */
+    static String injectRenderFixScript(String html) {
+        if (html == null || html.isEmpty() || html.contains(RENDER_FIX_MARKER)) {
+            return html;
+        }
+        String body = renderFixScriptBody();
+        if (body.isEmpty()) {
+            return html;
+        }
+        // 正文里若出现 </script 会提前终止内联标签；脚本当前没有，留一道替换兜底。
+        String tag = "<script " + RENDER_FIX_MARKER + ">" + body.replace("</script", "<\\/script") + "</script>";
+        int at = html.indexOf("</head>");
+        return at < 0 ? tag + html : html.substring(0, at) + tag + html.substring(at);
+    }
+
+    /** 读一次缓存；读不到就跳过注入（宁可不注入也不弄坏入口页）。 */
+    private static String renderFixScriptBody() {
+        String cached = renderFixBody;
+        if (cached != null) {
+            return cached;
+        }
+        synchronized (LocalStaticHandler.class) {
+            if (renderFixBody != null) {
+                return renderFixBody;
+            }
+            try (InputStream in = new ClassPathResource(RENDER_FIX_RESOURCE).getInputStream()) {
+                renderFixBody = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+            } catch (IOException e) {
+                log.warn("static: 读取渲染对照脚本失败，跳过注入：{}", e.toString());
+                renderFixBody = "";
+            }
+            return renderFixBody;
+        }
+    }
 
     /**
      * 查覆盖表并从 classpath 读维护版模块；没命中或资源缺失返回 {@code null}（退回原静态文件）。

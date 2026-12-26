@@ -976,3 +976,41 @@ admin 页附带坑：
 
 **备份**：backups/src/main/java/net/siniplise/noriosbackend/arcade/LocalArcadeWebSocket.java.before-g6-downloaded-20261227；backups/src/test/java/net/siniplise/noriosbackend/arcade/LocalArcadeWebSocketNasTest.java.before-g6-downloaded-20261227；backups/docs/OPEN_QUESTIONS.md.before-g6-downloaded-20261227；backups/docs/HANDOFF.md.before-g6-downloaded-20261227。
 
+## Q64 · 2026-12-27：渲染黑屏/黑条诊断与修复（boot-shroud 重挂载 + 背景 shader NaN）
+
+**现象（用户 m1546 / m4967 / m5354 / m5548）**：① 本机（KDE Plasma Wayland + NVIDIA GTX 1660 SUPER + Edge --ozone-platform=x11）游戏内与桌面壁纸（Wallpaper Engine KDE 插件 QtWebEngine）背景有竖直黑条；② 三端（本机、Arch+Hyprland+Vega8、Windows）都有「动画/效果/页面第一次加载整屏黑一下，像整页重载」；③ dock 上 system.repair 修复动画缺失。
+
+**已排除**：no-bf（全局禁用 backdrop-filter）用户实测（m02158）无效，backdrop-filter 假说否；日常整页 reload 路径（nori-fresh-start.js:67 / nori-runtime-shims.js:118 / nori-ui-settings.js:286）不匹配；diag 第一份数据 bootCount=1、contextLost 为空。
+
+**第二份 diag（用户 m02250）**：bootCount=1；longFrameCount=23（最大 5554ms）；contextCount=119；14 次热键 mark 只有一次（69940ms）屏幕中心是 `DIV.fixed inset-0 bg-zinc-950` 全屏黑层（打包 NormalApp-Cn6agT0F.js @3265790 之 "boot-shroud"，属 farewell 告别 director），其余为正常内容；contexts 含 14756–15570 一批 2d 2048x1285 canvas（NormalApp-Cn6agT0F.js:88892）、59774 webgl2 1330x744 three 主场景。
+
+**探针 v3（2026-12-27）**：
+- `src/main/resources/static/nori-render-fix.js`（内联注入入口页，LocalStaticHandler.injectRenderFixScript；?renderprobe=diag|no-bf|no-bf-inline|off，存 localStorage）：新增全屏覆盖层检测——elDesc/isCover（≥0.85 视口、DIV/SECTION/MAIN/CANVAS/IFRAME/VIDEO/IMG）/pushCover（去重、上限 200）/tickCovers（每两帧检查离屏与 opacity/visibility/display/zIndex 变化）/scanNode（MutationObserver 新加子树扫描，<300 节点全扫）/elementsFromPoint 中心兜底；rootRebuilds（#root 增删 ≥3 或任意 target removed ≥30）；probe.json() 追加 coverEvents/coverNow/rootRebuilds；自动 8s 上报 + visibilitychange hidden 上报。
+- **热键（用户 m02306 指定）**：Ctrl+Shift+F = 记录 mark + 立即上报（旧 Ctrl+Shift+Alt+M / Ctrl+Shift+Alt+P 保留）。
+- 后端 `admin/RenderProbeController.java`：POST /api/renderprobe（写 build/tmp/renderprobe/probe-*.json + latest.json，>2MB 413 CONTENT_TOO_LARGE，空体 400，保留最近 30 份）、GET /api/renderprobe/latest；HttpReverseProxy.isOwnEndpoint 放行这两个路径。
+- 测试：新增 `admin/RenderProbeControllerTest`（5 tests）；全量 ./tools/gtest.sh --offline test → 107 classes / 876 tests / 0 failures / 0 errors / 46 skipped，EXIT=0（build/tmp/full-test-renderprobe3.log）；IDEA build_project 0 problems。
+- 4183 已重启（build/tmp/start_play_4183.py）；curl 验证入口页含 data-nori-render-fix 注入（HTML 19791 字节，含 ev.key === "f"、pushProbe("mark")、rootRebuilds）；POST/GET /api/renderprobe 冒烟通过（probe-20261227_030613-916.json）。
+
+**待验证**：用户开 http://127.0.0.1:4183/?renderprobe=diag 复现黑屏，黑屏瞬间/之后按 Ctrl+Shift+F 标记，等 8 秒自动上报后读 build/tmp/renderprobe/latest.json（coverEvents / rootRebuilds / contexts / longFrames）定位是谁的哪个全屏层闪黑。【待用户真机复现】
+
+**备份**：backups/src/main/resources/static/nori-render-fix.js.before-renderprobe2-20261227、backups/src/main/resources/static/nori-render-fix.js.before-renderprobe3-20261227、backups/src/main/java/net/siniplise/noriosbackend/gateway/HttpReverseProxy.java.before-renderprobe-endpoint-20261227、backups/docs/OPEN_QUESTIONS.md.before-renderprobe3-20261227、backups/docs/HANDOFF.md.before-renderprobe3-20261227。
+
+### 后续（2026-12-27 03:15–04:00）：黑屏与黑条均已定位并修复，用户真机验证
+
+**① 动画/页面首载黑屏 = boot-shroud 随桌面壳重挂载重播**
+- 机制：打包 NormalApp-Cn6agT0F.js @3265790 的 bet 组件——`const [p, v] = useState(!1); useLayoutEffect(() => { (n != null || r != null) && v(!0); }, [n, r])`（n=世界绑定 di()，r=Xbe() error）；`!p` 时渲染 `<div className="fixed inset-0 bg-zinc-950" style={{zIndex: Wt.CUTSCENE}} initial={{opacity:1}} exit={{opacity:0, transition:{duration:0.6, ease:"easeInOut"}}} />`（key "boot-shroud"，CUTSCENE=100001）。世界绑定就绪后 p 置 true，AnimatePresence 播 0.6s 淡出。桌面壳组件重挂载 → useState 重置 → 黑罩重播淡出 = 整屏黑一下（探针 coverEvents 多次捕捉到该 div，lifeMs≈617）。
+- 修复（src/main/resources/static/nori-render-fix.js，默认生效、无参数）：watchShroud() 用 MutationObserver 追踪该类 div——**首次出现保留**（挡新账户登录→ColdOpen 之间的桌面闪现，K5），它第一次被移除后设 shroudDone；之后再次出现即设 `display/opacity/pointer-events none !important`。`?renderprobe=shroud` 保留原样（对照/回退）；`?renderprobe=no-shroud` 全隐藏（旧对照）。
+- 用户验证：无参数 4183 下黑屏消失（卡片答「消失了」）。
+
+**② 背景黑条 = 背景 shader `pow(负底数, 4.0)` 产生 NaN**
+- 归因（探针 v7/v7.1：hook WebGL shaderSource/attachShader/linkProgram/useProgram/drawArrays/drawElements + readPixels 采样，probe.traceLogs）：bg draw 之后（fb=0 默认帧缓冲、vp=[0,0,1911,933]）暗带点即 (0,0,0,255) 纯黑不透明，参考点 ref=24——说明是 BACKGROUND_SHADER 输出本身坏了（非合成器、非 DOM 层）。
+- 根因：Nori.Web 源码 frontend-src/live2d/scene-materials.js:161：`color += vec3(0.1, 0.2, 0.25) * pow(shimmer(uv, time), 4.0) * surfaceMask * 0.4 * auroraAmt;`；shimmer() 值域约 [-0.45, 1.45] 有负值，GLSL `pow(x, y)` 对 x<0 未定义；NVIDIA OpenGL 驱动把它算成 NaN，NaN 传递到 gl_FragColor → 帧缓冲钳成 (0,0,0,1) → 随 time 漂移/变宽/缩小的竖直纯黑带（与 K7/K8 吻合；AMD Vega8 无黑条 = 驱动实现差异；K6 关 GPU 仍有 = 软件光栅同样行为）。
+- 修复（nori-render-fix.js，默认生效）：hook WebGLRenderingContext.prototype.shaderSource 与 WebGL2RenderingContext.prototype.shaderSource（installShimmerPatch），把 `pow(shimmer(uv, time), 4.0)` 替换为 `pow(max(shimmer(uv, time), 0.0), 4.0)`；probe.shimmerPatched 计数；`?renderprobe=shimmer-raw` 回退。
+- 用户验证（m03192）：「黑条没了」。
+
+**剩余（A6 未完成项）**
+- 桌面壁纸黑条：Wallpaper Engine KDE 插件的 QtWebEngine 加载 Steam workshop 本地 index.html（同一份 Nori.Web 前端），不走 4183 的入口页注入 → 同一 shader 问题需另找注入手段（待办）。
+- dock 上 system.repair 修复进度条缺失：未修。线索：RepairController（NormalApp@3305186）在 mail.help.read 后 2200ms emitFact system.repaired；app-install-runtime 首次 sync 对已存在 fact 直接置 downloaded，跳过 notDownloaded→downloading→downloaded 的进度动画；详见 build/tmp/render-blackbar-report.md。
+
+**本轮新增备份**：backups/src/main/resources/static/nori-render-fix.js.before-shroud-latch-20261227、backups/src/main/resources/static/nori-render-fix.js.before-shimmer-fix-20261227、backups/src/main/resources/static/nori-render-fix.js.before-default-shroud-20261227、backups/docs/OPEN_QUESTIONS.md.before-render-fix-20261227、backups/docs/HANDOFF.md.before-render-fix-20261227。
+

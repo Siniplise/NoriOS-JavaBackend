@@ -127,6 +127,26 @@ class LocalStaticHandlerTest {
     }
 
     @Test
+    @DisplayName("渲染对照脚本：注入在 head 末尾，重复注入要防住，空 HTML 原样返回")
+    void injectRenderFixScript() {
+        String html = "<html><head><title>x</title></head><body>hi</body></html>";
+        String patched = LocalStaticHandler.injectRenderFixScript(html);
+        assertThat(patched)
+                .as("内联脚本插在 head 末尾（内联而非 script src：静态根里没有这个文件）")
+                .contains("</script></head>")
+                .contains("data-nori-render-fix")
+                .contains("__noriRenderProbe")
+                .contains("<body>hi</body>");
+        assertThat(LocalStaticHandler.injectRenderFixScript(patched))
+                .as("重复注入要防住").isEqualTo(patched);
+        assertThat(LocalStaticHandler.injectRenderFixScript(""))
+                .as("空串原样").isEmpty();
+        assertThat(LocalStaticHandler.injectRenderFixScript("<body>no head</body>"))
+                .as("没有 head 就放最前面，保证能执行")
+                .startsWith("<script data-nori-render-fix>");
+    }
+
+    @Test
     @DisplayName("POST/HEAD 等方法的处理：只有 GET/HEAD 才可能被本地接管")
     void methodGate() {
         assertThat(LocalStaticHandler.handles(

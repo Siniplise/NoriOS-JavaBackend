@@ -229,7 +229,10 @@ public class HttpReverseProxy implements WebFilter, Ordered {
                 || PERSONA_PATHS.contains(path)
                 // 游戏内终端配置（2026-12-27 加）：GET /api/terminal/config 是公开只读的 user/hostname。
                 // 不在这里放行的话，请求会掉进下面的静态/SPA 分支并被 404 JSON 顶掉。
-                || path.equals("/api/terminal/config");
+                || path.equals("/api/terminal/config")
+                // 渲染探针的落盘端点（2026-12-27 加）：诊断脚本把 diag 报告 POST 到这里，落到 build/tmp/renderprobe。
+                || path.equals("/api/renderprobe")
+                || path.equals("/api/renderprobe/latest");
     }
 
     /**
