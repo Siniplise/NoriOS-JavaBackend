@@ -1058,3 +1058,26 @@ admin 页附带坑：
 
 **备份**：backups/build.gradle.kts.before-bouncycastle-1.87-20261231、backups/docs/OPEN_QUESTIONS.md.before-q66-20261231、backups/docs/HANDOFF.md.before-q66-20261231。
 
+---
+
+## Q67 · 《一些发现，关于算力上限》邮件过早出现——当前读 `mail.act2_hinge` 就补发 `mail.cap_hint.unlocked`，期望是第一次抵达「算力上线」后几秒内发出
+
+**发现（用户 m04589）**：游戏内《一些发现，关于算力上限》（`mail.cap_hint`）邮件出现过早；应为第一次抵达「算力上线」后的几秒内发出。
+
+**现状机制**：
+- 邮件定义（世界包 `live_world_pack.json` 的 `mail_artifacts[2]`）：`id=mail.cap_hint`、`read_fact=mail.cap_hint.read`、subject「一些发现，关于算力上限」，正文从「Nori 的算力读数好像停在一个……整数上」说起（暗示算力被人为限制 / 弗图姆曾攻击）。
+- 本地后端把 `mail.cap_hint.unlocked` 挂在读信链路上：`src/main/java/net/siniplise/noriosbackend/content/ArtifactHooks.java:252-256` 的 `readExtraTable()`：`m.put("mail.act2_hinge.read", List.of("pulse.phase_2", "driftnet.phase_mid", "mail.cap_hint.unlocked"))`。玩家一读《你还好吗？》（`mail.act2_hinge`），本地立即补发 `mail.cap_hint.unlocked`，邮件随之下发；类注释（`ArtifactHooks.java:58-59`）写「官方包里没有独立节奏，只在 `act2_hinge` 被读时一起发」。
+- 所以现在到达时刻 = 读 `mail.act2_hinge` 的瞬间，比「第一次抵达算力上线」早。
+
+**期望**：首次抵达「算力上线」（待确认对应事件）后几秒内发出，而不是读 `mail.act2_hinge` 时立即出现。
+
+**待验证 / 待确认**：
+1. 「算力上线」在客户端对应哪个事件/事实：算力上限 `variables.idle.maxCompute` 首次到某值、算力控制台打开、`arg.manifold_unlocked`（抬上限到 ∞，StoryBeats.java:157-162 兜底）等。需真机新账号跑到该时刻记录事实流。
+2. 原版节奏是定时还是事件驱动、延迟具体几秒。
+3. 修复方向（未做）：把 `mail.cap_hint.unlocked` 从 `READ_EXTRA` 移出、改由「首次抵达算力上线」事件触发并延迟几秒；需先确认第 1 条事件。
+
+**同类**：`StoryBeats.java:91-94` 的 `mail.help.unlocked`（算力开启 ⇒ 第一封求助邮件《请帮帮我》）2026-09-27 就被报过「没开算力就解锁，邮箱里躺着不该出现的信」，同属「邮件触发时机」一类。
+
+**备份**（登记本文时）：backups/docs/OPEN_QUESTIONS.md.before-q67-20261231、backups/docs/HANDOFF.md.before-q67-20261231。
+
+
