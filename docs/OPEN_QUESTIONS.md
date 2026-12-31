@@ -1256,6 +1256,16 @@ admin 页附带坑：
 - 芯片：`LocalArcadeWebSocket.java:495-510` `manifold.chip.scan` → `:1607-1656` `chipScan` 只回 `{kind:'readout', text}`；`ChipCatalog` 已解析 `display`/`display_stages`（`:1-60` 文档注释）；`/nori-chip` 端点已存在（`PersonaGameController.java:118-132`、`PersonaGameTurn.chip:368`，`:386` src=chip、`:399` chipBlock），但**没人调用**；`fixed_chat` 上屏、读正文回应、`/nori-scriptline` 记忆写入全缺。
 - 世界包 / persona 补丁表：`GatewayWebSocketConfig.java:95-104` 从 `personaDir/chip.json` 读，`LocalArcadeWebSocket.java:171-176`；`HttpReverseProxy.java:260` 放行 `/nori-chip`。
 
+### 根因①补记（2026-12-31）：台词与 TTS 都通了，但聊天窗口没有气泡
+
+用户 m05535 线索「Java 侧好像已经有台词，只是没显示」，m05610 贴后台日志：`script: fact=arg.honeypot_access 命中 1 条 beat，立即入队 1 句` → `/nori-scriptline beat=arg.honeypot_access lines=1 mem=16` → `tts: 百炼合成完成 chars=41` → `tts: 推送 32 帧 qid=arg_honeypot_access#0 「咦？Nori突然感觉能使上劲了。…」`。台词已生成、TTS 已推流，但游戏内聊天窗口看不到这条话。
+
+- **老 Node 做法**：`nori_proxy.js:108-122` `pushGameLineRaw` 落账后调 `AGENT_CHAT_PUSH(String(o.text))`（条件 `o.text && o.from!=='chat' && !o.ui`）；`AGENT_CHAT_PUSH` 在 `:88` 声明，`:3411-3424` `pushAgentChatRaw` 赋值，往主上行连接发原版 `dispatch`：`{type:'dispatch', worldId:LAST.worldId, cartridgeId:'chat', actor:'agent', visibilityFenceId:c.fence||'ui', cmd:{type:'agentMessage', text}, expectedHeadVersion:c.head, requestId:randomUUID()}`（日志 `AGENTCHAT → 原版气泡`）。原版 chat 卡带收到后产出一条 agent 气泡。
+- **Java 现状**：`SessionRuntime.deliver`（约 :1037）只把台词 enqueue 到 SpeechQueue 供 `/nori-line` 轮询（TTS 取走），**没有任何地方向 chat 卡带提交 `agentMessage`** ⇒ 有声音、没气泡。
+- **Java 已具备的条件**：`ChatEngine.java:98-111` `case "agentMessage"` 已实现（`requireActor(actor,"agent",type)`、text 必填，生成 `agent_message` 事件、`messageId = msg_<nextMessageId>` 追加 lines 并自增）；`agentMessage` 在 Java 里只出现在 `ChatEngine`，没有调用方。
+- **修复方向（未做）**：`SessionRuntime.deliver` / 台词入队处，除 SpeechQueue 外再向 chat 卡带提交一条 `agentMessage`（actor=agent）；是否需要 `visibilityFenceId` 与前端 transition 广播格式要照 `LocalArcadeWebSocket` 现有 commitState/broadcast 走。
+- **相关**：`arg_seal_released` 的静态台词表 `lines: []` 是老端「只记不说」的设计（`n_llm.js:538-541`、`:1500`），Pharos 后 Nori 上屏的话是对话 LLM 基于记忆说的，不是固定台词；补 Pharos 钩子时别凭空造台词。
+
 ### 台词来源与「OCR 不可信」（用户 m05426）
 
 - **以老 Node 代码/数据为准**：`nori_script_lines.json`、`persona/chip.json`。不要采信 `NoriOSNew/_arch/_cutmd/out/` 的 OCR 稿（有错字/错句）。
@@ -1271,6 +1281,6 @@ admin 页附带坑：
 
 **关联**：Q70/Q71（终端拟真）、Q65（facts 同步 cmd.type）。
 
-**状态**：仅登记，代码未动（用户 m05430 选「先回终端，两件先登记」）。
+**状态**：仅登记，代码未动（用户 m05430 选「先回终端，两件先登记」；m05640 卡片 chat-vs-terminal 再选 terminal-first「继续终端改造，聊天链先登记」——本次补记了根因①，待终端改造完成后回来修）。
 
-**备份**（登记本文时）：backups/docs/OPEN_QUESTIONS.md.before-q72-20261231、backups/docs/HANDOFF.md.before-q72-20261231。
+**备份**（登记本文时）：backups/docs/OPEN_QUESTIONS.md.before-q72-20261231、backups/docs/HANDOFF.md.before-q72-20261231；**补记根因①时**：backups/docs/OPEN_QUESTIONS.md.before-q72-bubble-20261231、backups/docs/HANDOFF.md.before-q72-bubble-20261231。

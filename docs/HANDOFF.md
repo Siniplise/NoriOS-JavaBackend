@@ -1180,3 +1180,9 @@ node tools/cdp-net-fail.js 4183 15
 - 用户「分析芯片的功能」→ 老 Node `chipRoute`（`nori_proxy.js:1330-1455`）：读数覆写（Java 已有）+ `fixed_chat` 上屏与记忆 + 正文走 `/nori-chip` 让 LLM 读；Java `chipScan`（`LocalArcadeWebSocket.java:1607-1656`）只回读数，后两段缺失（`/nori-chip` 端点已存在 `PersonaGameController.java:118`）。
 - 用户 m05426：台词以老 Node 代码/数据为准（`nori_script_lines.json`、`chip.json`），`_cutmd/out` 的 OCR 稿有错；`arg_seal_released` 老端设计是「只记不说」（lines 空、只写 memory，`n_llm.js:538-541`/`:1500`），不要补造台词。
 - 用户 m05430 卡片选「先回去把 Q70/Q71 终端改造拼完，两件先登记」→ 登记在 docs/OPEN_QUESTIONS.md Q72，仅登记未改代码。备份：backups/docs/OPEN_QUESTIONS.md.before-q72-20261231、backups/docs/HANDOFF.md.before-q72-20261231。
+
+## 2026-12-31 · Q72 补记：台词与 TTS 都通了但聊天窗口没气泡（缺 agentMessage 注入 chat 卡带）
+
+- 用户 m05535 线索 + m05610 贴日志（`script: fact=arg.honeypot_access 命中 1 条 beat` → `/nori-scriptline` → `tts: 百炼合成完成 chars=41` → `tts: 推送 32 帧`），台词与 TTS 正常、聊天窗口无气泡。
+- 老 Node：`nori_proxy.js:108-122 pushGameLineRaw` 落账后调 `AGENT_CHAT_PUSH`（`:88` 声明、`:3411-3424 pushAgentChatRaw`）→ 发 `dispatch` `{cartridgeId:'chat', actor:'agent', cmd:{type:'agentMessage', text}}` 走原版气泡。Java `SessionRuntime.deliver` 只 enqueue SpeechQueue 给 `/nori-line`（TTS），没有向 chat 卡带提交 `agentMessage`；`ChatEngine.java:98-111` 的 `agentMessage` 已实现但无调用方。
+- 用户 m05640 卡片选 terminal-first：聊天链先登记，终端改造完成后回来修。备份：backups/docs/OPEN_QUESTIONS.md.before-q72-bubble-20261231、backups/docs/HANDOFF.md.before-q72-bubble-20261231。
