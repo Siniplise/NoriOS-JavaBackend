@@ -1140,4 +1140,4 @@ node tools/cdp-net-fail.js 4183 15
   - `start.sh`：`bash -n` 通过；在 /tmp 沙盒（stub gtest.sh/gradlew）交互测试：字段保存、备份、.env 0600、脱敏视图、端口校验、开发版启动（JAVA_HOME=JDK 25，args=`--offline bootRun`）、执行位丢失自动 `chmod +x`、无 java 的 PATH 下走 JDK25 优先；本机 CachyOS 菜单与 JDK 引导正常。
   - `start.ps1`：本机无 pwsh / powershell，仅静态检查（括号/引号配对 0 errors、UTF-8 BOM 已确认），**未实机运行**。
 - 备份：`backups/README.md.before-start-scripts-20261231`、`backups/docs/HANDOFF.md.before-start-scripts-20261231`。
-- 后续：按用户 m04546 反馈移除 release jar 入口（见 d3bc4db），只保留源码构建启动；按用户 m04589 登记问题见 `docs/OPEN_QUESTIONS.md` Q67（《一些发现，关于算力上限》邮件过早出现）。
+- 后续：按用户 m04546 反馈移除 release jar 入口（见 d3bc4db），只保留源码构建启动；按用户 m04589 登记问题见 `docs/OPEN_QUESTIONS.md` Q67（《一些发现，关于算力上限》邮件过早出现）；按用户 m04660 登记启动脚本待实机测试见 `docs/OPEN_QUESTIONS.md` Q68（start.ps1 / start.bat 未在 Windows 实机跑过，start.sh 仅 CachyOS 沙盒验证）。

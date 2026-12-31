@@ -1080,4 +1080,19 @@ admin 页附带坑：
 
 **备份**（登记本文时）：backups/docs/OPEN_QUESTIONS.md.before-q67-20261231、backups/docs/HANDOFF.md.before-q67-20261231。
 
+## Q68 · 启动脚本（start.sh / start.ps1 / start.bat）待实机测试
+
+**发现（用户 m04660「登记,脚本待实机测试」）**：启动脚本三件套已在本地提交（e52619c、d3bc4db），但还没在真实环境里走完整流程，尚待实机测试。
+
+**已验（仅本机 CachyOS）**：
+- `start.sh`：`bash -n` 通过；在 /tmp 沙盒（stub tools/gtest.sh / gradlew、复制默认配置）跑过菜单、字段保存、备份、.env 0600 写入、脱敏查看、端口校验、执行位丢失自动 `chmod +x`、无 java 的 PATH 下 JDK25 优先、开发版启动（args=`--offline bootRun`、JAVA_HOME=JDK 25）；菜单 8 的 JDK 引导能进能出。
+
+**待实机测试 / 待验证**：
+1. `start.sh` 在 Debian / Ubuntu / Arch / Mint 的真实终端里完整走一遍：菜单 → 填 BaseURL / API key / Inworld / 百炼 → 保存 → 启动开发版（Gradle bootRun）→ /api/terminal/config 有响应。
+2. `start.ps1` / `start.bat`：本机无 pwsh / powershell，只做过静态检查（括号/引号配对、UTF-8 BOM），**未在 Windows 实机运行**；需在 Windows PowerShell 5.1 与 PowerShell 7 各跑一次：菜单显示中文不乱码、`.env` 写入、`gradlew.bat --offline bootRun` 启动、Java 检测与下载引导。
+3. 首次使用（无 config/nori-backend.json、无 .env）的引导路径：创建默认配置、备份命名、密钥不进 JSON。
+4. 实机 Windows 上 `start.bat` 的 `chcp 65001` 与 `where pwsh` 分支。
+
+**备份**（登记本文时）：backups/docs/OPEN_QUESTIONS.md.before-q68-20261231、backups/docs/HANDOFF.md.before-q68-20261231。
+
 
