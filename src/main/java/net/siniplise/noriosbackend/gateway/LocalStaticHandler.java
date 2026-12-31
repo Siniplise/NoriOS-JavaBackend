@@ -82,7 +82,10 @@ public class LocalStaticHandler {
      * 这样模块之间的相对 import 与前端包里的动态引用都不用动。
      */
     static final Map<String, String> OVERRIDES = Map.of(
-            "/assets/TerminalWindow-Hb4yqnNK.js", "static/terminal/TerminalWindow.js");
+            "/assets/TerminalWindow-Hb4yqnNK.js", "static/terminal/TerminalWindow.js",
+            // 「核验」彩蛋视频（EasterEggPages.VIDEO_SRC）：B 站视频在沙盒页里播不了，
+            // 直接从 classpath 托管本地 mp4（Range/ETag 由 serve 统一处理）。
+            "/egg/never-gonna-give-you-up.mp4", "static/egg/never-gonna-give-you-up.mp4");
 
     /** 渲染对照脚本在 classpath 里的位置（入口页内联注入，不走 HTTP）。 */
     static final String RENDER_FIX_RESOURCE = "static/nori-render-fix.js";

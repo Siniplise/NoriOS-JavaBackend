@@ -126,7 +126,8 @@ class LocalArcadeWebSocketArtifactsTest {
                 """), out::add);
 
         JsonNode artifacts = json(out.get(0)).path("payload").path("artifacts");
-        assertThat(artifacts).hasSize(2);
+        // 包里 2 张 + ArtifactStore 注入的 2 张彩蛋页（EasterEggPages：/verify 与 B 站视频页，用户 m08870）
+        assertThat(artifacts).hasSize(4);
         assertThat(artifacts.path(0).path("type").asString()).isEqualTo("browser_page");
         assertThat(artifacts.path(0).path("data").path("body_html").asString()).contains("海");
         // 内部查找键不进通道

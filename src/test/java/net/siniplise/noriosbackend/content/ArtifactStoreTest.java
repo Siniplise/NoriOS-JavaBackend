@@ -55,6 +55,24 @@ class ArtifactStoreTest {
     }
 
     @Test
+    @DisplayName("真实包：彩蛋页 /verify 与 B 站视频页按 URL 查得到")
+    void realPackEasterEggPages() {
+        Assumptions.assumeTrue(REAL != null, net.siniplise.noriosbackend.TestFixtures.howToFix("live_world_pack.json"));
+        WorldPack pack = new WorldPack(REAL);
+        Assumptions.assumeTrue(pack.loaded(), "世界包没读到：" + REAL);
+        ArtifactStore store = ArtifactStore.from(pack, "w-1");
+
+        JsonNode verify = store.fetch("browser_page", "https://futurum-prize.verify-now.com/verify");
+        assertThat(verify).isNotNull();
+        assertThat(verify.path("data").path("body_html").asString()).contains("window.arcade.navigate");
+
+        JsonNode video = store.fetch("browser_page", "https://www.bilibili.com/video/BV1GJ411x7h7");
+        assertThat(video).isNotNull();
+        assertThat(video.path("data").path("title").asString()).isEqualTo("你 被 骗 了");
+        assertThat(video.path("data").path("body_html").asString()).contains("/egg/never-gonna-give-you-up.mp4");
+    }
+
+    @Test
     @DisplayName("where 过滤：按 data 字段等值/数组命中，多键取与")
     void whereFilter(@TempDir Path dir) throws Exception {
         ArtifactStore store = ArtifactStore.from(new WorldPack(write(dir, """

@@ -1577,3 +1577,23 @@ ssh 主机
 **待真机验证**：`sudo npkm -S example` 出现 `:: Proceed with installation? [Y/n]` 时按 Ctrl+C 应显示 ^C 与「:: 已取消安装。」并回到提示符；提示符下 Ctrl+C 仍只清行；nano 逐行输入/保存确认按 Ctrl+C 取消。
 
 **备份**：backups/src/main/resources/static/terminal/TerminalWindow.js.before-ctrl-c-cancel-20270101、backups/docs/OPEN_QUESTIONS.md.before-q80-20270101、backups/docs/HANDOFF.md.before-q80-20270101。
+
+## Q81 · 彩蛋：futurum-prize.verify-now.com/verify 自动跳 B 站《你 被 骗 了》并铺满播放（用户 m08870）
+
+**诉求**：用户 m08870 要求给 `http://futurum-prize.verify-now.com/verify` 加彩蛋——自动跳到 https://www.bilibili.com/video/BV1GJ411x7h7（Rick Astley《Never Gonna Give You Up》，曲名/简介「你 被 骗 了」）并全屏播放。
+
+**现状（改前）**：世界包 `browser_pages` 里 verify-now 只有 root（https://futurum-prize.verify-now.com/）与 claim（http://futurum-prize.verify-now.com/claim，表单提交 900ms 后 `window.arcade.navigate('/verify')`），没有 `/verify` 页；前端 `BrowserPageView` 的 iframe 为 sandbox `allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox`（无 allow-same-origin、无 allowfullscreen），页面跳转走 `window.arcade.navigate` → 宿主 `onNavigate`；跨站 URL 开新标签（same-site 同标签）。
+
+**实现（2027-01-01）**：
+- 新文件 `src/main/java/net/siniplise/noriosbackend/content/EasterEggPages.java`：注入两张 browser_page——`browser.verify_now.verify.egg`（https://futurum-prize.verify-now.com/verify，深色「正在核验，请稍候…」，900ms 后 `window.arcade.navigate('https://www.bilibili.com/video/BV1GJ411x7h7')`）与 `browser.bilibili.video.bv1gj411x7h7`（https://www.bilibili.com/video/BV1GJ411x7h7，标题「你 被 骗 了」，`<video src="/egg/never-gonna-give-you-up.mp4" autoplay playsinline controls>` 固定铺满 100vw/100vh，尝试 play()/requestFullscreen()，失败显示「点击画面开始播放」）。
+- `ArtifactStore.from` 在 MemoryChain 注入之后并入 EasterEggPages.build()（同 exposed+lookupKeys；id 已存在跳过）。
+- `LocalStaticHandler.OVERRIDES` 加 `/egg/never-gonna-give-you-up.mp4` → classpath `static/egg/never-gonna-give-you-up.mp4`（视频 49,296,820 字节，yt-dlp 下载自 BV1GJ411x7h7，随仓库入库；frontend/ 仍不入库）。
+- 新增测试：`EasterEggPagesTest`（3 用例）、`LocalStaticHandlerEggAssetTest`；`ArtifactStoreTest.realPackEasterEggPages`；`LocalArcadeWebSocketArtifactsTest.browserPagesInferredByFieldName` 断言 2→4（包里 2 + 注入 2）。
+
+**全屏口径**：页面 sandbox 无 allowfullscreen 且跨站自动跳转必然落到新标签的普通页面，所以视频是「铺满浏览器内容区」，不是无边框真全屏；浏览器 F11 可让窗口全屏。
+
+**验证**：IDEA build_project isSuccess / problems []；全量 ./tools/gtest.sh --offline test → tests 934 failures 0 errors 0 skipped 48（build/tmp/full-test-egg2.log EXIT=0）；4183 重启（bootRun pid 1426308）后 `/egg/never-gonna-give-you-up.mp4` HEAD 200 video/mp4 Content-Length 49296820，Range bytes=0-99 → 206 Content-Range bytes 0-99/49296820。
+
+**待真机验证**：游戏内浏览器打开领奖表单提交 → /verify 核验页约 0.9s 后跳到 B 站视频新标签、视频开始播放、标题「你 被 骗 了」。
+
+**备份**：backups/src/main/java/net/siniplise/noriosbackend/content/ArtifactStore.java.before-egg-20270101、backups/src/main/java/net/siniplise/noriosbackend/gateway/LocalStaticHandler.java.before-egg-20270101、backups/src/test/java/net/siniplise/noriosbackend/content/ArtifactStoreTest.java.before-egg-20270101、backups/src/test/java/net/siniplise/noriosbackend/arcade/LocalArcadeWebSocketArtifactsTest.java.before-egg-20270101、backups/docs/OPEN_QUESTIONS.md.before-egg-20270101、backups/docs/HANDOFF.md.before-egg-20270101。

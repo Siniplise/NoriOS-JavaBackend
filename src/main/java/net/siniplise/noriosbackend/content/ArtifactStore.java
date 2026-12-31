@@ -114,6 +114,28 @@ public final class ArtifactStore {
                 byKey.put("browser_page", Collections.unmodifiableMap(keys));
             }
         }
+        // 「核验」彩蛋页（用户 m08870）：领奖表单提交后跳的 /verify 与它落到的 B 站视频页
+        // 世界包里都没有，这里补两张动态 browser_page（详见 EasterEggPages）。
+        List<JsonNode> eggs = EasterEggPages.build();
+        if (!eggs.isEmpty()) {
+            List<JsonNode> out = new ArrayList<>(byType.getOrDefault("browser_page", List.of()));
+            Map<String, JsonNode> keys = new LinkedHashMap<>(byKey.getOrDefault("browser_page", Map.of()));
+            for (JsonNode raw : eggs) {
+                if (maxPerType > 0 && out.size() >= maxPerType) {
+                    break;
+                }
+                if (keys.containsKey(text(raw, "id"))) {
+                    continue; // 世界包自己带了这条，不重复注入
+                }
+                JsonNode artifact = exposed(raw);
+                out.add(artifact);
+                for (String key : lookupKeys(raw)) {
+                    keys.putIfAbsent(key, artifact);
+                }
+            }
+            byType.put("browser_page", List.copyOf(out));
+            byKey.put("browser_page", Collections.unmodifiableMap(keys));
+        }
         // 下载目录的本地补文件（旧 Node injectVaultFiles）：世界包里没有「宇宙真相.txt」
         // 和弗图姆云共享的两份 PDF（G18：下载后文件列表看不到）。这里只补工件本体，
         // 可见性仍由 LocalArcadeWebSocket.visibleArtifact 的「下载」事实门控决定。

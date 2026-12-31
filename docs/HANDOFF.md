@@ -1334,3 +1334,12 @@ node tools/cdp-net-fail.js 4183 15
 - 用户 m08791「加入CTRL+C取消」：TerminalWindow.js 的 `interrupt()` 原来不 resolve 等待中的 `read()`，y/n 确认下 Ctrl+C 会卡住；现 resolve(null) 并清行，REPL 收到 null 跳过执行，npkm 两处确认与 nano 输入/保存确认打印取消提示后返回。
 - 验证：node --check、IDEA 构建通过，全量 928/0/0（47 skipped），4183 重启（bootRun pid 1133955）；待用户真机验证。
 - 备份：backups/src/main/resources/static/terminal/TerminalWindow.js.before-ctrl-c-cancel-20270101、backups/docs/OPEN_QUESTIONS.md.before-q80-20270101、backups/docs/HANDOFF.md.before-q80-20270101。
+
+
+## 2027-01-01 · Q81 彩蛋：futurum-prize.verify-now.com/verify 跳 B 站《你 被 骗 了》
+
+- 用户 m08870：给 /verify 加彩蛋，自动跳 https://www.bilibili.com/video/BV1GJ411x7h7 并（尽可能）全屏播放。
+- 实现：新增 content/EasterEggPages.java 注入两张 browser_page（/verify 核验页 900ms 后 window.arcade.navigate 到 B 站页；B 站页标题「你 被 骗 了」+ 本地 mp4 铺满 100vw/100vh）；ArtifactStore.from 并入；LocalStaticHandler.OVERRIDES 加 /egg/never-gonna-give-you-up.mp4（49,296,820 字节，随仓库入库）。
+- 限制：页面 sandbox 无 allowfullscreen，只能铺满内容区，非真全屏。
+- 验证：IDEA build isSuccess / problems []；全量 934/0/0（48 skipped，build/tmp/full-test-egg2.log）；4183 重启（pid 1426308），视频 HEAD 200 / Range 206 校验通过。
+- 备份：backups/*.before-egg-20270101（ArtifactStore、LocalStaticHandler、两个测试、docs 两份）。
