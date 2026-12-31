@@ -1141,3 +1141,36 @@ admin 页附带坑：
 6. 现有三处「视觉模拟」字样是否一并替换成系统口吻（属于本次范围还是单独做）。
 
 **备份**（登记本文时）：backups/docs/OPEN_QUESTIONS.md.before-q69-20261231、backups/docs/HANDOFF.md.before-q69-20261231。
+
+## Q70 · 终端拟真偏差：su 语义、文件树 Unix 化、归档卷挂载与权限（RSRCH-COLD-VOL）
+
+**发现（用户 m04994）**：用户逐条报了游戏内终端拟真的偏差：
+
+1. **su 用法不对**——现在把它当成 Super User（免密提权）了；man 里写的标准用法是 `su [options] [-] [user|UID [argument...]]`；
+2. **文件树不对**——现在 `/` 下直接是四个文件夹，应改成 Unix 样式，含 `/dev`、`/bin`、`/lib`、`/home` 等；
+3. **`~` 应指向 `/home/<配置里写的用户名>`**（配置 = `terminal.user`，当前 `researcher001`）；
+4. **归档区 RSRCH-COLD-VOL 应挂在 `/mnt/RSRCH-COLD-VOL`**；
+5. **未安装 QFR9000 之前 RSRCH-COLD-VOL 不应可访问**：`ls` 或 `cd` 时提示「未知文件系统」；
+6. **未解密的文件应提示 permission denied**，root 也 denied；
+7. **补全命令**，如 `rm`、`mkdir` 等；
+8. **添加 `nano`、`nvim`、`vim` 编辑器**。
+
+**现状机制（代码位置）**：
+- 终端模块 `src/main/resources/static/terminal/TerminalWindow.js`，经 `src/main/java/net/siniplise/noriosbackend/gateway/LocalStaticHandler.java:84-85` 的 `OVERRIDES` 覆盖上游 `/assets/TerminalWindow-Hb4yqnNK.js`。
+- 文件树数据源：`se(e)`（`TerminalWindow.js:18`）=`J(await Z(e, {artifactType:"file"}))`，tree 模块 `frontend/assets/tree-BwnCy3ce.js` 第一行 `const m = ["下载","文稿","图片","桌面"]`——根下固定就是这四个文件夹（即用户说的「四个文件夹」），没有 `/dev`、`/bin`、`/lib`、`/home` 等 Unix 目录。
+- 文件系统适配层 `M(e)`（`TerminalWindow.js:422-446`）：`list(r)` 用 `z(await t(), W(r))` 找目录，返回 folders（kind dir）与 files（kind file）；`readText` 只在 `kind !== "text"` 时报「二进制文件，请用 open 打开」，否则「没有那个文件或目录」。**没有任何权限/解密判断**（未解密文件也能读）；`W(e)`（`:413`）去前导 `/`，`N(e,t)`（`:416`）解析文件。`~` 无展开逻辑（`rg "~"` 只命中终端转义序列），`env` 里 HOME 只是显示 `/home/${ident.user}`（`:1449`）。
+- 归档区 RSRCH-COLD-VOL：世界包 `live_world_pack.json` 的 `file_artifacts` 共 46 个，其中 34 个 `display_path` 前缀 `RSRCH-COLD-VOL/`（另 6 个 `文稿/`、6 个 `下载/`）；它现在作为根下文件夹露出，没有挂到 `/mnt/…`；也没有「未安装 QFR9000 → 未知文件系统」的门。QFR9000 归一化见 `WorldPack.java:247`（`QFR-9000.exe` / `qfr_9000` → `qfr9000`）；归档卷按算力恢复见 `docs/EXIT_4173.md:149`（runRecovery + FILE_GATE，必须先 qfr.installed）。
+- su：`suCommand(e, a)`（`TerminalWindow.js:1568-1573`）：`const target = a.find((x) => !x.startsWith("-")) || "root"; e.elevated = true; e.elevatedUser = target; e.editor.println(`切换到 ${target}（视觉模拟）。输入 exit 返回。`);`——不校验密码、直接置 elevated，等价于把 su 当 Super User；`sudoCommand`（`:1543-1567`）把 `-i`/`-s`/`su` 或任意 `-` 开头的参数也当提权；`argComplete` 的 su 候选（`:1615`）为 `["root","nori"]`；help 文案（`:648`）「sudo <cmd> / su | 提权（视觉模拟，提示符变金色）」。man 命令（`:1468-1484`）现在对任何目标只输出通用模板 `SYNOPSIS ${target} [OPTION]...`，并不含真实的 su 用法。
+- 命令表（`:530-559`）：`ls cd cat open download ssh sudo su reboot shutdown poweroff pwd echo systemctl journalctl pacman fastfetch ping ip lsblk lscpu history env which man` 等；**没有 `rm` / `mkdir` / `touch` / `cp` / `mv` / `nano` / `nvim` / `vim`** 等。
+
+**待明确（修复前要定）**：
+1. Unix 目录树画到什么程度：`/dev /bin /lib /home /etc /usr /var /tmp /mnt /proc` 等是都放占位目录/文件，还是只放有内容的；现有 4 个文件夹（下载/文稿/图片/桌面）在 Unix 化后放哪（如 `/home/<user>/` 下）？
+2. `~` 依 `terminal.user`（config 的 terminal.user）还是 `$HOME`；`su` 换用户后 `~` 是否跟着换。
+3. RSRCH-COLD-VOL 挂在 `/mnt/RSRCH-COLD-VOL` 后：根下是否不再出现原名文件夹？「未知文件系统」的精确文案与判定依据（依据事实 `qfr.installed` 还是 qfr9000 安装事实）。
+4. 未解密文件 permission denied：依据 facts（文件的 `unlockedFact` / 当前已知 facts）还是文件自身「已解密」状态；提示文案（如 `cat: xxx: Permission denied`），root（elevated）也 denied。
+5. 补全命令的清单：`rm`、`mkdir` 等是否真的改文件树（还是只做输出）；「进一步补全」是否包括 `touch/cp/mv/chmod/chown/ln/du/df/find/grep/wc/head/tail/tar/ps/kill/curl/wget/dd/mount/umount` 等。
+6. `nano` / `nvim` / `vim` 编辑器：是否真的可编辑文件树里的文件并写回 state，还是编辑器样式只读查看；保存/退出键与终端输入接管怎么处理。
+
+**关联**：与 Q69（终端拟真进一步开发：伪造故障 / Nori 彩蛋、禁「视觉模拟」字样）同属终端拟真；Q69 的三处「视觉模拟」文案（`:648`、`:1531-1533`、`:1570`）在 su 语义改动时会一并涉及。
+
+**备份**（登记本文时）：backups/docs/OPEN_QUESTIONS.md.before-q70-20261231、backups/docs/HANDOFF.md.before-q70-20261231。

@@ -1159,3 +1159,9 @@ node tools/cdp-net-fail.js 4183 15
 - 用户 m04954：终端拟真还要继续做，方向是「伪造故障 / Nori 彩蛋」，**不要明说「视觉模拟」**。举例：`rm` / `reboot` 报文件系统响应超时或系统未回应；`umount /XXX` 失败；`sudo rm -rf /*` 终端返回 `** Nori拒绝了你的请求 **` 并让 Nori 说点什么。
 - 已登记 docs/OPEN_QUESTIONS.md Q69（现状机制与代码位置、待明确项）。现成需改口的位置：`TerminalWindow.js:1526-1535`（reboot/shutdown/poweroff 文案）、`:1568-1573`（su）、`:648`（help）；`rm` / `umount` 尚无专项处理，也无「Nori 拒绝」机制。
 - 本次只做登记，未改代码。
+
+## 2026-12-31 · 登记 Q70 终端拟真偏差（su 语义 / 文件树 Unix 化 / RSRCH-COLD-VOL 挂载与权限）
+
+- 用户 m04994 报的终端拟真偏差（登记见 `docs/OPEN_QUESTIONS.md` Q70）：su 被当 Super User（免密提权），而 man 的标准用法是 `su [options] [-] [user|UID [argument...]]`；`/` 下固定是「下载/文稿/图片/桌面」四个文件夹（tree-BwnCy3ce.js `const m = ["下载","文稿","图片","桌面"]`），要改成 Unix 样式（含 `/dev /bin /lib /home` 等）；`~` 指向 `/home/<terminal.user>`；归档区 RSRCH-COLD-VOL 挂到 `/mnt/RSRCH-COLD-VOL`；未装 QFR9000 前 `ls`/`cd` 该挂载点提示「未知文件系统」；未解密文件提示 permission denied（root 也 denied）；补全 rm/mkdir 等命令；添加 nano/nvim/vim。
+- 现状：`TerminalWindow.js` 的 `M(e)`（:422-446）无权限/解密判断，`suCommand`（:1568-1573）直接置 `e.elevated`，`~` 无展开逻辑，命令表（:530-559）无 rm/mkdir/nano 等。
+- 本条目只登记，未改代码；备份：backups/docs/OPEN_QUESTIONS.md.before-q70-20261231、backups/docs/HANDOFF.md.before-q70-20261231。
