@@ -1285,3 +1285,14 @@ node tools/cdp-net-fail.js 4183 15
 - 验证：IDEA build_project isSuccess / problems []；聚焦测试 68 tests BUILD SUCCESSFUL；全量 `./tools/gtest.sh --offline test` 928 tests / 0 failures / 0 errors / 47 skipped（build/tmp/full-test-g19-g20.log）；4183 重启（bootRun pid 953042），`/api/admin/auth/status` = `{"authMode":"off","authenticated":true}`，`/api/admin/ai` 的 tts 段含 `gainPercent:100`。
 - 备份：backups/...*.before-g19-g20-20261231（12 个源码/配置/测试）、backups/docs/OPEN_QUESTIONS.md.before-g19-g20-20261231、backups/docs/HANDOFF.md.before-g19-g20-20261231。
 - 待用户真机验证：管理页免登录；TTS 音量增益调到 300 保存后试听变响；400 上限校验。
+
+
+## 2027-01-01 · 修 Q75 终端第三批（台词逐句 / ~ 提示符 / sudo 免密）+ 删除保护
+
+- 台词逐句：SessionRuntime.deliver 改为 pushChatLines（首句立刻、其后每 2200ms 一句，属性 nori.chat.lineGapMs 可调），新增 chatLineEpoch（resetStory / resetWorldInLoop 时 ++）让旧局排队句子作废。
+- 提示符：新增 homeDirOf / tildeCwd；promptOf 用 ~ 缩写家目录，格式 root@host: ~ # 与 user@host: ~ >。
+- sudo 免密：sudoCommand 不再打印 [sudo] password for <user>: ********。
+- 删除保护（用户 m08313/m08344）：只有 /tmp 与 /var 下可删；其余路径 rmCommand 假等待后报「文件系统响应超时」，VFS remove 同样拦截；用户被删的系统目录刷新/重开终端即恢复。
+- alias 无法添加：命令与展开逻辑经 node 模拟验证正常，真因待用户反馈具体现象。
+- 验证：IDEA build isSuccess；node --check OK；全量 928/0/0 47 skipped（build/tmp/full-test-q75.log）；4183 重启（bootRun pid 1019239），覆盖脚本含 Q75。
+- 备份：backups/src/main/resources/static/terminal/TerminalWindow.js.before-q75-20270101、.before-q75-rm-protect-20270101、backups/src/main/java/net/siniplise/noriosbackend/app/SessionRuntime.java.before-q75-chat-lines-20270101、backups/src/test/java/net/siniplise/noriosbackend/app/SessionStoryTest.java.before-q75-chat-lines-20270101、backups/docs/OPEN_QUESTIONS.md.before-q75-fix-20270101、HANDOFF.md.before-q75-fix-20270101。
