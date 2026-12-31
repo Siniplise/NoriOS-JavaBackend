@@ -1276,3 +1276,12 @@ node tools/cdp-net-fail.js 4183 15
 - 条目写入 docs/OPEN_QUESTIONS.md「## Q75 · 终端第三批」：台词一次性全部出现（非逐句）、家目录 `~` 缩写与提示符样式（/root → root@hostname: ~ #；/home/<user> → <user>@hostname: ~ >；非家目录不缩写）、sudo 免密（不再出现 `[sudo] password for <user>: ********`）、alias 无法添加（Q73 回归）。
 - 状态：仅登记；随后先做 G19 TTS 音量增益（管理页，最高 400%）与 G20 关闭管理页密码验证。
 - 备份：backups/docs/OPEN_QUESTIONS.md.before-q75-20261231、backups/docs/HANDOFF.md.before-q75-20261231。
+
+## 2026-12-31 · G19 TTS 音量增益（管理页 1–400%）+ G20 关闭管理页密码验证
+
+- G19：`NoriConfig.Tts` 新增 `int gainPercent`（默认 100）；`PcmNormalizer.applyGain16le / applyGainShorts / applyGainWav`；`TtsRouter.gainPercent()` 并在路由器层统一乘增益（`synthesize32k` / `pcm32kBytes` / `streamPcm32k` / `wav48kBytes`），超 400 钳到 400，<=0 按 100；`AdminAiConfigService` 加 `tts.gainPercent`（LIVE_FIELDS / snapshot / 校验 1–400 / currentValue）；`admin.html` TTS 卡加「音量增益 %（gainPercent，1–400，热生效；100 = 原始音量）」。
+- G20：`AdminAuthService` 默认不再要求登录——未设 `NORI_ADMIN_PASSWORD` 且未显式 `NORI_ADMIN_AUTH=on/true/1/password` 时 `enabled=false`（不生成临时口令）；`off/false/0` 仍关闭；显式打开但没设口令仍生成临时口令。
+- 测试：PcmNormalizerTest +2（applyGainScalesAndClamps、applyGainWavOnlyTouchesDataChunk）、TtsRouterTest +1（gainPercentScalesPcmAtRouterLayer）、AdminAiConfigServiceTest +1（gainPercentSavesLiveAndIsValidated）+ snapshot 断言、AdminAuthServiceTest missingPasswordGeneratesOne→missingPasswordDisablesAuth 并新增 explicitlyOnWithoutPasswordGeneratesOne。
+- 验证：IDEA build_project isSuccess / problems []；聚焦测试 68 tests BUILD SUCCESSFUL；全量 `./tools/gtest.sh --offline test` 928 tests / 0 failures / 0 errors / 47 skipped（build/tmp/full-test-g19-g20.log）；4183 重启（bootRun pid 953042），`/api/admin/auth/status` = `{"authMode":"off","authenticated":true}`，`/api/admin/ai` 的 tts 段含 `gainPercent:100`。
+- 备份：backups/...*.before-g19-g20-20261231（12 个源码/配置/测试）、backups/docs/OPEN_QUESTIONS.md.before-g19-g20-20261231、backups/docs/HANDOFF.md.before-g19-g20-20261231。
+- 待用户真机验证：管理页免登录；TTS 音量增益调到 300 保存后试听变响；400 上限校验。

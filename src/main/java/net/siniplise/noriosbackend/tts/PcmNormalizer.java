@@ -70,4 +70,97 @@ final class PcmNormalizer {
         }
         return out;
     }
+
+    /**
+     * 用户音量增益（管理页 tts.gainPercent，100 = 不变，上限 400）：把已归一化的 PCM16LE 按百分比线性放大，
+     * 超出范围钳到 short 上下限（硬削波）。奇数尾字节原样保留。
+     */
+    static byte[] applyGain16le(byte[] pcm, int gainPercent) {
+        if (pcm == null || pcm.length < 2 || gainPercent == 100) {
+            return pcm;
+        }
+        double g = gain(gainPercent);
+        int n = pcm.length / 2;
+        byte[] out = new byte[pcm.length];
+        for (int i = 0; i < n; i++) {
+            short v = (short) ((pcm[2 * i] & 0xFF) | (pcm[2 * i + 1] << 8));
+            int s = clamp(v * g);
+            out[2 * i] = (byte) (s & 0xFF);
+            out[2 * i + 1] = (byte) ((s >> 8) & 0xFF);
+        }
+        if (pcm.length % 2 == 1) {
+            out[pcm.length - 1] = pcm[pcm.length - 1];
+        }
+        return out;
+    }
+
+    /** short[] 版本（synthesize32k 直出采样时用）。 */
+    static short[] applyGainShorts(short[] pcm, int gainPercent) {
+        if (pcm == null || gainPercent == 100) {
+            return pcm;
+        }
+        double g = gain(gainPercent);
+        short[] out = new short[pcm.length];
+        for (int i = 0; i < pcm.length; i++) {
+            out[i] = (short) clamp(pcm[i] * g);
+        }
+        return out;
+    }
+
+    /**
+     * WAV 版本：只放大 {@code data} 块的 PCM 负载，RIFF 头与其它块原样保留。
+     * 找不到 data 块或不是 RIFF/WAVE 时原样返回（不猜格式）。
+     */
+    static byte[] applyGainWav(byte[] wav, int gainPercent) {
+        if (wav == null || wav.length < 12 || gainPercent == 100) {
+            return wav;
+        }
+        if (wav[0] != 'R' || wav[1] != 'I' || wav[2] != 'F' || wav[3] != 'F'
+                || wav[8] != 'W' || wav[9] != 'A' || wav[10] != 'V' || wav[11] != 'E') {
+            return wav;
+        }
+        int pos = 12;
+        while (pos + 8 <= wav.length) {
+            String id = new String(wav, pos, 4, java.nio.charset.StandardCharsets.US_ASCII);
+            long size = le32(wav, pos + 4) & 0xFFFFFFFFL;
+            int dataStart = pos + 8;
+            if ("data".equals(id)) {
+                int len = (int) Math.min(size, wav.length - dataStart);
+                if (len < 2) {
+                    return wav;
+                }
+                byte[] pcm = new byte[len];
+                System.arraycopy(wav, dataStart, pcm, 0, len);
+                byte[] scaled = applyGain16le(pcm, gainPercent);
+                byte[] out = wav.clone();
+                System.arraycopy(scaled, 0, out, dataStart, len);
+                return out;
+            }
+            pos = dataStart + (int) Math.min(size + (size & 1), wav.length);
+        }
+        return wav;
+    }
+
+    private static double gain(int gainPercent) {
+        if (gainPercent <= 0) {
+            return 1.0;
+        }
+        return Math.min(gainPercent, 400) / 100.0;
+    }
+
+    private static int clamp(double v) {
+        long r = Math.round(v);
+        if (r > 32767) {
+            return 32767;
+        }
+        if (r < -32768) {
+            return -32768;
+        }
+        return (int) r;
+    }
+
+    private static int le32(byte[] b, int off) {
+        return (b[off] & 0xFF) | ((b[off + 1] & 0xFF) << 8)
+                | ((b[off + 2] & 0xFF) << 16) | ((b[off + 3] & 0xFF) << 24);
+    }
 }

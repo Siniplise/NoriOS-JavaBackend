@@ -23,9 +23,18 @@ class AdminAuthServiceTest {
     }
 
     @Test
-    @DisplayName("未设口令：生成临时口令（不会空口令放行）")
-    void missingPasswordGeneratesOne() {
+    @DisplayName("未设口令：默认关闭口令验证（G20 管理页免登录）")
+    void missingPasswordDisablesAuth() {
         AdminAuthService auth = new AdminAuthService(null, null, null);
+        assertThat(auth.enabled()).isFalse();
+        assertThat(auth.checkPassword("")).isFalse();
+        assertThat(auth.checkPassword(null)).isFalse();
+    }
+
+    @Test
+    @DisplayName("显式打开且没设口令：仍生成临时口令，不会空口令放行")
+    void explicitlyOnWithoutPasswordGeneratesOne() {
+        AdminAuthService auth = new AdminAuthService(null, "on", null);
         assertThat(auth.enabled()).isTrue();
         assertThat(auth.checkPassword("")).isFalse();
         assertThat(auth.checkPassword(null)).isFalse();

@@ -151,7 +151,7 @@ class BailianTtsClientTest {
                                       boolean enableSsml, boolean markdownFilter) {
         return new NoriConfig.Tts(2, 0, false, "bailian", 5000, null,
                 new NoriConfig.Bailian(baseUrl, workspace, model, voice, language,
-                        1.0, 1.0, 50, instruction, enableSsml, markdownFilter, KEY_ENV));
+                        1.0, 1.0, 50, instruction, enableSsml, markdownFilter, KEY_ENV), 100);
     }
 
     private static NoriConfig fullConfig(NoriConfig.Tts tts) {

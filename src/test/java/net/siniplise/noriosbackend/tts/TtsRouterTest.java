@@ -127,6 +127,67 @@ class TtsRouterTest {
                 .hasMessageContaining("TTS provider id 重复: inworld");
     }
 
+    @Test
+    @DisplayName("tts.gainPercent 在路由器层统一放大 PCM（100 原样、200 翻倍、越界 clamp 400）")
+    void gainPercentScalesPcmAtRouterLayer() throws IOException {
+        TtsProvider fixed = new TtsProvider() {
+            @Override
+            public String id() {
+                return "inworld";
+            }
+
+            @Override
+            public String displayName() {
+                return "Inworld";
+            }
+
+            @Override
+            public Mono<short[]> synthesize32k(String text, String voice) {
+                return Mono.just(new short[] {100, -100});
+            }
+
+            @Override
+            public Mono<byte[]> pcm32kBytes(String text, String voice) {
+                return Mono.just(new byte[] {0x10, 0x00, (byte) 0xF0, (byte) 0xFF});
+            }
+
+            @Override
+            public Mono<byte[]> wav48kBytes(String text, String voice) {
+                return Mono.just(new byte[] {1, 2});
+            }
+
+            @Override
+            public Flux<byte[]> streamPcm32k(String text, String voice) {
+                return Flux.just(new byte[] {0x10, 0x00});
+            }
+
+            @Override
+            public Map<String, Object> diagnostics() {
+                return Map.of("provider", "inworld");
+            }
+
+            @Override
+            public void reload(NoriConfig config) {
+            }
+        };
+        TtsRouter doubled = router(loaded("{\"tts\":{\"provider\":\"inworld\",\"gainPercent\":200}}"),
+                fixed);
+        assertThat(doubled.gainPercent()).isEqualTo(200);
+        assertThat(doubled.pcm32kBytes("x", null).block())
+                .containsExactly(0x20, 0x00, (byte) 0xE0, (byte) 0xFF);
+        assertThat(doubled.synthesize32k("x", null).block()).containsExactly((short) 200, (short) -200);
+        assertThat(doubled.streamPcm32k("x", null).blockFirst())
+                .containsExactly(0x20, 0x00);
+
+        TtsRouter clamped = router(loaded("{\"tts\":{\"provider\":\"inworld\",\"gainPercent\":9999}}"),
+                fixed);
+        assertThat(clamped.gainPercent()).isEqualTo(400);
+        TtsRouter plain = router(loaded("{\"tts\":{\"provider\":\"inworld\"}}"), fixed);
+        assertThat(plain.gainPercent()).isEqualTo(100);
+        assertThat(plain.pcm32kBytes("x", null).block())
+                .containsExactly(0x10, 0x00, (byte) 0xF0, (byte) 0xFF);
+    }
+
     private static final class FakeProvider implements TtsProvider {
         private final String id;
         private final String displayName;

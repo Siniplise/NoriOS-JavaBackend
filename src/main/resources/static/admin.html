@@ -2565,6 +2565,7 @@
       + '<div class="ai-grid">'
       + aiSelect('ai-tts-provider', '当前 TTS provider（tts.provider，热生效）', curProvider, provOpts)
       + aiField('ai-tts-timeout', 'timeoutMs（1000–120000，热生效）', tts.timeoutMs, 'number', 'min="1000" max="120000" step="1000"')
+      + aiField('ai-tts-gain', '音量增益 %（gainPercent，1–400，热生效；100 = 原始音量）', tts.gainPercent, 'number', 'min="1" max="400" step="1"')
       + aiField('ai-tts-parallel', 'parallel（1–8，重启生效）', tts.parallel, 'number', 'min="1" max="8" step="1"')
       + aiField('ai-tts-gap', 'gapMs（0–5000，重启生效）', tts.gapMs, 'number', 'min="0" max="5000" step="10"')
       + '</div>'
@@ -2696,11 +2697,13 @@
       timeoutMs: Number(val('ai-tts-timeout')),
       parallel: Number(val('ai-tts-parallel')),
       gapMs: Number(val('ai-tts-gap')),
+      gainPercent: Number(val('ai-tts-gain')),
       prefetch: chk('ai-tts-prefetch')
     };
     if (!isFinite(common.timeoutMs) || common.timeoutMs < 1000 || common.timeoutMs > 120000) errs.push('tts.timeoutMs 需在 1000–120000 之间');
     if (!isFinite(common.parallel) || common.parallel < 1 || common.parallel > 8) errs.push('tts.parallel 需在 1–8 之间');
     if (!isFinite(common.gapMs) || common.gapMs < 0 || common.gapMs > 5000) errs.push('tts.gapMs 需在 0–5000 之间');
+    if (!isFinite(common.gainPercent) || common.gainPercent < 1 || common.gainPercent > 400) errs.push('tts.gainPercent 需在 1–400 之间');
 
     var inworld = {
       baseUrl: val('ai-tts-inworld-baseurl').trim(),
@@ -2755,7 +2758,7 @@
       if (!same(curLlm[k], llm[k])) { body.llm[k] = llm[k]; changed++; }
     });
     if (curTts.provider !== provider) { body.tts.provider = provider; changed++; }
-    ['timeoutMs', 'parallel', 'gapMs', 'prefetch'].forEach(function (k) {
+    ['timeoutMs', 'parallel', 'gapMs', 'gainPercent', 'prefetch'].forEach(function (k) {
       if (!same(curTts[k], common[k])) { body.tts[k] = common[k]; changed++; }
     });
     Object.keys(inworld).forEach(function (k) {

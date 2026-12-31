@@ -45,11 +45,20 @@ public class AdminAuthService {
                 env.getProperty("NORI_ADMIN_API_TOKEN"));
     }
 
-    /** 测试与显式构造用。 */
+    /**
+     * 测试与显式构造用。
+     *
+     * <p>2026-12-31（G20）：口令验证默认关闭——没设 {@code NORI_ADMIN_PASSWORD} 也没有显式打开
+     * （{@code NORI_ADMIN_AUTH=on/password}）时直接放行，管理页无需登录。想启用就设口令，
+     * 或设 {@code NORI_ADMIN_AUTH=on}（此时没口令会随机生成一条写日志）。{@code off} 永远强制关闭。
+     */
     public AdminAuthService(String password, String authMode, String apiToken) {
         String mode = authMode == null ? "" : authMode.trim();
-        this.enabled = !(mode.equalsIgnoreCase("off") || mode.equalsIgnoreCase("false") || mode.equals("0"));
         String p = trimToNull(password);
+        boolean explicitlyOff = mode.equalsIgnoreCase("off") || mode.equalsIgnoreCase("false") || mode.equals("0");
+        boolean explicitlyOn = mode.equalsIgnoreCase("on") || mode.equalsIgnoreCase("true") || mode.equals("1")
+                || mode.equalsIgnoreCase("password");
+        this.enabled = !explicitlyOff && (p != null || explicitlyOn);
         if (this.enabled && p == null) {
             p = randomPassword();
             log.warn("admin: 未设置 NORI_ADMIN_PASSWORD，本次启动生成临时管理口令：{}（重启会变；设置环境变量可固定）", p);
@@ -60,7 +69,7 @@ public class AdminAuthService {
             log.info("admin: 已启用脚本通道（{}）", API_TOKEN_HEADER);
         }
         if (!this.enabled) {
-            log.warn("admin: NORI_ADMIN_AUTH=off，管理接口未鉴权（仅限本机排障，别暴露到外网）");
+            log.warn("admin: 管理页口令验证已关闭（未设置 NORI_ADMIN_PASSWORD 或 NORI_ADMIN_AUTH=off），管理接口未鉴权（仅限本机使用，别暴露到外网）");
         }
     }
 

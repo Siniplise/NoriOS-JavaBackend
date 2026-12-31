@@ -98,7 +98,7 @@ class InworldTtsClientTest {
                 new NoriConfig.Inworld(base, "inworld-tts-2", "Xinyi", "zh-CN", "STABLE",
                         0.95, 0.9, "INWORLD_API_KEY"),
                 new NoriConfig.Bailian("", "", "qwen-audio-3.1-tts-plus", "", "zh",
-                        1.0, 1.0, 50, "", false, false, "DASHSCOPE_API_KEY"));
+                        1.0, 1.0, 50, "", false, false, "DASHSCOPE_API_KEY"), 100);
     }
 
     private static InworldTtsClient client(Map<String, String> env, int parallel) {

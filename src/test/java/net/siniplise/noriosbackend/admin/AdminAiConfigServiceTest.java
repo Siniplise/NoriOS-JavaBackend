@@ -76,6 +76,7 @@ class AdminAiConfigServiceTest {
         @SuppressWarnings("unchecked")
         Map<String, Object> tts = (Map<String, Object>) snap.get("tts");
         assertThat(tts.get("provider")).isEqualTo("inworld");
+        assertThat(tts.get("gainPercent")).isEqualTo(100);
         @SuppressWarnings("unchecked")
         Map<String, Object> inworldCfg = (Map<String, Object>) tts.get("inworld");
         @SuppressWarnings("unchecked")
@@ -117,6 +118,29 @@ class AdminAiConfigServiceTest {
         assertThat(written.at("/tts/inworld/voice").asString()).isEqualTo("Xinyi");
         assertThat(out.effective().config().llm().model()).isEqualTo("deepseek-chat");
         assertThat(out.effective().config().tts().inworld().voice()).isEqualTo("Xinyi");
+    }
+
+    @Test
+    @DisplayName("音量增益 tts.gainPercent：保存热生效，1–400 之外拒绝")
+    void gainPercentSavesLiveAndIsValidated() throws Exception {
+        Map<String, String> env = new HashMap<>();
+        AdminAiConfigService svc = service(env);
+        AdminAiConfigService.SaveOutcome out = svc.save(
+                JSON.readTree("{\"tts\":{\"gainPercent\":250}}"), loaded(env));
+        assertThat(out.saved()).containsExactly("tts.gainPercent");
+        assertThat(out.liveApplied()).contains("tts.gainPercent");
+        assertThat(out.restartRequired()).isEmpty();
+        assertThat(JSON.readTree(Files.readString(workingFile())).path("tts").path("gainPercent").asInt())
+                .isEqualTo(250);
+        assertThat(svc.save(JSON.readTree("{\"tts\":{\"gainPercent\":400}}"), loaded(env)).saved())
+                .containsExactly("tts.gainPercent");
+        org.assertj.core.api.Assertions.assertThatThrownBy(
+                        () -> svc.save(JSON.readTree("{\"tts\":{\"gainPercent\":401}}"), loaded(env)))
+                .isInstanceOf(InvalidAiConfigException.class)
+                .hasMessageContaining("tts.gainPercent");
+        org.assertj.core.api.Assertions.assertThatThrownBy(
+                        () -> svc.save(JSON.readTree("{\"tts\":{\"gainPercent\":0}}"), loaded(env)))
+                .isInstanceOf(InvalidAiConfigException.class);
     }
 
     @Test

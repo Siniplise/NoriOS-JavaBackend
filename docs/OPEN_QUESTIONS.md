@@ -1463,3 +1463,21 @@ admin 页附带坑：
 **状态**：仅登记（用户要求先登记，随后先做 G19 TTS 音量增益与 G20 关闭管理页密码验证）。
 
 **备份**（登记本文时）：backups/docs/OPEN_QUESTIONS.md.before-q75-20261231、backups/docs/HANDOFF.md.before-q75-20261231。
+
+## Q76 · TTS 音量增益（管理页 1–400%）与管理页口令验证默认关闭（G19/G20，2026-12-31）
+
+**G19 · TTS 音量增益可调（最高 400%）**
+- 用户要求（brief G19）：「TTS音量增益可调(管理页面),最高400%」。
+- 实现：`NoriConfig.Tts` 新增 `int gainPercent`（默认配置文件 `src/main/resources/config/nori-backend.json` 的 `tts.gainPercent = 100`）；`PcmNormalizer` 新增 `applyGain16le` / `applyGainShorts` / `applyGainWav`（WAV 只放大 RIFF `data` 块负载，头与块结构不动；非 RIFF 原样返回；short 上下钳制）；`TtsRouter` 新增 `gainPercent()`（`config.tts().gainPercent() <= 0` 视为 100，上限 400），并统一在路由器层对 `synthesize32k` / `pcm32kBytes` / `streamPcm32k` / `wav48kBytes` 乘增益——即所有 TTS 出口（对话语音、试听）都生效。
+- 管理页：`admin.html` TTS 卡新增「音量增益 %」字段（1–400 校验）；`AdminAiConfigService` 的 `LIVE_FIELDS` 加 `tts.gainPercent`（热生效，加入 snapshot / validateAndNormalize / currentValue）。
+- 验证：IDEA 构建 isSuccess；全量 928 tests / 0 failures / 47 skipped（build/tmp/full-test-g19-g20.log）；4183 重启后 GET `/api/admin/ai` 返回 `tts.gainPercent = 100`。
+
+**G20 · 关闭管理页面密码验证**
+- 用户要求（brief G20）：「关闭管理页面密码验证」。
+- 实现：`AdminAuthService` 构造器改为：`explicitlyOff`（off/false/0）→ 关闭；`explicitlyOn`（on/true/1/password）→ 启用；否则**只有设了密码才启用**（`enabled = !explicitlyOff && (password != null || explicitlyOn)`）。未设密码且未显式打开时不再生成临时口令，直接免密进入管理页；显式 `NORI_ADMIN_AUTH=on` 仍会生成临时口令，不会空口令放行。
+- 本机 .env 无 `NORI_ADMIN_*`，4183 重启后 `GET /api/admin/auth/status` 返回 `{"authMode":"off","authenticated":true}`（免登录）。
+- 测试：AdminAuthServiceTest 的 missingPasswordGeneratesOne 改为 missingPasswordDisablesAuth，并新增 explicitlyOnWithoutPasswordGeneratesOne；AdminAuthService 其余 session/token/disabledMode 用例保持。
+
+**备份**：backups/（各源码 `.before-g19-g20-20261231`，含 NoriConfig/TtsRouter/PcmNormalizer/AdminAiConfigService/AdminAuthService/admin.html/默认 config/相关测试）；backups/docs/OPEN_QUESTIONS.md.before-g19-g20-20261231、HANDOFF.md.before-g19-g20-20261231。
+
+**状态**：已实施并提交；待用户真机验证（管理页免登录、TTS 卡「音量增益 %」设 300 保存后语音变响、400 上限生效）。

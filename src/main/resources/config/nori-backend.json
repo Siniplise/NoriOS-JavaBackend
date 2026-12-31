@@ -24,6 +24,7 @@
     "prefetch": true,
     "provider": "inworld",
     "timeoutMs": 20000,
+    "gainPercent": 100,
     "inworld": {
       "baseUrl": "https://api.inworld.ai",
       "model": "inworld-tts-2",

@@ -71,7 +71,7 @@ public record NoriConfig(
      */
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record Tts(int parallel, int gapMs, boolean prefetch, String provider, int timeoutMs,
-                      Inworld inworld, Bailian bailian) {
+                      Inworld inworld, Bailian bailian, int gainPercent) {
     }
 
     /**

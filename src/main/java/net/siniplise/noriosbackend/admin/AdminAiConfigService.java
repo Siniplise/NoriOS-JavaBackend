@@ -46,6 +46,7 @@ public final class AdminAiConfigService {
             "secrets.deepseekKeyEnv",
             "tts.provider",
             "tts.timeoutMs",
+            "tts.gainPercent",
             "tts.inworld.baseUrl",
             "tts.inworld.model",
             "tts.inworld.voice",
@@ -122,6 +123,7 @@ public final class AdminAiConfigService {
         tts.put("gapMs", c.tts().gapMs());
         tts.put("prefetch", c.tts().prefetch());
         tts.put("timeoutMs", c.tts().timeoutMs());
+        tts.put("gainPercent", c.tts().gainPercent() <= 0 ? 100 : Math.min(c.tts().gainPercent(), 400));
         NoriConfig.Inworld iw = c.tts().inworld();
         Map<String, Object> inworld = new LinkedHashMap<>();
         inworld.put("baseUrl", iw.baseUrl());
@@ -291,6 +293,10 @@ public final class AdminAiConfigService {
                 Integer n = intIn(path, v, 1_000, 120_000, errors);
                 return n == null ? null : IntNode.valueOf(n);
             }
+            case "tts.gainPercent" -> {
+                Integer n = intIn(path, v, 1, 400, errors);
+                return n == null ? null : IntNode.valueOf(n);
+            }
             case "tts.parallel" -> {
                 Integer n = intIn(path, v, 1, 8, errors);
                 return n == null ? null : IntNode.valueOf(n);
@@ -440,6 +446,7 @@ public final class AdminAiConfigService {
             case "secrets.deepseekKeyEnv" -> c.secrets().deepseekKeyEnv();
             case "tts.provider" -> c.tts().provider();
             case "tts.timeoutMs" -> String.valueOf(c.tts().timeoutMs());
+            case "tts.gainPercent" -> String.valueOf(c.tts().gainPercent() <= 0 ? 100 : c.tts().gainPercent());
             case "tts.parallel" -> String.valueOf(c.tts().parallel());
             case "tts.gapMs" -> String.valueOf(c.tts().gapMs());
             case "tts.prefetch" -> String.valueOf(c.tts().prefetch());

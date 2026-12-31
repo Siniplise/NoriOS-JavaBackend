@@ -116,21 +116,38 @@ public class TtsRouter implements TtsClient {
         return m == null || m.isBlank() ? t.getClass().getSimpleName() : m;
     }
 
+    /**
+     * 用户音量增益百分比（tts.gainPercent）：100 = 原样，上限 400；缺省/0 当 100。
+     * 在路由器这一层统一乘，Inworld 与百炼走同一条路，不用各自实现。
+     */
+    public int gainPercent() {
+        int g = config.tts().gainPercent();
+        if (g <= 0) {
+            return 100;
+        }
+        return Math.min(g, 400);
+    }
+
     @Override
     public Mono<short[]> synthesize32k(String text, String voice) {
-        return current().synthesize32k(text, voice);
+        return current().synthesize32k(text, voice)
+                .map(samples -> PcmNormalizer.applyGainShorts(samples, gainPercent()));
     }
 
     public Mono<byte[]> pcm32kBytes(String text, String voice) {
-        return current().pcm32kBytes(text, voice);
+        return current().pcm32kBytes(text, voice)
+                .map(pcm -> PcmNormalizer.applyGain16le(pcm, gainPercent()));
     }
 
     public Mono<byte[]> wav48kBytes(String text, String voice) {
-        return current().wav48kBytes(text, voice);
+        return current().wav48kBytes(text, voice)
+                .map(wav -> PcmNormalizer.applyGainWav(wav, gainPercent()));
     }
 
     public Flux<byte[]> streamPcm32k(String text, String voice) {
-        return current().streamPcm32k(text, voice);
+        int gain = gainPercent();
+        return current().streamPcm32k(text, voice)
+                .map(chunk -> PcmNormalizer.applyGain16le(chunk, gain));
     }
 
     /** 当前服务商的诊断信息。 */
