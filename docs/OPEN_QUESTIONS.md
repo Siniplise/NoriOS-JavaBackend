@@ -1522,3 +1522,29 @@ admin 页附带坑：
 - 备份：backups/src/main/resources/static/terminal/TerminalWindow.js.before-g16-20270101、.before-fish-alias-20270101；backups/docs/OPEN_QUESTIONS.md.before-q77-20270101、HANDOFF.md.before-q77-20270101。
 
 **状态**：已实施，待用户真机验证（wine、下载速度、su、引号路径、Tab 候选切换、alias --save 生成 ff.fish 等）。
+
+---
+
+## Q78 · 终端第五批：ssh 无参数输出完整用法（用户 m08678）
+
+**诉求（m08678）**：执行 `ssh`（不带参数）时，输出完整用法而不是「用法：ssh 主机」：
+```
+基础用法:
+ssh 主机
+完整用法: ssh [-46AaCfGgKkMNnqsTtVvXxYyZ] [-B bind_interface] [-b bind_address]
+           [-c cipher_spec] [-D [bind_address:]port] [-E log_file]
+           [-e escape_char] [-F configfile] [-I pkcs11] [-i identity_file]
+           [-J destination] [-L address] [-l login_name] [-m mac_spec]
+           [-O ctl_cmd] [-o option] [-P tag] [-p port] [-R address]
+           [-S ctl_path] [-W host:port] [-w local_tun[:remote_tun]]
+           destination [command [argument ...]]
+       ssh [-Q query_option]
+```
+
+**已修（2027-01-01）**：
+- src/main/resources/static/terminal/TerminalWindow.js：在 `async function ke` 前新增常量 `SSH_USAGE_LINES`（10 行，与用户原文逐字一致）；`ke` 的 `if (!i)` 分支由 `l(e, e.t("terminal.ssh.usage"))` 改为 `for (const line of SSH_USAGE_LINES) r.println(line); return;`。仅选项不给主机（如 `ssh -i key.pem`）也走同一分支。
+- 未改动 i18n 的 `terminal.ssh.usage` 键（已无引用，保留）；`man ssh` 仍为 No manual entry（MANPAGES 无 ssh 条目，本轮未加）。
+- 验证：node --check 通过；IDEA build_project isSuccess / problems []；全量 ./tools/gtest.sh --offline test（见 build/tmp/full-test-ssh-usage.log）。
+- 备份：backups/src/main/resources/static/terminal/TerminalWindow.js.before-ssh-usage-20270101；backups/docs/OPEN_QUESTIONS.md.before-q78-20270101、HANDOFF.md.before-q78-20270101。
+
+**状态**：已实施，待用户真机验证（终端里敲 `ssh` 应打印完整用法）。

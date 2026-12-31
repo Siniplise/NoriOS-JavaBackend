@@ -1311,3 +1311,11 @@ node tools/cdp-net-fail.js 4183 15
 - alias --save：`alias --save ff fastfetch` 生成 VFS 文件 `/home/<user>/.config/fish/function/ff.fish`（fish function 语法，localStorage nori:fishfn:<user> 跟随账户），unalias 删除，vim/nano 编辑回写。
 - 验证：node --check、抽出单测、IDEA build isSuccess、全量 928/0/0 47 skipped（build/tmp/full-test-q76.log）、4183 重启且覆盖脚本含新代码。
 - 备份：backups/src/main/resources/static/terminal/TerminalWindow.js.before-g16-20270101、.before-fish-alias-20270101；backups/docs/*.before-q77-20270101。
+
+
+## 2027-01-01 · Q78 终端 ssh 无参数输出完整用法
+
+- 用户 m08678：`ssh` 不带参数改为输出完整用法（基础用法 + 完整用法 synopsis，10 行）。
+- 实现：TerminalWindow.js 新增常量 `SSH_USAGE_LINES`，`ke` 的 `if (!i)` 分支改为逐行 println；i18n 的 terminal.ssh.usage 键不再引用（保留未删）。
+- 验证：node --check、IDEA build_project isSuccess / problems []；全量 ./tools/gtest.sh --offline test 见 build/tmp/full-test-ssh-usage.log。
+- 备份：backups/src/main/resources/static/terminal/TerminalWindow.js.before-ssh-usage-20270101；backups/docs/OPEN_QUESTIONS.md.before-q78-20270101、HANDOFF.md.before-q78-20270101。
