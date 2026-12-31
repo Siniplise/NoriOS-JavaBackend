@@ -52,9 +52,10 @@ class StoryBeatsTest {
             }
             distinct.add(b.fact());
         }
-        // corrupt.armed 有两条（主路 + 兜底），所以 21 条规则覆盖 20 个 fact
-        assertThat(StoryBeats.TABLE).hasSize(21);
-        assertThat(distinct).hasSize(20);
+        // corrupt.armed 有两条（主路 + 兜底），所以 22 条规则覆盖 21 个 fact
+        // （2026-12-31 Q67 新增 mail.cap_hint.unlocked 规则）
+        assertThat(StoryBeats.TABLE).hasSize(22);
+        assertThat(distinct).hasSize(21);
     }
 
     @Test
@@ -118,6 +119,34 @@ class StoryBeatsTest {
         assertThat(beats.tick(facts, f -> 57_500L, 60_000L))
                 .extracting(StoryBeats.Fired::fact)
                 .containsExactly("corrupt.armed");
+    }
+
+    @Test
+    @DisplayName("★ 算力首达上限后 3s 才发《一些发现，关于算力上限》（Q67：不再随读《你还好吗？》附带）")
+    void capHintAfterReachingCap() {
+        // 读了《你还好吗？》、pulse/driftnet 的附带事实都在，也不该冒出这封
+        facts.facts.add("mail.act2_hinge.read");
+        facts.facts.add("pulse.phase_2");
+        facts.facts.add("driftnet.phase_mid");
+        assertThat(beats.tick(facts, this::srcAt, 10_000L))
+                .extracting(StoryBeats.Fired::fact)
+                .doesNotContain("mail.cap_hint.unlocked");
+
+        facts.facts.add("compute.at_cap");
+        assertThat(beats.tick(facts, f -> 10_000L, 12_999L)).as("还差 1ms").isEmpty();
+        assertThat(beats.tick(facts, f -> 10_000L, 13_000L))
+                .extracting(StoryBeats.Fired::fact)
+                .containsExactly("mail.cap_hint.unlocked");
+    }
+
+    @Test
+    @DisplayName("上限被 fact 抬高但还没到顶：不补发（只认 compute.at_cap，不认 arg.* 本身）")
+    void capHintNeedsCapFact() {
+        facts.facts.add("arg.seal_released");
+        facts.facts.add("compute.initialized");
+        assertThat(beats.tick(facts, this::srcAt, 10_000L))
+                .extracting(StoryBeats.Fired::fact)
+                .doesNotContain("mail.cap_hint.unlocked");
     }
 
     @Test

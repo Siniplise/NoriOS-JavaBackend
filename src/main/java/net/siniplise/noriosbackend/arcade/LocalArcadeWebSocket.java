@@ -650,6 +650,69 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
         }
     }
 
+    /** 算力值首次抵达当前算力上限（客户端从不上报这个 fact，由这里补发；见 Q67）。 */
+    private static final String COMPUTE_AT_CAP = "compute.at_cap";
+
+    /** 算力上限的基数：对齐前端 NormalApp `fE.base`（1e10）。 */
+    private static final double COMPUTE_CAP_BASE = 1e10;
+
+    /**
+     * 算力上限的阶数加成：对齐前端 `fE.bumps`（fact → 10 的阶数）。
+     * 顺序与前端一致，同一组 facts 算出同一个上限。
+     */
+    private static final List<Map.Entry<String, Integer>> COMPUTE_CAP_BUMPS = List.of(
+            Map.entry("arg.seal_released", 5),
+            Map.entry("arg.cult_truth", 5),
+            Map.entry("arg.gestures_complete", 5),
+            Map.entry("arg.honeypot_access", 10));
+
+    /**
+     * 当前算力上限——照抄前端 `Za`/`Lj`（NormalApp-Cn6agT0F.js，2026-12-27 对锤）：
+     * 没开算力（`activeWhen: compute.initialized` 未满足）→ ∞；`arg.manifold_unlocked` → ∞；
+     * `arg.memory.shown` → 0；否则 1e10 × 10^Σorders。
+     *
+     * <p>“上限”随 facts 变化（玩家可能在第一次顶到 1e10 前就把上限推到 1e15/1e20…），
+     * 所以必须按当前 facts 现算，不能用固定 1e10。
+     */
+    static double computeCap(Set<String> facts) {
+        if (facts == null || !facts.contains("compute.initialized")) {
+            return Double.POSITIVE_INFINITY;
+        }
+        if (facts.contains("arg.manifold_unlocked")) {
+            return Double.POSITIVE_INFINITY;
+        }
+        if (facts.contains("arg.memory.shown")) {
+            return 0;
+        }
+        int orders = 0;
+        for (Map.Entry<String, Integer> bump : COMPUTE_CAP_BUMPS) {
+            if (facts.contains(bump.getKey())) {
+                orders += bump.getValue();
+            }
+        }
+        return COMPUTE_CAP_BASE * Math.pow(10, orders);
+    }
+
+    /**
+     * 算力值首次抵达当前上限 ⇒ 补发 `compute.at_cap`（Q67）。
+     *
+     * <p>前端只在本地播个音效、不 emit 这个 fact；而《一些发现，关于算力上限》应当等到
+     * 「第一次抵达上限」后几秒才发——所以由这里在 `idle.sync` 报上来的算力最高值
+     * 第一次 `>= 当前上限` 时补发，StoryBeats 随后按 3s 延迟发邮件。
+     * 同一局只发一次：`knownFacts` 里有 `compute.at_cap` 就不再发（换账号/新局 resetFacts 自然重置）。
+     */
+    private void noteComputeCapReached() {
+        if (observer == null || !(maxCompute > 0) || knownFacts.contains(COMPUTE_AT_CAP)) {
+            return;
+        }
+        double cap = computeCap(knownFacts);
+        if (!Double.isFinite(cap) || cap <= 0 || maxCompute < cap) {
+            return;
+        }
+        log.info("arcade: 算力值 {} 首次抵达当前上限 {} ⇒ {}", maxCompute, cap, COMPUTE_AT_CAP);
+        observer.acceptServerFact(COMPUTE_AT_CAP);
+    }
+
     /**
      * 更新算力上限（Node 版 `setMaxCompute`）：只往上走；`idle.sync` 命令与
      * 世界状态回灌都走这里。到阈值就顺手跑一次恢复。
@@ -673,12 +736,17 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
             return;
         }
         double next = value.asDouble();
-        if (!(next > 0) || next <= maxCompute) {
+        if (!(next > 0)) {
             return;
         }
-        maxCompute = next;
-        log.info("arcade: 算力上限 -> {}", next);
-        runRecovery();
+        if (next > maxCompute) {
+            maxCompute = next;
+            log.info("arcade: 算力上限 -> {}", next);
+            runRecovery();
+        }
+        // 每次 idle.sync 都对一遍「是否已顶到当前上限」（Q67）：上限随 facts 变化，
+        // 只在 next 变大时查会漏掉「算力没动、上限被 facts 抬/降」的边角。
+        noteComputeCapReached();
     }
 
     /** `artifactType:"app"`：下发封印卷占位（带锁的「账户恢复码.txt」等）。 */

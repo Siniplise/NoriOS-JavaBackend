@@ -128,6 +128,13 @@ public final class StoryBeats {
                     "认知寄生（宇宙真相）后 3s ⇒《日志 · 现场》",
                     f -> f.has("arg.cult_truth")),
 
+            // 《一些发现，关于算力上限》（Q67）：不再随读《你还好吗？》附带（那会让信出现过早）。
+            // 客户端从不上报 compute.at_cap，由 LocalArcadeWebSocket 在算力值首次触及**当前**算力上限
+            // （随 facts 变化：1e10 → 1e15 → 1e20 → 1e25 → 1e35）时补发；到点后 3s 发这封信。
+            Beat.of("mail.cap_hint.unlocked", "compute.at_cap", 3000,
+                    "算力值首次抵达当前算力上限后 3s ⇒《一些发现，关于算力上限》",
+                    f -> f.has("compute.at_cap")),
+
             // 外源通道：5 份材料齐 ⇒ 打通（算力上限 +10 阶）
             Beat.of("arg.honeypot_access", "dirt.maggie", 800,
                     "5 份材料齐 ⇒ 外源通道打通",

@@ -64,11 +64,18 @@ class ArtifactHooksTest {
         }
 
         @Test
-        @DisplayName("mail.act2_hinge.read 附带三条同刻事实（pulse / driftnet / cap_hint）")
+        @DisplayName("mail.act2_hinge.read 附带两条同刻事实（pulse / driftnet）——cap_hint 已移走（Q67）")
         void readExtras() {
             assertThat(hooks.compensationFacts("mail.read", Map.of("mailId", "mail.act2_hinge"), NONE))
                     .containsExactly("mail.act2_hinge.read",
-                            "pulse.phase_2", "driftnet.phase_mid", "mail.cap_hint.unlocked");
+                            "pulse.phase_2", "driftnet.phase_mid");
+        }
+
+        @Test
+        @DisplayName("读《你还好吗？》不再附带《一些发现，关于算力上限》（Q67：改由算力首达上限触发）")
+        void capHintNotWithAct2Hinge() {
+            assertThat(hooks.compensationFacts("mail.read", Map.of("mailId", "mail.act2_hinge"), NONE))
+                    .doesNotContain("mail.cap_hint.unlocked");
         }
 
         @Test
@@ -76,7 +83,7 @@ class ArtifactHooksTest {
         void extrasOnlyWhenMainPresent() {
             Predicate<String> has = facts("mail.act2_hinge.read", "pulse.phase_2");
             assertThat(hooks.compensationFacts("mail.read", Map.of("mailId", "mail.act2_hinge"), has))
-                    .containsExactly("driftnet.phase_mid", "mail.cap_hint.unlocked");
+                    .containsExactly("driftnet.phase_mid");
         }
 
         @Test

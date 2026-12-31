@@ -1060,21 +1060,31 @@ admin 页附带坑：
 
 ---
 
-## Q67 · 《一些发现，关于算力上限》邮件过早出现——当前读 `mail.act2_hinge` 就补发 `mail.cap_hint.unlocked`，期望是第一次抵达「算力上线」后几秒内发出
+## Q67 · 《一些发现，关于算力上限》邮件过早出现 → 已修（2026-12-31）：改由「算力值首次抵达当前算力上限」触发（`compute.at_cap`）
 
 **发现（用户 m04589）**：游戏内《一些发现，关于算力上限》（`mail.cap_hint`）邮件出现过早；应为第一次抵达「算力上线」后的几秒内发出。
 
-**现状机制**：
+**现状机制（修复前）**：
 - 邮件定义（世界包 `live_world_pack.json` 的 `mail_artifacts[2]`）：`id=mail.cap_hint`、`read_fact=mail.cap_hint.read`、subject「一些发现，关于算力上限」，正文从「Nori 的算力读数好像停在一个……整数上」说起（暗示算力被人为限制 / 弗图姆曾攻击）。
 - 本地后端把 `mail.cap_hint.unlocked` 挂在读信链路上：`src/main/java/net/siniplise/noriosbackend/content/ArtifactHooks.java:252-256` 的 `readExtraTable()`：`m.put("mail.act2_hinge.read", List.of("pulse.phase_2", "driftnet.phase_mid", "mail.cap_hint.unlocked"))`。玩家一读《你还好吗？》（`mail.act2_hinge`），本地立即补发 `mail.cap_hint.unlocked`，邮件随之下发；类注释（`ArtifactHooks.java:58-59`）写「官方包里没有独立节奏，只在 `act2_hinge` 被读时一起发」。
 - 所以现在到达时刻 = 读 `mail.act2_hinge` 的瞬间，比「第一次抵达算力上线」早。
 
-**期望**：首次抵达「算力上线」（待确认对应事件）后几秒内发出，而不是读 `mail.act2_hinge` 时立即出现。
+**期望（已确认）**：算力值第一次涨到上限后几秒发出——用户卡片 q67-cap-moment 选 `compute-full`（「算力值第一次涨到上限后几秒」）；用户 m04826 补充「首次算力上线在1.00e10, 后根据fact逐步提升到1.00e35, 正确的应该对应当前算力，而不是固定的1.00e10，有可能在第一次达到上线的时候已经把上线推到了1.00e15,1.00e20等更高的值」。所以判定必须按**当前 facts** 算上限，不能写死 1e10。
 
-**待验证 / 待确认**：
-1. 「算力上线」在客户端对应哪个事件/事实：算力上限 `variables.idle.maxCompute` 首次到某值、算力控制台打开、`arg.manifold_unlocked`（抬上限到 ∞，StoryBeats.java:157-162 兜底）等。需真机新账号跑到该时刻记录事实流。
-2. 原版节奏是定时还是事件驱动、延迟具体几秒。
-3. 修复方向（未做）：把 `mail.cap_hint.unlocked` 从 `READ_EXTRA` 移出、改由「首次抵达算力上线」事件触发并延迟几秒；需先确认第 1 条事件。
+**修复（2026-12-31）**：
+- 前端算力上限公式（NormalApp-Cn6agT0F.js）：`Lj` = 1e10 × 10^orders，orders 累加 `arg.seal_released` / `arg.cult_truth` / `arg.gestures_complete` 各 5、`arg.honeypot_access` 10；`arg.manifold_unlocked` → ∞；`arg.memory.shown` → 0；`computeCap.activeWhen`（默认 `compute.initialized`）未满足 → ∞。
+- 后端照抄为 `LocalArcadeWebSocket.computeCap(Set<String> facts)`（static，包内可见，测试直接钉公式）。
+- 算力值来源：客户端每 5 秒发 `idle.sync`，`maxCompute = maxComputeThisRun`（本局算力最高值）。`LocalArcadeWebSocket.setMaxCompute` 更新后新增 `noteComputeCapReached()`：`maxCompute >= computeCap(knownFacts)` 且 `knownFacts` 不含 `compute.at_cap` ⇒ `observer.acceptServerFact("compute.at_cap")`（log「arcade: 算力值 {} 首次抵达当前上限 {} ⇒ compute.at_cap」）；每次 `idle.sync` 都复查（不只在算力变大时）。换账号/新局 `resetFacts` 自然重置。
+- `StoryBeats.TABLE` 新增：`Beat.of("mail.cap_hint.unlocked", "compute.at_cap", 3000, "算力值首次抵达当前算力上限后 3s ⇒《一些发现，关于算力上限》", f -> f.has("compute.at_cap"))`（22 条规则 / 21 个 fact）。
+- `ArtifactHooks.readExtraTable()` 的 `mail.act2_hinge.read` 附带列表去掉 `mail.cap_hint.unlocked`（剩 pulse.phase_2、driftnet.phase_mid）。
+- 附带效果：前端 QfrDock 的 `qfr.header.stalled`（when `compute.at_cap`）现在能亮「算力达到上限；增长停止。」——此前没人 emit 这个 fact。
+
+**测试**：StoryBeatsTest（tableIsSane 22 条/21 fact；capHintAfterReachingCap：读 hinge 不提前发，compute.at_cap 后 12999ms 空、13000ms 发；capHintNeedsCapFact）、ArtifactHooksTest（readExtras 只剩两条；capHintNotWithAct2Hinge；extrasOnlyWhenMainPresent 只剩 driftnet.phase_mid）、LocalArcadeWebSocketComputeCapTest（1e10 / 1e15 / 1e20 / 1e35 / ∞ / 0）。全量测试结果见 HANDOFF。
+
+**待验证（真机）**：
+1. 新账号跑到算力第一次顶到上限：确认《一些发现，关于算力上限》在顶到后约 3 秒出现，读《你还好吗？》不再提前带出这封。
+2. 上限被 facts 提前抬高的情况（顶到 1e10 前已有 `arg.seal_released` ⇒ 上限 1e15）：应等算力真到 1e15 才发。
+3. `idle.sync` 每 5s 一次 ⇒ 最坏晚 ~5s + 3s 定时，属可接受。
 
 **同类**：`StoryBeats.java:91-94` 的 `mail.help.unlocked`（算力开启 ⇒ 第一封求助邮件《请帮帮我》）2026-09-27 就被报过「没开算力就解锁，邮箱里躺着不该出现的信」，同属「邮件触发时机」一类。
 

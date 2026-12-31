@@ -55,8 +55,10 @@ public final class ArtifactHooks {
     /**
      * 读某封邮件时官方会顺带发的其它事实。
      *
-     * <p>《一些发现，关于算力上限》在官方包里没有独立节奏，只在 {@code act2_hinge} 被读时一起发。
-     * 本地不补的话 pulse / driftnet 的中期内容永远出不来。
+     * <p>pulse / driftnet 的中期内容只在 {@code act2_hinge} 被读时一起发，本地不补的话永远出不来。
+     * 《一些发现，关于算力上限》（{@code mail.cap_hint.unlocked}）不再附带：Q67 起改由
+     * 「算力值首次抵达当前算力上限」触发，见 {@code LocalArcadeWebSocket#noteComputeCapReached} 与
+     * {@code StoryBeats.TABLE} 的 {@code compute.at_cap} 规则。
      */
     private static final Map<String, List<String>> READ_EXTRA = readExtraTable();
 
@@ -251,7 +253,8 @@ public final class ArtifactHooks {
 
     private static Map<String, List<String>> readExtraTable() {
         Map<String, List<String>> m = new LinkedHashMap<>();
-        m.put("mail.act2_hinge.read", List.of("pulse.phase_2", "driftnet.phase_mid", "mail.cap_hint.unlocked"));
+        // Q67：mail.cap_hint.unlocked 已移出——它跟着「首次抵达算力上限」（compute.at_cap）走，不再随读信附带。
+        m.put("mail.act2_hinge.read", List.of("pulse.phase_2", "driftnet.phase_mid"));
         return Map.copyOf(m);
     }
 }

@@ -1141,3 +1141,15 @@ node tools/cdp-net-fail.js 4183 15
   - `start.ps1`：本机无 pwsh / powershell，仅静态检查（括号/引号配对 0 errors、UTF-8 BOM 已确认），**未实机运行**。
 - 备份：`backups/README.md.before-start-scripts-20261231`、`backups/docs/HANDOFF.md.before-start-scripts-20261231`。
 - 后续：按用户 m04546 反馈移除 release jar 入口（见 d3bc4db），只保留源码构建启动；按用户 m04589 登记问题见 `docs/OPEN_QUESTIONS.md` Q67（《一些发现，关于算力上限》邮件过早出现）；按用户 m04660 登记启动脚本待实机测试见 `docs/OPEN_QUESTIONS.md` Q68（start.ps1 / start.bat 未在 Windows 实机跑过，start.sh 仅 CachyOS 沙盒验证）。
+
+## 2026-12-31 · 修 Q67：《一些发现，关于算力上限》不再随读《你还好吗？》提前出现
+
+- 用户 m04589 报《一些发现，关于算力上限》（`mail.cap_hint`）邮件过早出现；卡片 q67-cap-moment 定案触发时刻 =「算力值第一次涨到上限后几秒」；用户 m04826 补充：上限随 facts 从 1e10 逐步抬到 1e35，判定要按**当前**算力算，不能写死 1e10。
+- 改动：
+  - `LocalArcadeWebSocket.computeCap(Set<String> facts)` 照抄前端 `Za`/`Lj`（NormalApp-Cn6agT0F.js）：`compute.initialized` 未满足 → ∞；`arg.manifold_unlocked` → ∞；`arg.memory.shown` → 0；否则 1e10 × 10^(seal 5 + cult_truth 5 + gestures_complete 5 + honeypot_access 10)。
+  - `setMaxCompute` 每次 `idle.sync` 后调 `noteComputeCapReached()`：`maxCompute >= computeCap(knownFacts)` 且 `knownFacts` 无 `compute.at_cap` ⇒ `observer.acceptServerFact("compute.at_cap")`（只发一次；`resetFacts` 换账号/新局自然重置）。
+  - `StoryBeats.TABLE` 新增 `mail.cap_hint.unlocked` ← `compute.at_cap` 延迟 3000ms 规则（现 22 条规则 / 21 个 fact）。
+  - `ArtifactHooks.readExtraTable()` 把 `mail.cap_hint.unlocked` 从 `mail.act2_hinge.read` 的附带列表移除（剩 `pulse.phase_2`、`driftnet.phase_mid`）。
+- 测试：新增 `LocalArcadeWebSocketComputeCapTest`（4 用例：∞ / 1e10 / 1e15 / 1e20 / 1e35 / ∞ / 0）；`StoryBeatsTest` 加 2 用例并改 tableIsSane（22 条/21 fact）；`ArtifactHooksTest` 加 `capHintNotWithAct2Hinge` 并改 2 处断言。IDEA `build_project` 通过（problems []）；全量 `./tools/gtest.sh --offline test` → `build/tmp/full-test-q67.log`：BUILD SUCCESSFUL，883 tests / 0 failures / 0 errors / 47 skipped；4183 已重启（/ 200 SIZE=49222）。
+- 待验证（真机）：新账号跑到算力第一次顶到当前上限 ⇒ 约 3 秒后收到《一些发现，关于算力上限》；读《你还好吗？》不再提前带出它；上限提前被抬到 1e15/1e20 时等算力真到那个值才发。
+- 备份：`backups/src/main/java/net/siniplise/noriosbackend/arcade/LocalArcadeWebSocket.java.before-q67-fix-20261231`、`backups/src/main/java/net/siniplise/noriosbackend/content/ArtifactHooks.java.before-q67-fix-20261231`、`backups/src/main/java/net/siniplise/noriosbackend/story/StoryBeats.java.before-q67-fix-20261231`、`backups/src/test/java/net/siniplise/noriosbackend/content/ArtifactHooksTest.java.before-q67-fix-20261231`、`backups/src/test/java/net/siniplise/noriosbackend/story/StoryBeatsTest.java.before-q67-fix-20261231`、`backups/docs/OPEN_QUESTIONS.md.before-q67-fix-20261231`、`backups/docs/HANDOFF.md.before-q67-fix-20261231`。
