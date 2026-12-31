@@ -1202,3 +1202,12 @@ node tools/cdp-net-fail.js 4183 15
 ## 2026-12-31 · 登记 Q73：终端 alias 别名功能（跟随账户世界）
 
 - 用户 m05895「登记 : 添加alias别名功能(跟随账户世界)」→ 写入 docs/OPEN_QUESTIONS.md Q73（alias/unalias/列出别名、按账户世界隔离持久化、解析阶段展开与补全、虚拟配置文件同步；待明确 4 条）。仅登记，代码未动。备份：backups/docs/OPEN_QUESTIONS.md.before-q73-20261231、backups/docs/HANDOFF.md.before-q73-20261231。
+
+## 2026-12-31 · 终端修订：去 arch 字样、nvim 全屏编辑器、每个目录放骨架文件
+
+- 用户 m05927「不要在任何地方出现arch...」→ 终端内全去 arch 明说：/etc/npkm.d/*.conf 的 Server 改 x86_64、os-release ID_LIKE=norios、npkm.conf Platform、npkm -Si 与 lscpu 改 Platform；仅留输入 pacman 时的改名提示。
+- 用户 m05944「nvim 插入模式不正常,显示也不正常」→ 重写 runVim 为全屏编辑器（raw 按键 onKey/readKey、行号+~、状态行/命令行、normal/insert/command、Ctrl+S 保存、Ctrl+X 保存退出、:w/:q/:wq/:q!/:x/:e/E37/E492/E212、中文双宽）。
+- 用户 m05969「每个假目录里面都放点文件」→ 新增 unixSkeletonFiles(e)，/boot（vmlinuz、initramfs、grub/grub.cfg 等）、/bin、/sbin、/lib、/lib64、/dev、/proc、/sys、/run、/opt、/srv、/tmp、/var、/usr/{bin,lib,libexec,share,include,local/bin}、/etc 追加、/root、/home 桌面与图片、/media、/mnt 都放了文件；二进制条目用 sizeBytes 显示大小、读时仍报「二进制文件，请用 open 打开」。
+- 验证：node --check SYNTAX_OK；IDEA build_project isSuccess / problems []；./tools/gtest.sh --offline test → BUILD SUCCESSFUL 53s，883 tests / 0 failures / 0 errors / 47 skipped（build/tmp/full-test-q70-final.log，EXIT=0）；4183 重启（bootRun pid 439704），/ 200 SIZE=49222、/assets/TerminalWindow-Hb4yqnNK.js 200 SIZE=116950。
+- 备份：backups/src/main/resources/static/terminal/TerminalWindow.js.before-nvim-fullscreen-20261231、.before-skeleton-files-20261231；backups/docs/OPEN_QUESTIONS.md.before-terminal-revisions-20261231、HANDOFF.md.before-terminal-revisions-20261231。
+- 待办：用户真机验证（brief A10）。
