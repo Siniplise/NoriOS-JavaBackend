@@ -282,6 +282,15 @@ public final class SessionRuntime implements AutoCloseable {
      */
     private volatile java.util.function.BiConsumer<String, String> chatLineSink;
 
+    /**
+     * Q75：同一个 beat 的多句台词要**逐句**上屏（之前同步循环，所有句子挤在同一刻冒出）。
+     * 这个纪元在换局/开新世界时递增，让上一局排队等着上屏的句子全部作废。
+     */
+    private volatile long chatLineEpoch;
+
+    /** 逐句上屏的间隔（毫秒）。默认 2.2s；测试可设 0。 */
+    private static final long CHAT_LINE_GAP_MS = Long.getLong("nori.chat.lineGapMs", 2200L);
+
     /** 上次存记忆快照的时刻（节流：快照是 300KB 级，不能跟存档一样频繁）。 */
     private long lastMemorySnapshotAt;
     /** 记忆快照最小间隔：5 分钟。 */
@@ -1053,17 +1062,10 @@ public final class SessionRuntime implements AutoCloseable {
                     fire.beat().id(), i, fire.lines().size(),
                     line, fire.beat().emotion()));
             queued++;
-            // 老 Node 的 pushGameLine：进语音队列的同时也上游戏聊天窗口的气泡。
-            // 回调挂了才走；抛错不能挡住后面的记忆写入，所以就地吞掉只记日志。
-            var sink = chatLineSink;
-            if (sink != null && line != null && !line.isBlank()) {
-                try {
-                    sink.accept(line, fire.beat().emotion());
-                } catch (RuntimeException e) {
-                    log.warn("script: 台词上屏回调失败 beat={}（旁路）: {}", fire.beat().id(), e.toString());
-                }
-            }
         }
+        // 老 Node 的 pushGameLine：进语音队列的同时也上游戏聊天窗口的气泡。
+        // Q75：气泡逐句上屏（第一句立刻，后面按 CHAT_LINE_GAP_MS 排队），不再一次性全冒出来。
+        pushChatLines(fire.lines(), fire.beat().emotion());
         if (persona == null) {
             return queued;
         }
@@ -1076,6 +1078,46 @@ public final class SessionRuntime implements AutoCloseable {
                     fire.lines()));
         }
         return queued;
+    }
+
+    /**
+     * Q75：把同一个 beat 的台词逐句送到 chat 气泡。第一句同步送，后面的用 delay 排队；
+     * 换局（chatLineEpoch 变了）之后还在排队的句子直接丢弃。失败只记日志（旁路）。
+     */
+    private void pushChatLines(List<String> lines, String emotion) {
+        var sink = chatLineSink;
+        if (sink == null) {
+            return;
+        }
+        long epoch = chatLineEpoch;
+        int n = 0;
+        for (String line : lines) {
+            if (line == null || line.isBlank()) {
+                continue;
+            }
+            long delay = CHAT_LINE_GAP_MS * n;
+            n++;
+            if (delay <= 0) {
+                pushOneChatLine(sink, line, emotion);
+                continue;
+            }
+            final String text = line;
+            reactor.core.publisher.Mono.delay(java.time.Duration.ofMillis(delay))
+                    .subscribe(t -> {
+                        if (epoch == chatLineEpoch) {
+                            pushOneChatLine(sink, text, emotion);
+                        }
+                    });
+        }
+    }
+
+    private void pushOneChatLine(java.util.function.BiConsumer<String, String> sink,
+                                 String line, String emotion) {
+        try {
+            sink.accept(line, emotion);
+        } catch (RuntimeException e) {
+            log.warn("script: 台词上屏回调失败（旁路）: {}", e.toString());
+        }
     }
 
     /** 记忆写入是**旁路**：失败只记日志，绝不影响已经入队的台词。 */
@@ -1187,6 +1229,7 @@ public final class SessionRuntime implements AutoCloseable {
     /** 新一局：清台词闸门（台词重说），保留记忆标记。 */
     public CompletableFuture<Void> resetStory() {
         return onLoop(() -> {
+            chatLineEpoch++;
             script.resetStory();
             // 挂起中的 beat 属于上一局，跟着一起清（否则新局会突然补说旧局的话）
             if (!pendingBeats.isEmpty()) {
@@ -1634,6 +1677,7 @@ public final class SessionRuntime implements AutoCloseable {
     }
 
     private void resetWorldInLoop(String reason) {
+        chatLineEpoch++;
         lifecycle.restore("idle", null, false, 0, List.of());
         script.resetStory();
         speech.clearAll();

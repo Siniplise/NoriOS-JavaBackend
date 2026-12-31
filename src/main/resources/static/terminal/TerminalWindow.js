@@ -1148,6 +1148,10 @@ function M(e, s) {
     const abs = B("/", r);
     const blocked = mountBlocked(abs);
     if (blocked) return { ok: false, error: blocked };
+    // Q75：只有 /tmp 与 /var 可删（VFS 层兜底，防 mv 等旁路把系统目录删掉）
+    if (!(abs === "/tmp" || abs.startsWith("/tmp/") || abs === "/var" || abs.startsWith("/var/"))) {
+      return { ok: false, error: FS_TIMEOUT_MSG };
+    }
     const root = await tree();
     const n = vfsLookup(root, abs);
     if (!n) return opts.force ? { ok: true } : { ok: false, error: "没有那个文件或目录" };
@@ -1826,16 +1830,29 @@ async function refreshIdentity(e) {
   } catch {}
   return cachedIdentity;
 }
+function homeDirOf(user) {
+  return user === "root" ? "/root" : "/home/" + user;
+}
+/** Q75：cwd 落在当前身份的家目录下时缩写为 ~（只在 /root 与 /home/<user> 精确匹配时缩写）。 */
+function tildeCwd(cwd, user) {
+  const c = String(cwd || "/");
+  const home = homeDirOf(user);
+  if (c === home) return "~";
+  if (c.startsWith(home + "/")) return "~" + c.slice(home.length);
+  return c;
+}
 function promptOf(e) {
   const ident = e.identity || cachedIdentity;
   const host = e.session ? e.session.host : ident.hostname;
   const cwd = e.session ? e.session.cwd : e.localCwd;
   if (e.elevated) {
     const u = e.elevatedUser || "root";
-    return `${ANSI.gold}${u}@${host}${ANSI.reset}${ANSI.gold}:${cwd}# ${ANSI.reset}`;
+    const d = tildeCwd(cwd, u);
+    return `${ANSI.gold}${u}@${host}${ANSI.reset}${ANSI.gold}: ${d} # ${ANSI.reset}`;
   }
   const user = e.session ? e.session.user : ident.user;
-  return `${ANSI.green}${user}${ANSI.reset}@${ANSI.blue}${host}${ANSI.reset}:${ANSI.cyan}${cwd}${ANSI.reset} > `;
+  const d = tildeCwd(cwd, user);
+  return `${ANSI.green}${user}${ANSI.reset}@${ANSI.blue}${host}${ANSI.reset}: ${ANSI.cyan}${d}${ANSI.reset} > `;
 }
 const SERVICE_STATE = {
   sshd: "active",
@@ -2440,7 +2457,7 @@ async function sudoCommand(e, a) {
     if (a[0] === "-i" || a[0] === "-s" || a[0] === "su") {
       e.elevated = true;
       e.elevatedUser = "root";
-      r.println("[sudo] password for " + (e.identity || cachedIdentity).user + ": ********");
+      // Q75：sudo 免密——不再打印 [sudo] password for <user>: ********，直接提权。
       return;
     }
   }
@@ -2728,6 +2745,13 @@ async function rmCommand(e, cmd, args) {
   const storyDirs = HOME_FOLDERS.map((f) => home + "/" + f);
   for (const t of targets) {
     const abs = B(ctx.cwd, t);
+    // Q75（用户 m08344）：任何时候只有 /tmp 与 /var 下的路径可以删；其余一律按文件系统故障阻止，
+    // 不能把 /usr、/etc 这类系统目录删掉（之前只拦了 /proc /sys /dev /boot，结果用户把别处删光了）。
+    if (!(abs === "/tmp" || abs.startsWith("/tmp/") || abs === "/var" || abs.startsWith("/var/"))) {
+      if (!(await fakeWait(900))) return true;
+      r.println(cmd + ": " + abs + ": " + FS_TIMEOUT_MSG);
+      continue;
+    }
     const st = await ctx.fs.stat(abs);
     const protectedDir = abs === home || abs === "/home" || abs === ARCHIVE_MOUNT
       || storyDirs.includes(abs);

@@ -1464,6 +1464,19 @@ admin 页附带坑：
 
 **备份**（登记本文时）：backups/docs/OPEN_QUESTIONS.md.before-q75-20261231、backups/docs/HANDOFF.md.before-q75-20261231。
 
+### 已修（2027-01-01）
+
+1. **台词逐句上屏**：SessionRuntime.deliver 原来对同一 beat 的所有台词同步调 chatLineSink.accept(...)，气泡同时全冒出来。现改为 pushChatLines(lines, emotion)：第一句立刻上，后面按 CHAT_LINE_GAP_MS（系统属性 nori.chat.lineGapMs，默认 2200ms）逐句排队；新增 chatLineEpoch（换局/重置世界时递增，resetStory 与 resetWorldInLoop 里 ++），旧局排队中的句子自动作废。测试 SessionStoryTest.chatLineSinkReceivesSpokenLines 改为断言第一句立刻到、第二句延迟后到。
+2. **~ 家目录缩写与提示符**：新增 homeDirOf(user)（root→/root，其他→/home/<user>）与 tildeCwd(cwd, user)；promptOf 的 cwd 用 tildeCwd 显示（只有精确家目录或其子路径才缩写），格式改为 root@host: ~ # / user@host: ~ >（冒号后有空格）。
+3. **sudo 免密**：sudoCommand 删掉 [sudo] password for <user>: ******** 打印，直接提权。
+4. **删除保护（用户 m08313、m08344）**：任何时候只有 /tmp 与 /var 下的路径可以删（rmCommand 与 VFS remove 两层都拦），其余路径一律 fakeWait(900) + 「文件系统响应超时」阻止；sudo rm -rf / 仍走 Nori 拒绝。用户此前把 /usr、/etc 等删掉了（overlay 只在内存里，刷新/重开终端即恢复）。
+5. **alias 无法添加**：逻辑层排查——aliasCommand / loadAliases / expandAliasLine 经 node 模拟测试正常（alias foo='ls -l' → 保存 → 展开为 ls -l）；根因待用户反馈具体现象（见「待明确」）。
+
+**待明确**：alias 不能添加时的具体输入与提示。
+
+**已验**：IDEA build_project isSuccess / problems []；node --check 通过；全量 ./tools/gtest.sh --offline test 928 tests / 0 failures / 47 skipped（build/tmp/full-test-q75.log）；4183 重启（bootRun pid 1019239），/assets/TerminalWindow-Hb4yqnNK.js 覆盖脚本已含 Q75。
+**备份**：backups/src/main/resources/static/terminal/TerminalWindow.js.before-q75-20270101、TerminalWindow.js.before-q75-rm-protect-20270101、backups/src/main/java/net/siniplise/noriosbackend/app/SessionRuntime.java.before-q75-chat-lines-20270101、backups/src/test/java/net/siniplise/noriosbackend/app/SessionStoryTest.java.before-q75-chat-lines-20270101、backups/docs/OPEN_QUESTIONS.md.before-q75-fix-20270101、HANDOFF.md.before-q75-fix-20270101。
+
 ## Q76 · TTS 音量增益（管理页 1–400%）与管理页口令验证默认关闭（G19/G20，2026-12-31）
 
 **G19 · TTS 音量增益可调（最高 400%）**

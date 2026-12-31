@@ -170,6 +170,16 @@ class SessionStoryTest {
         try {
             runtime.onFact("boot.completed").get(5, TimeUnit.SECONDS);
             assertThat(drainWithin(runtime, 3000)).hasSize(2);
+            // Q75：气泡逐句上屏——第一句立刻到，第二句要等间隔（默认 2.2s），不会同时出现
+            long deadline = System.currentTimeMillis() + 1500;
+            while (seen.isEmpty() && System.currentTimeMillis() < deadline) {
+                Thread.sleep(20);
+            }
+            assertThat(seen).containsExactly("欢迎回来。|happy");
+            deadline = System.currentTimeMillis() + 6000;
+            while (seen.size() < 2 && System.currentTimeMillis() < deadline) {
+                Thread.sleep(50);
+            }
             assertThat(seen).containsExactly("欢迎回来。|happy", "坐吧。|happy");
         } finally {
             runtime.close();
