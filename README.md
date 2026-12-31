@@ -2,8 +2,9 @@
 
 用 **Spring Boot 4 + WebFlux** 重写 Nori 的全部服务端：入口层、人格与记忆、四卡带的「她真会玩」、台词、语音。
 
-> **前端一行不改。** MF-Dust 的 Nori.Web + 8 个注入脚本是唯一不可变契约——
+> **前端一行不改。** MF-Dust 的 Nori.Web 前端包 + 注入脚本是唯一不可变契约——
 > 它们怎么调接口、怎么读帧、怎么发命令，本项目就必须怎么实现。
+> 注入脚本在 `frontend/nori-*.js`（不入库）与 `src/main/resources/static/nori-render-fix.js`。
 
 ---
 
@@ -16,17 +17,14 @@
 Java 版把它们收进一个进程，**并且把每个进程边界都写成可测的类型**：卡带状态机、
 回合翻译器、帧流驱动、节奏闸门、台词队列、人格状态、记忆检索各管一段，互不穿透。
 
-### 三种运行形态
+### 运行形态
 
-| 形态 | 怎么起 | 还需要什么 |
-|---|---|---|
-| **A 转发**（旧，需显式开） | 加 `--nori.persona.self-chat=false` | 4174 游戏 exe + 25503 人格服务（8880 可不用，TTS 默认直连 Inworld） |
-| **B 本地卡带** | `NORI_ARCADE_LOCAL=on ./gradlew bootRun` | 只要一个 DeepSeek key（人格仍可切回 A） |
-| **C 全 Java**（默认） | `./gradlew bootRun` | 只要一个 DeepSeek key + `NORI_PERSONA_DIR` 指向人格目录 |
+一个进程、全 Java：入口层、人格与记忆、四种卡带的对局决策、战报点评、台词与 TTS 全在本进程内，
+不再有跨进程人格服务或游戏 exe。旧的 Node 栈（4173 反代 / 4174 游戏 exe / 8880 TTS 桥 / 25503 人格服务）
+已于 2026-12-25 退役，旧开关（`--nori.persona.self-chat=false`、`NORI_ARCADE_LOCAL`、`-Dnori.game.driver`）
+一并移除；`NoriOSNew/` 里的 Node 代码仅作历史参照。
 
-C 形态是这个项目的目标形态，也是现在的默认：人格状态、记忆检索、提示词组装、LLM 调用、
-四种游戏的对局决策、战报点评全部在本进程内，不再有跨进程人格服务。Node 版 `n_llm.js`
-原样保留在 `NoriOSNew/` 里，但不再被调用；要退回转发形态加 `--nori.persona.self-chat=false` 即可。
+启动只需要一个 DeepSeek key + `NORI_PERSONA_DIR`；TTS 走 Inworld 或百炼（DashScope）直连。
 
 ### 判据
 
@@ -50,7 +48,7 @@ C 形态是这个项目的目标形态，也是现在的默认：人格状态、
 ## 快速开始
 
 ```bash
-./gradlew build          # 编译 + 全部测试（当前 872 个用例）
+./gradlew build          # 编译 + 全部测试（当前 876 个用例）
 
 # 启动（默认形态：卡带 + 人格都在进程内，只需要一个 DeepSeek key）
 export NORI_PERSONA_DIR=/path/to/NoriOSNew/Cleaned_Space_Current/01_runtime/persona
@@ -68,17 +66,27 @@ export NORI_PERSONA_DIR=/path/to/NoriOSNew/Cleaned_Space_Current/01_runtime/pers
 （是环境变量，不是 `-D` 系统属性——这两个在本项目里是不同的通道）。
 **注意本机若设了 `SERVER__PORT` 环境变量，它会把端口顶掉**——排查"配置了 4183 却起在别的端口"时先查它。
 
+## 已实现的能力（2026-12 现状）
+
+| 领域 | 现状 |
+|---|---|
+| 剧情主线 | ColdOpen → 主线事实投影；2026-12-27 用户真机跑通主线 |
+| 游戏内终端 | bash 风格（提示符配色、ls 权限列、Arch 命令模版、Tab 补全、`ssh nas.hanyue.tech` 虚拟服务器剧情），hostname/user 在管理页配置 |
+| 信息 / 邮件 / 文件 / 浏览器 / 信号 | 事实投影（facts）驱动；下载的 PDF 进「文件」并可打开；忆链页按官方录屏抽帧重做 |
+| 渲染修复 | `nori-render-fix.js` 入口页注入：修游戏内黑条（背景 shader `pow` 负底数 NaN）与桌面壳黑屏（boot-shroud 重播）；`?renderprobe=diag` 开探针 |
+| 管理页 | `/admin`：AI / TTS（Inworld、百炼）配置热生效、终端配置、渲染探针 |
+| 账号 | 账户 × 世界 1:1：登录读档、登出清当前世界（磁盘存档保留）、切号重置剧情闸门与事实投影 |
+| 测试 | 全量 `./tools/gtest.sh --offline test`：876 tests / 0 failures（2026-12-31） |
+
 ### 常用开关
 
 | 开关 | 作用 |
 |---|---|
-| `NORI_ARCADE_LOCAL=on` | 卡带引擎走进程内，不再探测 4174 |
 | `NORI_ARCADE_AGENT=llm\|rules\|off` | 她怎么玩：LLM 决策（默认）/ 确定性规则 / 不玩 |
-| `--nori.persona.self-chat=false` | 退回转发形态：聊天与人格交给 25503（默认是进程内自答） |
 | `NORI_PERSONA_DIR=<dir>` | 人格目录（`nori_llm_state.json`、`chip.json`、`prompts/`） |
 | `NORI_WORLD_PACK=<json>` | 工件通道的世界包（mail / file / signal / browser_page） |
 | `NORI_GAME_PERSONA_BRIEF=1` | 游戏回合只发人格要点（默认关：省约 57% 提示词） |
-| `-Dnori.game.driver=on` | 转发模式的帧流驱动（默认关，判错会污染对局） |
+| `NORI_TTS_PROVIDER=inworld\|bailian` | 当前 TTS 服务商（也可在管理页切换） |
 
 账户：登录即读该账号的档（没有就开新局），登出把当前世界清空、磁盘存档保留。多账号切换时剧情闸门与事实投影会一起重置。
 
@@ -92,7 +100,8 @@ export NORI_PERSONA_DIR=/path/to/NoriOSNew/Cleaned_Space_Current/01_runtime/pers
               │     └── 回合翻译器 → LocalGameBrain → DeepSeek → 命令
               ├── 人格：state / memory / prompt / llm / game-turn / chip
               ├── 台词：fact → beat（21 条规则）+ 语音队列 + TTS
-              └── 转发：[A 形态] ──► 4174 exe / 25503 persona
+              ├── TTS：Inworld 直连 / 百炼（DashScope）直连
+              └── 注入：nori-render-fix.js（shader NaN / boot-shroud 渲染修正）
 ```
 
 **为什么是模块化单体**：所有玩法状态（台词进度、语音队列、生命周期、卡带、人格）
@@ -141,7 +150,7 @@ src/main/java/net/siniplise/noriosbackend/
 ├── lifecycle   生命周期状态机（演出 ↔ 游戏 ↔ 离开）
 ├── script      台词引擎（fact → beat）
 ├── speech      语音队列 + TTS 调度
-├── tts         TTS 客户端（Inworld 直连 / HTTP 回退）
+├── tts         TTS 客户端（Inworld / 百炼 DashScope，TtsProvider 独立实现）
 ├── arcade      ★ 本地卡带实现
 │   ├── cartridge  四个引擎 + 状态机 + 状态补丁
 │   ├── turn       回合翻译器 + LocalGameBrain（问她这一手）
@@ -159,25 +168,27 @@ src/main/java/net/siniplise/noriosbackend/
 
 | 文档 | 讲什么 |
 |---|---|
+| [`docs/HANDOFF.md`](docs/HANDOFF.md) | **里程碑与交接记录**（最新状态先看这里） |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | 组件职责、三条主链路、关键不变式、**日志规范** |
 | [`docs/CARTRIDGE.md`](docs/CARTRIDGE.md) | 卡带状态机、`/game-turn` 契约 |
 | [`docs/GAME_DRIVERS.md`](docs/GAME_DRIVERS.md) | 四卡带驱动要点 + **实测帧结构**（猜字段位置前必读） |
-| [`docs/PERSONA_JAVA_PORT.md`](docs/PERSONA_JAVA_PORT.md) | 人格层 Java 化的阶段、端点对照、删除 25503 的清单 |
+| [`docs/ADMIN_REDESIGN.md`](docs/ADMIN_REDESIGN.md) | 管理页改版设计（AI / TTS / 终端配置） |
+| [`docs/ACCOUNTS.md`](docs/ACCOUNTS.md) | 登录与账号（一个邮箱 = 一份存档） |
+| [`docs/TTS_JAVA_DIRECT.md`](docs/TTS_JAVA_DIRECT.md) | TTS Java 直连（Inworld；百炼接入见 HANDOFF 2026-12-26） |
+| [`docs/WaitingTest.md`](docs/WaitingTest.md) | **待测项与已知可疑点挂账**（实测时逐条销账） |
+| [`docs/SMOKE_E2E_20261122.md`](docs/SMOKE_E2E_20261122.md) | 端到端冒烟报告（历史） |
+| [`docs/OPEN_QUESTIONS.md`](docs/OPEN_QUESTIONS.md) | 未决问题与踩坑记录（按 Q 编号） |
+| [`docs/PERSONA_JAVA_PORT.md`](docs/PERSONA_JAVA_PORT.md) / [`docs/EXIT_4174_PLAN.md`](docs/EXIT_4174_PLAN.md) | 历史计划（25503 / 4174 退役已执行） |
 | [`docs/NORIFORGE_PLAN.md`](docs/NORIFORGE_PLAN.md) | 插件化（mod）规划，**暂缓不排期** |
-| [`docs/EXIT_4174_PLAN.md`](docs/EXIT_4174_PLAN.md) | 彻底去掉 4174 的五步顺序与验收点 |
-| [`docs/WaitingTest.md`](docs/WaitingTest.md) | **待测项与已知可疑点挂账**（H1–H31，实测时逐条销账） |
-| [`docs/SMOKE_E2E_20261122.md`](docs/SMOKE_E2E_20261122.md) | 最近一次真机端到端冒烟报告 |
-| [`docs/OPEN_QUESTIONS.md`](docs/OPEN_QUESTIONS.md) | 未决问题与踩坑记录 |
 
 ## 已知限制
 
-- **默认仍是转发形态**。全 Java 化已经落地，但开关默认关：不传 `--nori.persona.self-chat=true`
-  就走 25503。删 25503 的代码动作还没做（清单见 `PERSONA_JAVA_PORT.md` §8.6）。
-- **4174 还没删**。本地模式已经不需要它，但删除顺序、回滚点、验收标准只写到文档，未执行。
+- **桌面壁纸黑条未修**：桌面壁纸是 QtWebEngine 的本地页面，不走 4183 的注入脚本；
+  游戏内的黑条与黑屏已在 `nori-render-fix.js` 修复，壁纸按用户决定等上游。
 - **你画我猜的"她画"** 是催前端重播预设画稿（`noriRedraw`），不是她即时生成线条。
 - **芯片表 89 键里只有 2 条有读数**，其余命中后前端 5 秒超时会报一次扫描失败。
-- **浏览器里的真人全流程回归未做**：自动化冒烟覆盖了四卡带对局、工件通道、芯片通道、
-  人格端点，但"玩家在浏览器里从头玩到结尾"仍需人工过一遍。
+- **浏览器里的真人全流程回归靠人工**：2026-12-27 用户真机跑通了 ColdOpen 主线，
+  但台词 / 动画 / 音频仍没有自动化 E2E；大改后要人工过一遍。
 - 蛋糕对决的 special 卡（牧师/天使等）**刻意未实现** —— 官方自己也没开这套。
 
 ---
@@ -186,7 +197,7 @@ src/main/java/net/siniplise/noriosbackend/
 
 **前端不是本项目的产物。** 它来自**第三方**项目
 [`MF-Dust/Nori.Web`](https://github.com/MF-Dust/Nori.Web)（**MIT** 许可）——
-一个对 Nori 官方网页端的仿制/重建。官方服务（`os.inori.ai`）已停止运营。
+一个对 Nori 官方网页端的仿制/重建。
 
 本项目只重写**服务端**，与前端通过 HTTP / WebSocket 对接：
 
@@ -220,4 +231,4 @@ src/main/java/net/siniplise/noriosbackend/
 
 ---
 
-**技术栈**：JDK 21+（构建用 25）· Gradle 9.8.2 · Spring Boot 4.1.2（WebFlux）· Jackson 3 · Log4j2 · SQLite(WAL) · DeepSeek · Inworld TTS
+**技术栈**：JDK 21+（构建用 25）· Gradle 9.8.2 · Spring Boot 4.1.2（WebFlux）· Jackson 3 · Log4j2 · SQLite(WAL) · DeepSeek · Inworld TTS · 百炼 TTS（DashScope SDK 3.0.2）· Bouncy Castle 1.87（Gradle constraints 钉版本，修 4 条 CVE）
