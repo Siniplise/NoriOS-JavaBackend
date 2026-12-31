@@ -1173,3 +1173,10 @@ node tools/cdp-net-fail.js 4183 15
 - m05111：pacman 改名 npkm（NoriOS PacKage Manager），加 /etc/npkm.conf 与 /etc/npkm.d/，配置按 pacman 样式且实际生效、跟随账户世界（Misc 加 ILoveCandy 开启吃豆人动画）；npkm -S <包> 交互确认 y/n。
 - m05132：download 进度条动画走到 100%，不是固定样子；m05140：下载网速按 40~85GiB/s。
 - 全部登记在 docs/OPEN_QUESTIONS.md Q71；只登记未改代码。备份：backups/docs/OPEN_QUESTIONS.md.before-q71-20261231、backups/docs/HANDOFF.md.before-q71-20261231。
+
+## 2026-12-31 · 登记 Q72 Pharos 聊天钩子 + 分析芯片的 Nori 回应路由（老 Node 有、Java 缺）
+
+- 用户 m05326「聊天没加 Pharos 钩子」→ 老 Node `nori_proxy.js:2226-2245` `maybePharos`：聊天 `playerMessage` 文本含 `pharos`/`法罗斯` → 1200ms 后发 `arg.seal_released`（`nori_proxy.js:3462-3467` 调用）；Java 聊天无文本钩子 ⇒ 缺。
+- 用户「分析芯片的功能」→ 老 Node `chipRoute`（`nori_proxy.js:1330-1455`）：读数覆写（Java 已有）+ `fixed_chat` 上屏与记忆 + 正文走 `/nori-chip` 让 LLM 读；Java `chipScan`（`LocalArcadeWebSocket.java:1607-1656`）只回读数，后两段缺失（`/nori-chip` 端点已存在 `PersonaGameController.java:118`）。
+- 用户 m05426：台词以老 Node 代码/数据为准（`nori_script_lines.json`、`chip.json`），`_cutmd/out` 的 OCR 稿有错；`arg_seal_released` 老端设计是「只记不说」（lines 空、只写 memory，`n_llm.js:538-541`/`:1500`），不要补造台词。
+- 用户 m05430 卡片选「先回去把 Q70/Q71 终端改造拼完，两件先登记」→ 登记在 docs/OPEN_QUESTIONS.md Q72，仅登记未改代码。备份：backups/docs/OPEN_QUESTIONS.md.before-q72-20261231、backups/docs/HANDOFF.md.before-q72-20261231。

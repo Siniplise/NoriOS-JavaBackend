@@ -1223,3 +1223,54 @@ admin 页附带坑：
 **状态**：仅登记，代码未动（m05097 用户仍在整理更多要求）。
 
 **备份**（登记本文时）：backups/docs/OPEN_QUESTIONS.md.before-q71-20261231、backups/docs/HANDOFF.md.before-q71-20261231。
+
+---
+
+## Q72 · Pharos 聊天钩子缺失 + 分析芯片的 Nori 回应路由缺失（老 Node 有，Java 没搬）
+
+**登记**：2026-12-31。用户 m05326「聊天没加 Pharos 钩子」、卡片 pharos-chip-clarify 选「游戏内聊天窗口」、m05366「这个在 Node 端有完整实现，看看老代码」、m05423 汇报、m05426「注意看原来 Node 的代码里面用的那个台词，文档里有的台词是错的（OCR）」、m05430 卡片 pharos-chip-next 选「先回去把 Q70/Q71 终端改造拼完，这两件先登记」。
+
+### 现象
+
+- 游戏内聊天里对 Nori 说出 Pharos（或「法罗斯」）后，`arg.seal_released` 不出现，后续剧情（如 `mail.log_sense.unlocked`）不推进。
+- 用分析芯片扫窗口时只看到读数（`chip.text`），Nori 不开口：固定台词（`fixed_chat`）不上屏、正文不给 LLM 读、也不写记忆。
+
+### 老 Node 实现（代码位置）
+
+**Pharos 钩子**：`/home/siniplise/WorkBuddy/NoriOSNew/Cleaned_Space_Current/01_runtime/proxy/backend/nori_proxy.js:2226-2245` `maybePharos(text)` + `:3462-3467`（chat 卡带 `playerMessage` 到达时取 `cmd.text` 调用）：
+
+- 文本含 `pharos` 或 `法罗斯`（小写比较）、且 `arg.seal_released` 尚未出现 ⇒ 1200ms 后 `addFact('arg.seal_released', 'chat.passphrase')` + `injectFact(...)` + `pushArtifactSignal(['file','app'], 'arg.seal_released')`；`PHAROS_DONE` 只触发一次。
+- 与归档区封印卷 `vault.unlock` 口令是两条路：`LocalArcadeWebSocket.java:1430` 的 `seal: [pharos, 法罗斯]` → `:1434` 只有在 `vault.unlock` 命令进来时才解锁封印卷。
+
+**分析芯片**：`nori_proxy.js:1330-1455` `chipRoute(k)`（收到 `manifold.chip.scan.result` 时）：
+
+1. 补丁表 `chip.json` 查询 + `chipGateOk`（facts / once）；
+2. `display` / `display_stages` 覆写读数文本（Java 已有）；
+3. `fixed_chat` / `fixed` 非空 ⇒ 直接 `pushGameLine({text, emotion: mood, from:'chip'})`（不调 LLM）+ `chipRemember`（`POST /nori-scriptline` `{beat:'chip:<key>', emotion, lines}`）写记忆；
+4. 否则正文（`humanized_display` 优先，其次世界包 `contentFor`）→ `POST /nori-chip` → 回 `{line, emotion, ms}` → `pushGameLine` + `gate.once` 记录；
+5. 没有正文 ⇒ 读数透传、不写记忆、不说话。
+
+### Java 现状
+
+- 聊天：`ChatEngine.java:85` 起 `playerMessage` 分支、`LocalArcadeWebSocket.java:2096-2102` `runChatReply` —— 只落 state 并让 LLM 回复，**没有任何按文本判定发 fact 的钩子**。
+- 芯片：`LocalArcadeWebSocket.java:495-510` `manifold.chip.scan` → `:1607-1656` `chipScan` 只回 `{kind:'readout', text}`；`ChipCatalog` 已解析 `display`/`display_stages`（`:1-60` 文档注释）；`/nori-chip` 端点已存在（`PersonaGameController.java:118-132`、`PersonaGameTurn.chip:368`，`:386` src=chip、`:399` chipBlock），但**没人调用**；`fixed_chat` 上屏、读正文回应、`/nori-scriptline` 记忆写入全缺。
+- 世界包 / persona 补丁表：`GatewayWebSocketConfig.java:95-104` 从 `personaDir/chip.json` 读，`LocalArcadeWebSocket.java:171-176`；`HttpReverseProxy.java:260` 放行 `/nori-chip`。
+
+### 台词来源与「OCR 不可信」（用户 m05426）
+
+- **以老 Node 代码/数据为准**：`nori_script_lines.json`、`persona/chip.json`。不要采信 `NoriOSNew/_arch/_cutmd/out/` 的 OCR 稿（有错字/错句）。
+- `arg_seal_released` 在 `nori_script_lines.json:78-94`：`lines: []`、`memory`「Pharos……这个词让Nori觉得很熟悉。脑子里的绳子一下子解开了，身体轻飘飘的，看什么都变得很清楚。」、`emotion: surprised`、`memoryImportance: 0.8`。老端设计就是「只记不说」：`n_llm.js:538-541`（`src:'mem'` 渲染成「【经历】…」，不能写成「Nori：…」）、`:1500` 注释「有它就可以**只记不说**（`lines` 为空，如 `arg.seal_released`）」。所以 Pharos 后 Nori 上屏的话是**对话 LLM 基于这条记忆说的**，不是固定台词；补钩子时不要凭空造台词。
+- `persona/chip.json`（89 条）里 `fixed_chat` 仅 1 条：`browser:browser.buckonair.episode.aleph-pro.aleph-pro` →「那个播客里的巴克,是不是在后面念了一些数字呀?」「六位的口令 ...... 说不定就是压缩包的密码呢,快去听听看!」。芯片固定台词以它为准。
+
+### 待明确
+
+- 芯片正文来源：Java 端是否有 `contentFor` 等价物（世界包正文按 contentKey 取），没有则只做 `humanized_display` + `fixed_chat`。
+- `fixed_chat` 上屏走哪条通道（旧端 `pushGameLine` 的 Java 等价）。
+- Pharos 触发是否严格只在 chat 卡带 `playerMessage`（与旧端一致）。
+- 记忆写入的 beat 名（`chip:<key>`）与 importance（旧端 0.9，scriptline 带 memory 时 0.8）。
+
+**关联**：Q70/Q71（终端拟真）、Q65（facts 同步 cmd.type）。
+
+**状态**：仅登记，代码未动（用户 m05430 选「先回终端，两件先登记」）。
+
+**备份**（登记本文时）：backups/docs/OPEN_QUESTIONS.md.before-q72-20261231、backups/docs/HANDOFF.md.before-q72-20261231。
