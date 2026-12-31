@@ -139,18 +139,19 @@ class ae {
   interrupt() {
     cmdInterrupted = true;
     this.cand = null;
-    this.active &&
-      (this.term.write(
-        this.cursorToEnd() +
-          `^C\r
-`,
-      ),
-      (this.chars = []),
-      (this.cursor = 0),
-      (this.histIndex = this.history.length),
-      (this.draft = ""),
-      (this.layout = E),
-      this.render());
+    if (this.active) {
+      // Ctrl+C：中止正在等待的 read()（返回 null），调用方据此取消（如 npkm 的 y/n 确认）。
+      const r = this.active.resolve;
+      this.active = null;
+      this.term.write(this.cursorToEnd() + "^C\r\n");
+      this.chars = [];
+      this.cursor = 0;
+      this.histIndex = this.history.length;
+      this.draft = "";
+      this.layout = E;
+      this.render();
+      r?.(null);
+    }
   }
   cols() {
     return this.term.cols > 0 ? this.term.cols : 80;
@@ -2340,7 +2341,13 @@ async function runNpkm(e, args) {
     let proceed = true;
     if (noconfirm) r.println(":: Proceed with installation? [Y/n] y");
     else {
-      const ans = (await r.read(":: Proceed with installation? [Y/n] ")).trim().toLowerCase();
+      const raw = await r.read(":: Proceed with installation? [Y/n] ");
+      if (raw === null) {
+        r.println("");
+        r.println(":: 已取消安装。");
+        return;
+      }
+      const ans = raw.trim().toLowerCase();
       proceed = !(ans === "n" || ans === "no");
     }
     if (!proceed) {
@@ -2382,7 +2389,13 @@ async function runNpkm(e, args) {
     r.println("");
     let proceed = true;
     if (!noconfirm) {
-      const ans = (await r.read(":: Do you want to remove these packages? [Y/n] ")).trim().toLowerCase();
+      const raw = await r.read(":: Do you want to remove these packages? [Y/n] ");
+      if (raw === null) {
+        r.println("");
+        r.println(":: 已取消卸载。");
+        return;
+      }
+      const ans = raw.trim().toLowerCase();
       proceed = !(ans === "n" || ans === "no");
     } else r.println(":: Do you want to remove these packages? [Y/n] y");
     if (!proceed) {
@@ -3392,12 +3405,23 @@ async function runNano(e, r, abs, lines, fs) {
   const ins = [];
   for (;;) {
     const t = await r.read("> ");
+    if (t === null) {
+      r.println("");
+      r.println("已取消。");
+      return;
+    }
     if (t === ".") break;
     ins.push(t);
   }
   if (ins.length > 0) buf = ins;
   r.println("");
-  const ans = (await r.read("保存并退出? (y/n) ")).trim().toLowerCase();
+  const rawAns = await r.read("保存并退出? (y/n) ");
+  if (rawAns === null) {
+    r.println("");
+    r.println("已取消。");
+    return;
+  }
+  const ans = rawAns.trim().toLowerCase();
   if (ans === "y" || ans === "yes" || ans === "") {
     const res = await fs.writeText(abs, buf.join("\n"));
     if (res.ok) r.println(String.fromCharCode(34) + name + String.fromCharCode(34) + " 已写入 " + buf.length + "L");
@@ -3703,6 +3727,7 @@ async function q(e) {
     for (;;) {
       const t = await e.editor.read(Re(e));
       cmdInterrupted = false;
+      if (t == null) continue;
       if (t.trim()) R("webapps-terminal-command-run");
       await Fe(e, t);
     }

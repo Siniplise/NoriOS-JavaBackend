@@ -1327,3 +1327,10 @@ node tools/cdp-net-fail.js 4183 15
 - 实现：TerminalWindow.js `runNpkm` 开头检查 `e.elevated`，非 root 打印该文案并 return；`sudo npkm` 仍可用（sudoCommand 临时提权）；man npkm 描述补一句。
 - 验证：node --check、IDEA build_project isSuccess；全量 ./tools/gtest.sh --offline test 见 build/tmp/full-test-npkm-root.log；4183 重启。
 - 备份：backups/src/main/resources/static/terminal/TerminalWindow.js.before-npkm-root-20270101；backups/docs/OPEN_QUESTIONS.md.before-q79-20270101、HANDOFF.md.before-q79-20270101。
+
+
+## 2027-01-01 · Q80 终端 Ctrl+C 取消 npkm/nano 交互
+
+- 用户 m08791「加入CTRL+C取消」：TerminalWindow.js 的 `interrupt()` 原来不 resolve 等待中的 `read()`，y/n 确认下 Ctrl+C 会卡住；现 resolve(null) 并清行，REPL 收到 null 跳过执行，npkm 两处确认与 nano 输入/保存确认打印取消提示后返回。
+- 验证：node --check、IDEA 构建通过，全量 928/0/0（47 skipped），4183 重启（bootRun pid 1133955）；待用户真机验证。
+- 备份：backups/src/main/resources/static/terminal/TerminalWindow.js.before-ctrl-c-cancel-20270101、backups/docs/OPEN_QUESTIONS.md.before-q80-20270101、backups/docs/HANDOFF.md.before-q80-20270101。

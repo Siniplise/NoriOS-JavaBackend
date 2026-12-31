@@ -1562,3 +1562,18 @@ ssh 主机
 - 备份：backups/src/main/resources/static/terminal/TerminalWindow.js.before-npkm-root-20270101；backups/docs/OPEN_QUESTIONS.md.before-q79-20270101、HANDOFF.md.before-q79-20270101。
 
 **状态**：已实施，待用户真机验证（直接 `npkm -S example` 报错；`sudo npkm -S example` 正常交互）。
+
+
+## Q80 · 终端 npkm/nano 交互中 CTRL+C 取消（用户 m08791）
+
+**诉求**：用户 m08791「加入CTRL+C取消」（接 Q79 npkm root 权限后的 [Y/n] 确认交互）。终端里 Ctrl+C 应中止当前等待输入的交互并回到提示符。
+
+**机制（修前）**：`class ae` 的 `interrupt()`（src/main/resources/static/terminal/TerminalWindow.js:139）只设 cmdInterrupted=true、写 ^C、清行，不 resolve 正在等待的 `read()` Promise —— y/n 确认下按 Ctrl+C 会一直挂在提示上。read() 调用点：npkm 安装确认（:2344）、npkm 卸载确认（:2392）、nano 逐行输入（:3407）、nano 保存确认（:3418）、REPL q()（:3728）。
+
+**修复**：`interrupt()` 在 this.active 时取 resolve、清 active、写 "^C\r\n"、清 chars/cursor/draft/layout、render()、resolve(null)；REPL q() 收到 null 则 continue（不执行命令、不写历史）；npkm 两处确认拿到 null 打印「:: 已取消安装。」/「:: 已取消卸载。」后 return；nano 逐行输入与保存确认拿到 null 打印「已取消。」后 return。
+
+**验证**：node --check 通过；IDEA 构建 isSuccess / problems []；全量 ./tools/gtest.sh --offline test → tests 928 failures 0 errors 0 skipped 47（build/tmp/full-test-ctrl-c.log EXIT=0）；4183 重启 bootRun pid 1133955，/ 200 SIZE=47393，覆盖脚本 /assets/TerminalWindow-Hb4yqnNK.js 命中「已取消安装」2 处。
+
+**待真机验证**：`sudo npkm -S example` 出现 `:: Proceed with installation? [Y/n]` 时按 Ctrl+C 应显示 ^C 与「:: 已取消安装。」并回到提示符；提示符下 Ctrl+C 仍只清行；nano 逐行输入/保存确认按 Ctrl+C 取消。
+
+**备份**：backups/src/main/resources/static/terminal/TerminalWindow.js.before-ctrl-c-cancel-20270101、backups/docs/OPEN_QUESTIONS.md.before-q80-20270101、backups/docs/HANDOFF.md.before-q80-20270101。
