@@ -1090,6 +1090,25 @@ admin 页附带坑：
 
 **备份**（登记本文时）：backups/docs/OPEN_QUESTIONS.md.before-q67-20261231、backups/docs/HANDOFF.md.before-q67-20261231。
 
+### Q67 二次修（2026-12-31）：判定改用「当前算力」，不再用本局最高值
+
+**现象（用户 m06341 / m06381 / m06403）**：算力只有 2（还没加算力），读剧情时《一些发现，关于算力上限》照样弹出；新用户安装后归档区（`RSRCH-COLD-VOL`）直接解锁了 10 个文件（应 0 个，算力为 0）。
+
+**根因**：
+- 一次修用的是 `idle.sync` 上报的 `maxCompute = maxComputeThisRun`（**本局历史最高**，不是当前算力）；前端 `idle.run:*` 状态持久化在浏览器 localStorage（按 origin 共用，跨账号不隔离），旧账号/旧局残留的 `maxComputeThisRun = 1e25` 被新账号沿用。
+- 日志证据（build/tmp/play-4183.log）：`22:03:07 arcade: 算力上限 -> 1.0E25`（setMaxCompute 记下的其实是最高值）→ `22:11:12` 10 条 `arcade: 归档恢复 recover.*（算力 1.0E25 ≥ …）` → `22:11:29 arcade: 算力值 1.0E25 首次抵达当前上限 1.0E10 ⇒ compute.at_cap`。
+- `resetFacts`（换账号/读档）只换 facts，没清算力 → 换账号后旧高值继续生效。
+
+**修复**：
+- `src/main/resources/static/nori-render-fix.js` 新增常驻块（不依赖 `?renderprobe`）：包 `WebSocket.prototype.send`，发出 `manifold.command.request / idle.sync` 帧时把 `window.idle.state().state.compute`（**当前算力**）写进 `payload.compute`。
+- `LocalArcadeWebSocket.java`：新增 `private volatile double currentCompute = -1` 与 `activeCompute()`（**只认 currentCompute**）；`setMaxCompute` 读 `compute` 字段（`source.compute` / `variables.idle.compute` / `idle.compute`），`activeCompute()` 用于 `recovered(Gate)` / `runRecovery()` / `noteComputeCapReached()`；`resetFacts` 清 `maxCompute = -1; currentCompute = -1; recoverLast = 0;`。`maxCompute` 仍记录（prestige 回显用），不再参与判定。
+- 新测试 `src/test/java/net/siniplise/noriosbackend/arcade/LocalArcadeWebSocketComputeLiveTest.java`（3 用例）：当前算力 2 + maxCompute 1e25 ⇒ 不恢复、不补 compute.at_cap；当前算力 1e6 ⇒ recover.gate_a、1e10 ⇒ compute.at_cap；resetFacts 后旧客户端只报 maxCompute 也不触发。
+- 行为变化：没带 `compute` 的旧客户端（旧缓存）暂时不会触发「抵达上限」和阈值恢复，刷新拿到新注入脚本即恢复——刻意不做 maxCompute 兜底，否则误弹又回来。
+
+**验证**：IDEA build_project isSuccess / problems []；`./tools/gtest.sh --offline test`（build/tmp/full-test-compute-live2.log）；4183 重启后请用户真机确认：算力只有 2 时不再弹算力信、新号归档区 0 解锁；算力真到上限时才弹。
+
+**备份**：backups/src/main/resources/static/nori-render-fix.js.before-q67-compute-live-20261231、backups/src/main/java/net/siniplise/noriosbackend/arcade/LocalArcadeWebSocket.java.before-q67-compute-live-20261231、backups/docs/OPEN_QUESTIONS.md.before-q67-compute-live-20261231、backups/docs/HANDOFF.md.before-q67-compute-live-20261231。
+
 ## Q68 · 启动脚本（start.sh / start.ps1 / start.bat）待实机测试
 
 **发现（用户 m04660「登记,脚本待实机测试」）**：启动脚本三件套已在本地提交（e52619c、d3bc4db），但还没在真实环境里走完整流程，尚待实机测试。

@@ -148,6 +148,39 @@
       installShimmerPatch(window.WebGL2RenderingContext && window.WebGL2RenderingContext.prototype);
     } catch (e) {}
   }
+  // 算力上报补丁（不依赖 renderprobe 模式；Q67 二次修 2026-12-31）：前端 idle.sync 只带
+  // 本局最高算力 maxComputeThisRun —— 它会从浏览器 localStorage（idle.run:<世界id>）继承
+  // 旧账号/旧局的高值，而当前算力可能只有 2。后端拿高值会误判「首次抵达上限」（弹
+  // 《一些发现，关于算力上限》）并按阈值误解锁归档区。这里在原帧 payload 里补一个
+  // compute = window.idle.state().state.compute（当前算力），后端据此判上限与恢复阈值。
+  try {
+    if (window.WebSocket && !window.WebSocket.__noriIdlePatch) {
+      var idleSend0 = window.WebSocket.prototype.send;
+      if (typeof idleSend0 === "function") {
+        window.WebSocket.prototype.send = function (data) {
+          try {
+            if (typeof data === "string" && data.indexOf("idle.sync") >= 0 && data.length < 20000) {
+              var ij = JSON.parse(data);
+              var ip = ij && ij.payload;
+              if (ip && ip.channel === "manifold.command.request" && ip.payload
+                  && ip.payload.command === "idle.sync" && ip.payload.payload
+                  && window.idle && typeof window.idle.state === "function") {
+                var ist = window.idle.state();
+                var icompute = ist && ist.state ? ist.state.compute : undefined;
+                if (typeof icompute === "number" && isFinite(icompute)) {
+                  ip.payload.payload.compute = icompute;
+                  data = JSON.stringify(ij);
+                }
+              }
+            }
+          } catch (e) {}
+          return arguments.length > 1 ? idleSend0.apply(this, arguments) : idleSend0.call(this, data);
+        };
+        window.WebSocket.__noriIdlePatch = true;
+      }
+    }
+  } catch (e) {}
+
   if (!tokens.length) {
     return;
   }

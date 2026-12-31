@@ -277,6 +277,11 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
         // 账号的「下载」目录（没下载事实也看得见）。换账号/登出/读档时跟 facts 一起清掉；
         // 已在 facts 里的下载（download.hanyue_consent、*.downloaded）仍由 visibleArtifact 放行。
         downloadedFiles.clear();
+        // Q67 二次修：算力也跟 facts 一起清 —— 否则上一局/上一个账号的当前算力与最高算力
+        // 会在新账号上继续判「抵达上限」、按阈值误解锁归档区（m06341/m06381/m06403）。
+        maxCompute = -1;
+        currentCompute = -1;
+        recoverLast = 0;
         // G22：读档/登出/换账号后，manifold.web 的 state 必须一起回到出生形状再写进新 facts。
         // 以前这里只换了 knownFacts（单例 WS 上的副本），state.facts 还是旧的/空的：
         // world_joined 给前端的快照就是空 facts → 世界停在初始（管理页却有 73 条）；
@@ -590,13 +595,22 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
         return hit ? copy : null;
     }
 
+    /**
+     * 判定用算力 = 当前算力（idle.sync 的 compute）。不拿 maxComputeThisRun 兜底：
+     * 它照样是 localStorage 里的旧值，回退等于把误弹再放回来；没带 compute 的旧客户端
+     * 只是暂时不触发「抵达上限」和阈值恢复，刷新拿到新注入脚本就恢复（m06403）。
+     */
+    private double activeCompute() {
+        return currentCompute;
+    }
+
     /** 一条密封卷是否已恢复：官方 `recover.*` 事实，或「装了 QFR 且算力到阈值」（Node 版同款）。 */
     private boolean recovered(Gate gate) {
         if (gate.fact() != null && !gate.fact().isBlank() && knownFacts.contains(gate.fact())) {
             return true;
         }
         return knownFacts.contains("qfr.installed")
-                && gate.threshold() != null && maxCompute >= gate.threshold();
+                && gate.threshold() != null && activeCompute() >= gate.threshold();
     }
 
     /** 从世界包 file 工件读 `recover_when` / `threshold`，建密封卷表（懒构建）。 */
@@ -626,7 +640,8 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
      * 事实本身走 {@link #acceptServerFact}，和客户端 emit 的事实同一条路。
      */
     private void runRecovery() {
-        if (!knownFacts.contains("qfr.installed") || maxCompute < 0 || sealedGates().isEmpty()) {
+        double compute = activeCompute();
+        if (!knownFacts.contains("qfr.installed") || compute < 0 || sealedGates().isEmpty()) {
             return;
         }
         long now = System.currentTimeMillis();
@@ -639,11 +654,11 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
             if (gate.fact() == null || gate.fact().isBlank() || knownFacts.contains(gate.fact())) {
                 continue;
             }
-            if (gate.threshold() == null || maxCompute < gate.threshold()) {
+            if (gate.threshold() == null || compute < gate.threshold()) {
                 continue;
             }
             log.info("arcade: 归档恢复 {}（算力 {} ≥ {}）",
-                    gate.fact(), maxCompute, gate.threshold());
+                    gate.fact(), compute, gate.threshold());
             if (observer != null) {
                 observer.acceptServerFact(gate.fact());
             }
@@ -702,14 +717,15 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
      * 同一局只发一次：`knownFacts` 里有 `compute.at_cap` 就不再发（换账号/新局 resetFacts 自然重置）。
      */
     private void noteComputeCapReached() {
-        if (observer == null || !(maxCompute > 0) || knownFacts.contains(COMPUTE_AT_CAP)) {
+        double compute = activeCompute();
+        if (observer == null || !(compute > 0) || knownFacts.contains(COMPUTE_AT_CAP)) {
             return;
         }
         double cap = computeCap(knownFacts);
-        if (!Double.isFinite(cap) || cap <= 0 || maxCompute < cap) {
+        if (!Double.isFinite(cap) || cap <= 0 || compute < cap) {
             return;
         }
-        log.info("arcade: 算力值 {} 首次抵达当前上限 {} ⇒ {}", maxCompute, cap, COMPUTE_AT_CAP);
+        log.info("arcade: 算力值 {} 首次抵达当前上限 {} ⇒ {}", compute, cap, COMPUTE_AT_CAP);
         observer.acceptServerFact(COMPUTE_AT_CAP);
     }
 
@@ -720,6 +736,20 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
     private void setMaxCompute(JsonNode source) {
         if (source == null || !source.isObject()) {
             return;
+        }
+        boolean changed = false;
+        // 当前算力：注入脚本补的 compute（idle.sync 的 payload 里），优先于本局最高值。
+        JsonNode current = source.path("compute");
+        if (!current.isNumber()) {
+            current = source.path("variables").path("idle").path("compute");
+        }
+        if (!current.isNumber()) {
+            current = source.path("idle").path("compute");
+        }
+        if (current.isNumber() && current.asDouble() >= 0 && current.asDouble() != currentCompute) {
+            currentCompute = current.asDouble();
+            changed = true;
+            log.debug("arcade: 当前算力 -> {}", currentCompute);
         }
         JsonNode value = source.path("variables").path("idle").path("maxCompute");
         if (!value.isNumber()) {
@@ -732,16 +762,15 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
             // 前端 idle.sync 的 dispatch cmd 是扁平形状：{type:"idle.sync", maxCompute, shards, ...}
             value = source.path("maxCompute");
         }
-        if (!value.isNumber()) {
-            return;
+        if (value.isNumber()) {
+            double next = value.asDouble();
+            if (next > 0 && next > maxCompute) {
+                maxCompute = next;
+                changed = true;
+                log.info("arcade: 算力上限 -> {}", next);
+            }
         }
-        double next = value.asDouble();
-        if (!(next > 0)) {
-            return;
-        }
-        if (next > maxCompute) {
-            maxCompute = next;
-            log.info("arcade: 算力上限 -> {}", next);
+        if (changed) {
             runRecovery();
         }
         // 每次 idle.sync 都对一遍「是否已顶到当前上限」（Q67）：上限随 facts 变化，
@@ -1405,6 +1434,13 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
      * 否则开局就满足所有阈值，归档区会一次性全开（Node 版 2026-09-26 踩过）。
      */
     private volatile double maxCompute = -1;
+    /**
+     * 当前算力（不是「本局最高」）：注入脚本 nori-render-fix.js 在 idle.sync 帧里补的
+     * {@code compute}。maxComputeThisRun 会从浏览器 localStorage 继承旧账号/旧局的高值
+     * （用户 m06341/m06381/m06403：算力只有 2 却弹算力信、新号误解锁 10 个归档文件），
+     * 所以「抵达上限」与归档恢复阈值都以当前算力为准；旧客户端没带 compute 时才回退。
+     */
+    private volatile double currentCompute = -1;
 
     /** 密封卷恢复节流（Node 版 `RECOVER_LAST`，1500ms）。 */
     private volatile long recoverLast;
