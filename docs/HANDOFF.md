@@ -1120,3 +1120,11 @@ node tools/cdp-net-fail.js 4183 15
 - 验证：IDEA 构建 0 problems；依赖解析 bcprov/bcpkix/bcutil 三件均 1.87（build/tmp/deps-after.txt）；全量 876 tests / 0 failures / 0 errors / 46 skipped，EXIT=0（build/tmp/full-test-bc-187.log）。
 - 备份：backups/build.gradle.kts.before-bouncycastle-1.87-20261231、docs 备份 *.before-q66-20261231。
 
+## 2026-12-31 · README 补「从 MF-Dust 拉取对应版本前端」
+
+- 需求（用户 m04230 + m04254）：frontend/ 不入库，README 没写怎么从上游 MF-Dust/Nori.Web 拉对应版本。
+- 版本对锤：本机 frontend 来自上游提交 3867a8e5fd73ab92909eb529115b30e324dbba37（2026-10-11，package.json 2.0.0）的 public/，3004 个文件逐文件哈希一致；本机另有本地独有文件（index.html 合并 7 行注入、6 个 nori-*.js、2 个剧情 PDF、memorychain 2 头像、README.md、.gitkeep）。master 已前进（b93d66a，public 2892 文件）不能直接拿。
+- 改动：根 README.md 顶部注记 + 「来源与免责」新增「### 获取前端（Nori.Web）」（clone+checkout+rsync / 已有 clone fetch / zip 三条路径、本地差异清单、别拿 master、?renderprobe=diag 验证）；frontend/README.md（不入库）整篇重写为同一口径（208M/3017、上游 commit、拉取步骤、目录表、坑①改为 index.html 别覆盖）。
+- 未决：上游许可证是 GPL-3.0（GitHub API license=gpl-3.0，package.json GPL-3.0-or-later），根 README「版权与许可」仍写前端 MIT —— 待用户确认后改。
+- 备份：backups/README.md.before-frontend-fetch-20261231、backups/frontend/README.md.before-frontend-fetch-20261231、backups/docs/HANDOFF.md.before-frontend-fetch-20261231。
+

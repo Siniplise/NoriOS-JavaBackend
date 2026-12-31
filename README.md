@@ -5,6 +5,7 @@
 > **前端一行不改。** MF-Dust 的 Nori.Web 前端包 + 注入脚本是唯一不可变契约——
 > 它们怎么调接口、怎么读帧、怎么发命令，本项目就必须怎么实现。
 > 注入脚本在 `frontend/nori-*.js`（不入库）与 `src/main/resources/static/nori-render-fix.js`。
+> 前端目录不入库，从上游拉取的版本与步骤见下文「获取前端（Nori.Web）」。
 
 ---
 
@@ -204,6 +205,41 @@ src/main/java/net/siniplise/noriosbackend/
 - **不包含**任何前端代码、角色素材或语音资源
 - **不绕过**任何付费、鉴权或访问限制
 - 本项目与 Nori 官方**没有任何关联**，也未获其授权或背书
+
+### 获取前端（Nori.Web）
+
+`frontend/` 不入库，需要按版本从上游手动拉取。上游仓库（`MF-Dust/Nori.Web`）没有发布
+release / tag，前端静态素材在仓库的 `public/` 目录里。本仓库对应的版本是
+**`3867a8e5fd73ab92909eb529115b30e324dbba37`**（2026-10-11，`package.json` 版本 2.0.0）：
+
+```sh
+git clone https://github.com/MF-Dust/Nori.Web.git /tmp/Nori.Web
+git -C /tmp/Nori.Web checkout 3867a8e5fd73ab92909eb529115b30e324dbba37
+rsync -a /tmp/Nori.Web/public/ frontend/
+```
+
+已有 clone 的可以省掉克隆：
+
+```sh
+git -C /path/to/Nori.Web fetch origin 3867a8e5fd73ab92909eb529115b30e324dbba37
+git -C /path/to/Nori.Web checkout FETCH_HEAD
+rsync -a /path/to/Nori.Web/public/ frontend/
+```
+
+也可以直接下该提交的压缩包
+（`https://github.com/MF-Dust/Nori.Web/archive/3867a8e5fd73ab92909eb529115b30e324dbba37.tar.gz`），
+把包里的 `public/` 拷贝进 `frontend/`。
+
+- 这份 `public/` 共 3004 个文件，与本机 `frontend/` 逐文件哈希一致；`frontend/` 里另有本地独有
+  的文件（清单见 `frontend/README.md`）：`index.html`（本地合并了注入 `<script>`）、
+  `nori-audio-fix.js`、`nori-audio-worklet-fix.js`、`nori-chat-fix.js`、`nori-crypto-fix.js`、
+  `nori-fresh-start.js`、`nori-game-voice.js`、`webAssets/docs/futurum-*.pdf`、`webAssets/memorychain/`、
+  `README.md`、`.gitkeep`。`rsync` 不会删它们，但在空目录重拉时要一并补回；
+  `index.html` 若被上游版本覆盖，会丢掉那 7 行注入脚本，页面会黑屏或卡在「正在连接到 FUTURUM」。
+- **别直接拿 master**：上游 `master` 已前进（2026-11-22 的 `b93d66a`，`public/` 变成 2892 个文件），
+  和本仓库用的是两套不同版本，先 checkout 上面那个提交。
+- 拉完重启后端并刷新页面；`?renderprobe=diag` 可确认注入脚本生效（`<html>` 上应有
+  `data-nori-render-fix` 标记）。
 
 ## 版权与许可
 
