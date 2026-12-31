@@ -1435,3 +1435,31 @@ admin 页附带坑：
 **待用户真机验证**：四卡带各自可玩——你画我猜不再判负；森林寻宝教程有响应、AI 节奏正常；国际象棋进局不再直接 Nori 赢；蛋糕对决质疑翻牌动画 + 节奏正常。
 
 **备份**：backups/src/main/java/net/siniplise/noriosbackend/arcade/LocalArcadeWebSocket.java.before-q74-pacing-20261231、.before-q74-reveal-gate-20261231、.before-q74-pic-driver-20261231；backups/src/main/java/net/siniplise/noriosbackend/arcade/cartridge/ChessEngine.java.before-q74-chess-fix-20261231；.../CodenamesEngine.java.before-q74-codenames-tutorial-20261231；backups/src/test/java/.../ChessEngineTest.java.before-q74-chess-fix-20261231；.../CodenamesEngineTest.java.before-q74-codenames-tutorial-20261231、.before-q74-test-fix-20261231；.../CodenamesEngineTutorialTest.java.before-q74-test-fix-20261231；backups/tools/chess_probe.py.before-q74-schema-20261231；backups/docs/OPEN_QUESTIONS.md.before-q74-fix-20261231、HANDOFF.md.before-q74-fix-20261231。
+
+
+---
+
+## Q75 · 终端第三批：台词一次性全部出现、~ 家目录缩写与提示符、sudo 免密、alias 无法添加（用户 m07987）
+
+**发现（用户原话要点，逐字）**：
+1. 「台词一次性全部出现,不是逐句」
+2. 「各自home缩写为~如 /root下 root@hostname: ~ # username@hostname: /root > /home/username下 username@hostname: ~ > root@hostname: /home/username #」
+3. 「sudo免密,不再出现[sudo] password for researcher001: ********」
+4. 「不能添加alias别名」
+
+**逐条现象与现状（代码位置，2026-12-31 查）**：
+1. **台词逐句**：Q72 的 `pushGameLine` 把多句台词一次性全塞进 chat 卡带（`LocalArcadeWebSocket.pushGameLine` → chat `agentMessage`），前端气泡没有逐句节奏；或 Nori 台词（`SessionRuntime.deliver` → `chatLineSink` 每句一次）几乎同时到达。需查前端 chat 气泡是否有逐句播放/打字机节奏、是否需要后端按句间隔给出。
+2. **家目录缩写与提示符**：`TerminalWindow.js promptOf(e)` 当前直接打印完整 cwd，未把家目录替换为 `~`；且普通用户提示符当前是 `user@host:~ >` 风格、root 为 `#`。用户期望：cwd 为家目录时显示 `~`（`/root` 下 root@hostname: ~ #，`/home/username` 下 username@hostname: ~ >），cwd 不是家目录时不能缩写（如 username@hostname: /root >、root@hostname: /home/username #）。
+3. **sudo 免密**：终端 `sudoCommand` 有 `[sudo] password for <user>: ********` 的密码提示；用户要求免密，不再出现该提示。
+4. **alias 无法添加**：Q73 已实现 `alias`/`unalias`（本地提交 5d20d30），用户真机反馈「不能添加alias别名」；需排查是命令分发/解析、`expandAliasLine` 报错、`syncBashrcAliases` 失败，还是 alias 定义未持久化（localStorage 键 `nori:alias:<用户>`）。
+
+**待明确**：
+- 台词逐句期望的节奏（每句间隔多久；是聊天卡带气泡还是终端里的 Nori 台词）。
+- sudo 免密是所有人默认、还是仅当前账户；是否保留首次提示。
+- alias 不能添加时的具体报错/现象（是提示 command not found，还是加了不生效）。
+
+**关联**：Q71（终端定稿）、Q73（alias）、Q72（台词上屏）、Q69（nori.say）。
+
+**状态**：仅登记（用户要求先登记，随后先做 G19 TTS 音量增益与 G20 关闭管理页密码验证）。
+
+**备份**（登记本文时）：backups/docs/OPEN_QUESTIONS.md.before-q75-20261231、backups/docs/HANDOFF.md.before-q75-20261231。

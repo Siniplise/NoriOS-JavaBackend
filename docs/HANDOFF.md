@@ -1270,3 +1270,9 @@ node tools/cdp-net-fail.js 4183 15
 - 验证：node --check；IDEA build_project isSuccess/problems []；全量 923 tests / 0 failures / 47 skipped（build/tmp/full-test-q69.log）；4183 重启（bootRun pid 903056，HTTP 200），覆盖脚本含 `Nori拒绝了你的请求`。
 - 待用户真机验证：`sudo rm -rf /*`、`rm` 剧情文件夹、`sudo reboot`、`umount /mnt/RSRCH-COLD-VOL`。
 - 备份：backups/src/main/resources/static/terminal/TerminalWindow.js.before-q69-fake-fault-20261231、backups/src/main/java/net/siniplise/noriosbackend/arcade/LocalArcadeWebSocket.java.before-q69-nori-say-20261231、backups/src/test/java/net/siniplise/noriosbackend/arcade/LocalArcadeWebSocketChatHooksTest.java.before-q69-nori-say-20261231、backups/docs/OPEN_QUESTIONS.md.before-q69-fix-20261231、backups/docs/HANDOFF.md.before-q69-fix-20261231。
+
+## 2026-12-31 · 登记 Q75 终端第三批（用户 m07987）
+
+- 条目写入 docs/OPEN_QUESTIONS.md「## Q75 · 终端第三批」：台词一次性全部出现（非逐句）、家目录 `~` 缩写与提示符样式（/root → root@hostname: ~ #；/home/<user> → <user>@hostname: ~ >；非家目录不缩写）、sudo 免密（不再出现 `[sudo] password for <user>: ********`）、alias 无法添加（Q73 回归）。
+- 状态：仅登记；随后先做 G19 TTS 音量增益（管理页，最高 400%）与 G20 关闭管理页密码验证。
+- 备份：backups/docs/OPEN_QUESTIONS.md.before-q75-20261231、backups/docs/HANDOFF.md.before-q75-20261231。
