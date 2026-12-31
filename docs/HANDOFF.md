@@ -1219,3 +1219,4 @@ node tools/cdp-net-fail.js 4183 15
 - 改动：src/main/resources/static/terminal/TerminalWindow.js（wineCommand、execPathCommand、~ 隐藏文件、ls -a、vfsNodeMtime/lsDate、vfsEntry mtime）；备份 backups/src/main/resources/static/terminal/TerminalWindow.js.before-wine-dotfiles-20261231、.before-mtime-20261231。
 - 验证：IDEA build_project isSuccess / problems []；全量测试 108 suites / 883 tests / 0 failures / 0 errors / 47 skipped（build/tmp/full-test-wine-mtime.log）；4183 重启（bootRun pid 478551），/assets/TerminalWindow-Hb4yqnNK.js 200 122747 字节。
 - 待用户真机验证：wine /mnt/RSRCH-COLD-VOL/接入控制台.exe（装 QFR、解密后）、./ 执行、ls -a、ls 日期与游戏内一致。
+- 用户 m06232：终端 `lscpu` 的 `Vendor ID` → `BMD`、`Virtualization` → `BMD-V`，`/proc/cpuinfo` 的 `vendor_id` → `BMD`；备份 backups/src/main/resources/static/terminal/TerminalWindow.js.before-vendor-bmd-20261231；IDEA build isSuccess；4183 重启（bootRun pid 489568），服务端 JS 含 `Vendor ID:              BMD` 与 `Virtualization:       BMD-V`。
