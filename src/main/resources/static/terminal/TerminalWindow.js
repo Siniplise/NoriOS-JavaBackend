@@ -202,6 +202,12 @@ class ae {
       case "\f":
         this.clearScreen();
         return;
+      case "":
+        this.onSpecialKey && this.onSpecialKey("save");
+        return;
+      case "":
+        this.onSpecialKey && this.onSpecialKey("exit");
+        return;
       case "	":
         this.complete();
         return;
@@ -419,31 +425,416 @@ function N(e, t) {
   const n = r.at(-1);
   return z(e, r.slice(0, -1).join("/"))?.files.find((o) => o.name === n) ?? null;
 }
-function M(e) {
-  async function t() {
-    return ne(await e(), []);
+
+const ARCHIVE_FOLDER = "RSRCH-COLD-VOL";
+const ARCHIVE_MOUNT = "/mnt/RSRCH-COLD-VOL";
+const HOME_FOLDERS = ["桌面", "下载", "文稿", "图片"];
+const UNIX_ROOT_DIRS = [
+  "bin", "boot", "dev", "etc", "home", "lib", "lib64", "media", "mnt", "opt",
+  "proc", "root", "run", "sbin", "srv", "sys", "tmp", "usr", "var",
+];
+const UNIX_SKELETON_DIRS = [
+  "/usr/bin", "/usr/sbin", "/usr/lib", "/usr/libexec", "/usr/share", "/usr/local/bin",
+  "/usr/include", "/etc/npkm.d", "/etc/systemd/system", "/var/log", "/var/tmp",
+  "/var/cache/npkm", "/var/lib", "/tmp", "/opt", "/srv", "/root", "/media", "/boot",
+  "/dev", "/proc", "/sys", "/run", "/mnt",
+];
+const HOME_MOUNT_ERROR = "/home 子卷挂载失败（Btrfs）";
+const UNKNOWN_FS_ERROR = "未知文件系统类型";
+const READ_DENIED_MSG = "Permission denied（文件尚未解密，root 也被拒绝）";
+const WRITE_DENIED_MSG = "文件系统拒绝写入请求：只读文件系统（root 也不例外）";
+const NPMK_CONF_DEFAULT = [
+  "#",
+  "# /etc/npkm.conf",
+  "#",
+  "# NoriOS PacKage Manager configuration (pacman-style)",
+  "#",
+  "",
+  "[options]",
+  "HoldPkg      = nori-persona nori-backend",
+  "Architecture = auto",
+  "CheckSpace",
+  "ParallelDownloads = 5",
+  "Color",
+  "# Misc options",
+  "#ILoveCandy",
+  "#VerbosePkgLists",
+  "",
+  "[core]",
+  "Include = /etc/npkm.d/core.conf",
+  "",
+  "[extra]",
+  "Include = /etc/npkm.d/extra.conf",
+].join("\n");
+const NPMK_REPO_FILES = {
+  "/etc/npkm.d/core.conf": "Server = https://mirrors.norios.local/core/os/$arch\n",
+  "/etc/npkm.d/extra.conf": "Server = https://mirrors.norios.local/extra/os/$arch\n",
+};
+const vfsOverlay = { files: new Map(), dirs: new Set(), removed: new Set() };
+
+function vfsIdent(e) {
+  const ident = e.identity || cachedIdentity;
+  return { user: ident.user, hostname: ident.hostname };
+}
+function vfsWho(e) {
+  return e.elevated ? e.elevatedUser || "root" : vfsIdent(e).user;
+}
+function npkmConfKey(user) {
+  return "nori:npkm.conf:" + user;
+}
+function loadNpkmConf(user) {
+  try {
+    const v = localStorage.getItem(npkmConfKey(user));
+    if (typeof v === "string" && v.length > 0) return v;
+  } catch {}
+  return NPMK_CONF_DEFAULT;
+}
+function saveNpkmConf(user, text) {
+  try {
+    localStorage.setItem(npkmConfKey(user), text);
+    return true;
+  } catch {
+    return false;
   }
+}
+function npkmConfText(e) {
+  const { user } = vfsIdent(e);
+  const ov = vfsOverlay.files.get("/etc/npkm.conf");
+  if (ov && typeof ov.virtual === "string") return ov.virtual;
+  return loadNpkmConf(user);
+}
+function npkmILoveCandy(e) {
+  const text = npkmConfText(e);
+  return /^[ \t]*ILoveCandy[ \t]*(?:#.*)?$/m.test(text);
+}
+function artifactBodyPresent(f) {
+  if (!f) return false;
+  if (f.kind === "text") return typeof f.content === "string" && f.content.length > 0;
+  if (f.kind === "image") return !!f.imageSrc;
+  if (f.kind === "pdf") return !!f.pdfSrc;
+  if (f.kind === "training-log") return Array.isArray(f.items) && f.items.length > 0;
+  return true;
+}
+function fileLocked(f) {
+  return !!f && !!f.cipher && !artifactBodyPresent(f);
+}
+function unixStaticFiles(e) {
+  const { user, hostname } = vfsIdent(e);
+  const qfr = !!(e.getQfrInstalled && e.getQfrInstalled());
   return {
-    async list(r) {
-      const n = z(await t(), W(r));
-      if (!n) return { ok: !1, error: "没有那个文件或目录" };
-      const s = [...n.folders.values()].map((i) => ({ name: i.name, kind: "dir" })),
-        o = n.files.map((i) => ({ name: i.name, kind: "file" }));
-      return { ok: !0, entries: [...s, ...o] };
-    },
-    async readText(r) {
-      const n = N(await t(), r);
-      return n
-        ? n.kind !== "text"
-          ? { ok: !1, error: "二进制文件，请用 open 打开" }
-          : { ok: !0, text: n.content }
-        : { ok: !1, error: "没有那个文件或目录" };
-    },
-    async resolveFile(r) {
-      return N(await t(), r);
-    },
+    "/etc/hostname": hostname + "\n",
+    "/etc/os-release": [
+      'NAME="NoriOS"',
+      'PRETTY_NAME="NoriOS 1.2 LTS"',
+      "ID=norios",
+      "ID_LIKE=arch",
+      "BUILD_ID=rolling",
+      'VERSION_ID="1.2"',
+      'HOME_URL="https://norios.local/"',
+      'BUG_REPORT_URL="https://norios.local/bugs"',
+    ].join("\n") + "\n",
+    "/etc/passwd":
+      "root:x:0:0:root:/root:/usr/bin/fish\n" +
+      user + ":x:1000:1000:" + user + ":/home/" + user + ":/usr/bin/fish\n",
+    "/etc/group": "root:x:0:root\nwheel:x:998:" + user + "\n" + user + ":x:1000:" + user + "\n",
+    "/etc/hosts": "127.0.0.1 localhost\n::1 localhost\n127.0.1.1 " + hostname + ".local " + hostname + "\n",
+    "/etc/shells": "/bin/sh\n/bin/bash\n/usr/bin/fish\n",
+    "/etc/fstab": [
+      "# /etc/fstab: static file system information",
+      "# <file system> <dir> <type> <options> <dump> <pass>",
+      "UUID=9f1d0a2c-4e7b-4c11-a0d3-8b5e2f6a7c31 /          btrfs  rw,relatime,subvol=/@,compress=zstd:3        0 0",
+      "UUID=9f1d0a2c-4e7b-4c11-a0d3-8b5e2f6a7c31 /home      btrfs  rw,relatime,subvol=/@home,compress=zstd:3    0 0",
+      "UUID=3C6A-92F1                            /boot      vfat   rw,relatime,fmask=0022,dmask=0022            0 2",
+      "LABEL=RSRCH-COLD-VOL                      /mnt/RSRCH-COLD-VOL qsfs defaults,ro,nofail,x-systemd.automount 0 0",
+    ].join("\n") + "\n",
+    "/proc/version": "norios-kernel version " + TOY.kernel + " (nori@buildhost) (gcc (GCC) 14.2.1 20240910) #1 SMP PREEMPT_DYNAMIC Sat Dec 20 09:12:44 CST 2026\n",
+    "/proc/meminfo": "MemTotal:       " + TOY.memGi * 1024 * 1024 + " kB\nMemFree:        155189248 kB\nMemAvailable:   182452224 kB\nSwapTotal:      8388608 kB\nSwapFree:       8388608 kB\n",
+    "/proc/cpuinfo": "processor\t: 0\nvendor_id\t: AuthenticAMD\nmodel name\t: " + TOY.cpu + "\ncpu cores\t: " + TOY.cores / 2 + "\n",
+    "/proc/filesystems": "nodev\tsysfs\nnodev\tproc\nnodev\ttmpfs\nnodev\tbtrfs\nnodev\tvfat\n" + (qfr ? "\tqsfs\n" : ""),
+    "/proc/mounts": [
+      "/dev/nvme0n1p2 / btrfs rw,relatime,subvol=/@,compress=zstd:3 0 0",
+      "/dev/nvme0n1p2 /home btrfs rw,relatime,subvol=/@home,compress=zstd:3 0 0",
+      "/dev/nvme0n1p1 /boot vfat rw,relatime,fmask=0022,dmask=0022 0 0",
+    ].concat(qfr ? ["RSRCH-COLD-VOL /mnt/RSRCH-COLD-VOL qsfs ro,relatime 0 0"] : []).join("\n") + "\n",
+    "/etc/npkm.conf": npkmConfText(e) + "\n",
+    "/etc/npkm.d/core.conf": NPMK_REPO_FILES["/etc/npkm.d/core.conf"],
+    "/etc/npkm.d/extra.conf": NPMK_REPO_FILES["/etc/npkm.d/extra.conf"],
   };
 }
+function vfsDirNode(name) {
+  return { name, kind: "dir", children: new Map() };
+}
+function vfsLookup(root, abs) {
+  let n = root;
+  for (const part of abs.split("/").filter(Boolean)) {
+    if (!n || n.kind !== "dir") return null;
+    const c = n.children.get(part);
+    if (!c) return null;
+    n = c;
+  }
+  return n;
+}
+function vfsEnsureDir(root, abs) {
+  let n = root;
+  for (const part of abs.split("/").filter(Boolean)) {
+    if (!n || n.kind !== "dir") return null;
+    let c = n.children.get(part);
+    if (!c) {
+      c = vfsDirNode(part);
+      n.children.set(part, c);
+    }
+    if (c.kind !== "dir") return null;
+    n = c;
+  }
+  return n;
+}
+function vfsPutFile(root, abs, data) {
+  const parts = abs.split("/").filter(Boolean);
+  if (parts.length === 0) return;
+  const name = parts.pop();
+  const parent = vfsEnsureDir(root, "/" + parts.join("/"));
+  if (!parent) return;
+  parent.children.set(name, { name, kind: "file", ...data });
+}
+function vfsParent(root, abs) {
+  const parts = abs.split("/").filter(Boolean);
+  const name = parts.pop();
+  const parent = vfsLookup(root, "/" + parts.join("/"));
+  return name && parent && parent.kind === "dir" ? { parent, name } : null;
+}
+function vfsRemoveNode(root, abs) {
+  const r = vfsParent(root, abs);
+  if (r) r.parent.children.delete(r.name);
+}
+function artifactUnixPath(f, e) {
+  const { user } = vfsIdent(e);
+  const home = "/home/" + user;
+  const fpRaw = String(f.folderPath || "文稿").replace(/^\/+/, "").replace(/\/+$/, "");
+  let base;
+  if (fpRaw === ARCHIVE_FOLDER || fpRaw.startsWith(ARCHIVE_FOLDER + "/")) {
+    const rest = fpRaw.slice(ARCHIVE_FOLDER.length).replace(/^\/+/, "");
+    base = rest ? ARCHIVE_MOUNT + "/" + rest : ARCHIVE_MOUNT;
+  } else if (HOME_FOLDERS.some((d) => fpRaw === d || fpRaw.startsWith(d + "/"))) base = home + "/" + fpRaw;
+  else base = home + "/文稿/" + fpRaw;
+  return base + "/" + f.name;
+}
+function vfsNodeBytes(node) {
+  if (!node || node.kind !== "file") return 0;
+  if (node.file) {
+    if (typeof node.file.sizeBytes === "number" && node.file.sizeBytes > 0) return node.file.sizeBytes;
+    if (typeof node.file.content === "string") return node.file.content.length;
+    return 0;
+  }
+  return typeof node.virtual === "string" ? node.virtual.length : 0;
+}
+function buildUnixTree(artifacts, e) {
+  const { user } = vfsIdent(e);
+  const root = vfsDirNode("/");
+  for (const d of UNIX_ROOT_DIRS) root.children.set(d, vfsDirNode(d));
+  for (const p of UNIX_SKELETON_DIRS) vfsEnsureDir(root, p);
+  const home = "/home/" + user;
+  vfsEnsureDir(root, home);
+  for (const d of HOME_FOLDERS) vfsEnsureDir(root, home + "/" + d);
+  vfsEnsureDir(root, ARCHIVE_MOUNT);
+  for (const [path, content] of Object.entries(unixStaticFiles(e)))
+    vfsPutFile(root, path, { virtual: content.replace(/\n$/, ""), owner: "root", exec: false, file: null });
+  for (const f of artifacts || []) {
+    if (!f || !f.name) continue;
+    const path = artifactUnixPath(f, e);
+    const inArchive = path === ARCHIVE_MOUNT || path.startsWith(ARCHIVE_MOUNT + "/");
+    vfsPutFile(root, path, {
+      file: f,
+      virtual: null,
+      owner: inArchive ? user : user,
+      exec: inArchive && /\.exe$/i.test(f.name),
+    });
+  }
+  for (const p of vfsOverlay.removed) vfsRemoveNode(root, p);
+  const removed = [...vfsOverlay.removed];
+  const underRemoved = (p) => removed.some((r) => p === r || p.startsWith(r + "/"));
+  for (const p of vfsOverlay.dirs) if (!underRemoved(p)) vfsEnsureDir(root, p);
+  for (const [p, val] of vfsOverlay.files) {
+    if (underRemoved(p)) continue;
+    vfsPutFile(root, p, { ...val, file: val.file || null, exec: !!val.exec });
+  }
+  return root;
+}
+function vfsEntry(node, parentAbs) {
+  if (node.kind === "dir")
+    return { name: node.name, kind: "dir", owner: node.owner || "root", perms: "drwxr-xr-x", size: "-", bytes: 0 };
+  const bytes = vfsNodeBytes(node);
+  return {
+    name: node.name,
+    kind: "file",
+    owner: node.owner || "root",
+    perms: node.exec ? "-rwxr-xr-x" : "-rw-r--r--",
+    size: humanSize(bytes || 512),
+    bytes,
+    exec: !!node.exec,
+    locked: !!node.file && fileLocked(node.file),
+  };
+}
+function vfsWritePerm(e, abs, node) {
+  if (abs === "/") return "Permission denied";
+  if (abs === ARCHIVE_MOUNT || abs.startsWith(ARCHIVE_MOUNT + "/")) return WRITE_DENIED_MSG;
+  for (const ro of ["/proc", "/sys", "/dev", "/boot"])
+    if (abs === ro || abs.startsWith(ro + "/")) return WRITE_DENIED_MSG;
+  const who = vfsWho(e);
+  if (abs === "/etc" || abs.startsWith("/etc/")) return who === "root" ? null : "Permission denied";
+  if (abs === "/root" || abs.startsWith("/root/")) return who === "root" ? null : "Permission denied";
+  if (abs.startsWith("/home/")) {
+    const homeUser = abs.split("/")[2];
+    if (homeUser && homeUser !== who && who !== "root") return "Permission denied";
+  }
+  if (node && node.owner && node.owner !== who && who !== "root") return "Permission denied";
+  return null;
+}
+function M(e, s) {
+  async function tree() {
+    return buildUnixTree(await e(), s);
+  }
+  function mountBlocked(abs) {
+    return (abs === ARCHIVE_MOUNT || abs.startsWith(ARCHIVE_MOUNT + "/")) && !(s.getQfrInstalled && s.getQfrInstalled())
+      ? UNKNOWN_FS_ERROR
+      : null;
+  }
+  async function list(r) {
+    const abs = B("/", r);
+    const blocked = mountBlocked(abs);
+    if (blocked) return { ok: false, error: blocked };
+    const root = await tree();
+    const n = vfsLookup(root, abs);
+    if (!n) return { ok: false, error: "没有那个文件或目录" };
+    if (n.kind !== "dir") return { ok: false, error: "不是目录" };
+    const entries = [...n.children.values()].map((c) => vfsEntry(c, abs));
+    return { ok: true, entries };
+  }
+  async function stat(r) {
+    const abs = B("/", r);
+    const blocked = mountBlocked(abs);
+    if (blocked) return { ok: false, error: blocked };
+    const root = await tree();
+    const n = vfsLookup(root, abs);
+    if (!n) return { ok: false, error: "没有那个文件或目录" };
+    if (n.kind === "dir") return { ok: true, kind: "dir", node: n, abs };
+    return { ok: true, kind: "file", node: n, abs, locked: !!n.file && fileLocked(n.file) };
+  }
+  async function readText(r) {
+    const st = await stat(r);
+    if (!st.ok) return st;
+    if (st.kind !== "file") return { ok: false, error: "是一个目录" };
+    if (st.locked) return { ok: false, error: READ_DENIED_MSG };
+    const n = st.node;
+    if (typeof n.virtual === "string") return { ok: true, text: n.virtual.replace(/\n$/, "") };
+    if (!n.file || n.file.kind !== "text") return { ok: false, error: "二进制文件，请用 open 打开" };
+    return { ok: true, text: (n.file.content || "").replace(/\n$/, "") };
+  }
+  async function writeText(r, text) {
+    const abs = B("/", r);
+    const blocked = mountBlocked(abs);
+    if (blocked) return { ok: false, error: blocked };
+    const root = await tree();
+    const n = vfsLookup(root, abs);
+    if (n && n.kind === "dir") return { ok: false, error: "是一个目录" };
+    const perm = vfsWritePerm(s, abs, n);
+    if (perm) return { ok: false, error: perm };
+    if (!n && !vfsParent(root, abs)) return { ok: false, error: "没有那个文件或目录" };
+    if (n && n.file && n.file.cipher && !n.virtual) return { ok: false, error: READ_DENIED_MSG };
+    if (abs === "/etc/npkm.conf" && !(n && n.file)) {
+      saveNpkmConf(vfsIdent(s).user, text);
+      vfsOverlay.files.delete(abs);
+      return { ok: true };
+    }
+    vfsOverlay.files.set(abs, {
+      virtual: text,
+      owner: n?.owner || (abs.startsWith("/etc") ? "root" : vfsWho(s)),
+      exec: !!n?.exec,
+      file: n?.file || null,
+    });
+    return { ok: true };
+  }
+  async function mkdir(r, recursive) {
+    const abs = B("/", r);
+    const blocked = mountBlocked(abs);
+    if (blocked) return { ok: false, error: blocked };
+    const root = await tree();
+    const perm = vfsWritePerm(s, abs, vfsLookup(root, abs));
+    if (perm) return { ok: false, error: perm };
+    if (vfsLookup(root, abs)) return { ok: false, error: "文件已存在" };
+    if (!recursive) {
+      const par = vfsParent(root, abs);
+      if (!par) return { ok: false, error: "没有那个文件或目录" };
+    }
+    vfsOverlay.dirs.add(abs);
+    return { ok: true };
+  }
+  async function touch(r) {
+    const abs = B("/", r);
+    const blocked = mountBlocked(abs);
+    if (blocked) return { ok: false, error: blocked };
+    const root = await tree();
+    if (vfsLookup(root, abs)) return { ok: true };
+    return writeText(r, "");
+  }
+  async function remove(r, opts) {
+    opts = opts || {};
+    const abs = B("/", r);
+    const blocked = mountBlocked(abs);
+    if (blocked) return { ok: false, error: blocked };
+    const root = await tree();
+    const n = vfsLookup(root, abs);
+    if (!n) return opts.force ? { ok: true } : { ok: false, error: "没有那个文件或目录" };
+    const perm = vfsWritePerm(s, abs, n);
+    if (perm) return { ok: false, error: perm };
+    if (n.kind === "dir") {
+      if (!opts.recursive) {
+        if (n.children.size > 0) return { ok: false, error: opts.rmdir ? "目录非空" : "是一个目录" };
+      } else {
+        for (const p of [...vfsOverlay.files.keys()]) if (p.startsWith(abs + "/")) vfsOverlay.files.delete(p);
+        for (const p of [...vfsOverlay.dirs]) if (p === abs || p.startsWith(abs + "/")) vfsOverlay.dirs.delete(p);
+      }
+    }
+    vfsOverlay.removed.add(abs);
+    vfsOverlay.files.delete(abs);
+    vfsOverlay.dirs.delete(abs);
+    return { ok: true };
+  }
+  async function copy(srcR, dstR, recursive) {
+    const src = B("/", srcR);
+    const dst = B("/", dstR);
+    for (const p of [src, dst]) {
+      const blocked = mountBlocked(p);
+      if (blocked) return { ok: false, error: blocked };
+    }
+    const root = await tree();
+    const sn = vfsLookup(root, src);
+    if (!sn) return { ok: false, error: "没有那个文件或目录" };
+    if (vfsLookup(root, dst)) return { ok: false, error: "目标已存在" };
+    const perm = vfsWritePerm(s, dst, null);
+    if (perm) return { ok: false, error: perm };
+    const dstParent = vfsParent(root, dst);
+    if (!dstParent) return { ok: false, error: "没有那个文件或目录" };
+    const put = (node, path) => {
+      if (node.kind === "dir") {
+        vfsOverlay.dirs.add(path);
+        for (const c of node.children.values()) put(c, path + "/" + c.name);
+        return;
+      }
+      vfsOverlay.files.set(path, {
+        virtual: typeof node.virtual === "string" ? node.virtual : node.file && node.file.kind === "text" ? node.file.content || "" : null,
+        owner: vfsWho(s),
+        exec: !!node.exec,
+        file: node.file || null,
+      });
+      vfsOverlay.removed.delete(path);
+    };
+    if (sn.kind === "dir" && !recursive) return { ok: false, error: "略过目录" };
+    put(sn, dst);
+    return { ok: true };
+  }
+  return { archiveMount: ARCHIVE_MOUNT, list, stat, readText, writeText, mkdir, touch, remove, copy };
+}
+
 async function ue(e, t, r) {
   const n = [...e];
   let s = t;
@@ -506,7 +897,14 @@ const fe = {
   brightCyan: "#29b8db",
   brightWhite: "#e5e5e5",
 };
+let vfsTildeHome = "/home/nori";
+function expandTilde(t) {
+  if (t === "~") return vfsTildeHome;
+  if (t.startsWith("~/")) return vfsTildeHome + t.slice(1);
+  return t;
+}
 function B(e, t) {
+  t = expandTilde(t);
   const n = (t.startsWith("/") ? "/" : e).split("/").filter(Boolean);
   for (const s of t.split("/"))
     if (!(s === "" || s === ".")) {
@@ -540,7 +938,7 @@ const T = (e) => (t, r) => te(e, t, r),
     "echo",
     "systemctl",
     "journalctl",
-    "pacman",
+    "npkm",
     "fastfetch",
     "ping",
     "ip",
@@ -556,12 +954,40 @@ const T = (e) => (t, r) => te(e, t, r),
     "shutdown",
     "poweroff",
     "logout",
+    "bat",
+    "less",
+    "more",
+    "head",
+    "tail",
+    "wc",
+    "grep",
+    "find",
+    "tree",
+    "du",
+    "stat",
+    "file",
+    "rm",
+    "rmdir",
+    "mkdir",
+    "touch",
+    "cp",
+    "mv",
+    "chmod",
+    "chown",
+    "nano",
+    "nvim",
+    "vim",
+    "vi",
+    "mount",
+    "umount",
+    "blkid",
   ],
   me = [...H, "open", "exit"],
   pe = [...H, "download", "exit"],
-  we = new Set(["ls", "cd", "cat", "open", "download"]),
+  we = new Set(["ls", "cd", "cat", "open", "download", "bat", "less", "more", "head", "tail", "wc", "grep", "stat", "file", "rm", "rmdir", "mkdir", "touch", "cp", "mv", "chmod", "chown", "nano", "nvim", "vim", "vi", "umount", "blkid", "find", "tree", "du"]),
   ge = new Set(["cd"]);
 function $(e, t, r) {
+  vfsTildeHome = "/home/" + (e.identity || cachedIdentity).user;
   const n = e.session;
   return n
     ? {
@@ -573,13 +999,13 @@ function $(e, t, r) {
       }
     : e.getSynced()
       ? {
-          fs: M(D(t)),
+          fs: M(D(t), e),
           cwd: e.localCwd,
           commitCwd: (s) => {
             e.localCwd = s;
           },
         }
-      : (l(e, `${r}: ${e.t("terminal.filesLocked")}`), null);
+      : (l(e, `${r}: ${HOME_MOUNT_ERROR}`), null);
 }
 function ye(e) {
   const t = e.session,
@@ -587,7 +1013,7 @@ function ye(e) {
   const listDir = async (n) => {
     const s = e.getBinding();
     if (!s || (!t && !e.getSynced())) return null;
-    const o = t ? _(T(s)) : M(D(s));
+    const o = t ? _(T(s)) : M(D(s), e);
     try {
       const i = await o.list(n);
       return i.ok ? { entries: i.entries } : null;
@@ -636,20 +1062,24 @@ function ve(e) {
     t.println(p(e, "open <path>", "terminal.help.open"));
   }
   t.println("");
-  t.println("Arch Linux 常用命令（视觉模拟，无实际系统副作用）:");
+  t.println("NoriOS 常用命令:");
   const extra = [
     ["systemctl", "systemd 服务管理: status|start|stop|restart|enable|disable|list-units"],
     ["journalctl", "systemd 日志: -u <unit> -n <lines> -f"],
-    ["pacman", "Arch 包管理: -Syu | -S <pkg> | -Q | -Qs <term> | -Si <pkg> | -R <pkg>"],
-    ["whoami / hostname / pwd / id", "当前身份与目录"],
-    ["uname / date / uptime", "系统与时间信息"],
-    ["free / df / ps / lsblk / lscpu", "资源、磁盘与进程概览"],
+    ["npkm", "NoriOS PacKage Manager: -Syu | -S <pkg> | -Q | -Qs <term> | -Si <pkg> | -R <pkg>"],
+    ["ls / cd / pwd / tree / du / stat / file", "目录与文件信息"],
+    ["cat / bat / less / more / head / tail / wc / grep / find", "查看与检索文件"],
+    ["rm / rmdir / mkdir / touch / cp / mv / chmod / chown", "文件操作"],
+    ["nano / vim / nvim / vi", "文本编辑器"],
+    ["mount / umount / blkid / df / lsblk", "文件系统与磁盘"],
+    ["whoami / hostname / id / uname / date / uptime", "当前身份与系统信息"],
+    ["free / ps / lscpu", "资源与进程概览"],
     ["ip [a|r] / ping <host>", "网络信息"],
-    ["sudo <cmd> / su", "提权（视觉模拟，提示符变金色）"],
-    ["fastfetch", "Arch 系统信息与 logo"],
+    ["sudo <cmd> / su [options] [-] [user|UID]", "切换用户身份"],
+    ["fastfetch", "系统信息与 logo"],
     ["history / env / which / man <cmd>", "Shell 实用命令"],
   ];
-  for (const [cmd, desc] of extra) t.println(`  ${cmd.padEnd(34)} - ${desc}`);
+  for (const [cmd, desc] of extra) t.println("  " + cmd.padEnd(40) + " - " + desc);
 }
 function parseSshArgs(args) {
   let user = null,
@@ -750,17 +1180,18 @@ function lsLine(entry, owner) {
   const isDir = entry.kind === "dir";
   let perms, size, nameCol;
   if (isDir) {
-    perms = "drwxr-xr-x";
+    perms = entry.perms || "drwxr-xr-x";
     size = "-";
     nameCol = "\x1B[1;34m";
   } else {
-    const exe = /\.(sh|run|bin|AppImage)$/i.test(entry.name) || h % 9 === 0;
-    perms = exe ? "-rwxr-xr-x" : "-rw-r--r--";
-    size = humanSize(512 + (h % (2 * 1024 * 1024)));
+    const exe = entry.exec !== undefined ? entry.exec : /\.(sh|run|bin|AppImage)$/i.test(entry.name) || h % 9 === 0;
+    perms = entry.perms || (exe ? "-rwxr-xr-x" : "-rw-r--r--");
+    size = entry.size || humanSize(512 + (h % (2 * 1024 * 1024)));
     nameCol = exe ? "\x1B[1;32m" : "";
   }
   const name = isDir ? `${entry.name}/` : entry.name;
-  return `${colorPerms(perms)} ${size.padStart(5)} \x1B[1;33m${owner}\x1B[0m \x1B[34m${lsDate(h)}\x1B[0m ${nameCol}${name}\x1B[0m`;
+  const who = entry.owner || owner;
+  return `${colorPerms(perms)} ${size.padStart(5)} \x1B[1;33m${who}\x1B[0m \x1B[34m${lsDate(h)}\x1B[0m ${nameCol}${name}\x1B[0m`;
 }
 async function Be(e, t) {
   const { editor: r } = e,
@@ -841,11 +1272,6 @@ async function Ee(e, t) {
     l(e, e.t("terminal.cat.usage"));
     return;
   }
-  const virt = virtualFile(e, n);
-  if (virt !== null) {
-    for (const c of virt.split("\n")) r.println(c);
-    return;
-  }
   const s = e.getBinding();
   if (!s) {
     l(e, e.t("terminal.notReady", { cmd: "cat" }));
@@ -866,9 +1292,7 @@ async function Ee(e, t) {
       );
       return;
     }
-    for (const c of a.text.split(`
-`))
-      r.println(c);
+    for (const c of a.text.split("\n")) r.println(c);
   } catch (a) {
     l(
       e,
@@ -891,7 +1315,7 @@ async function Se(e, t) {
     return;
   }
   if (!e.getSynced()) {
-    l(e, `open: ${e.t("terminal.filesLocked")}`);
+    l(e, `open: ${HOME_MOUNT_ERROR}`);
     return;
   }
   const s = e.getBinding();
@@ -899,18 +1323,48 @@ async function Se(e, t) {
     l(e, e.t("terminal.notReady", { cmd: "open" }));
     return;
   }
-  const o = M(D(s)),
+  const o = M(D(s), e),
     i = B(e.localCwd, n);
   try {
-    const a = await o.resolveFile(i);
-    if (!a) {
+    const a = await o.stat(i);
+    if (!a.ok) {
       l(e, e.t("terminal.open.noSuchFile", { path: i }));
       return;
     }
-    (e.launchPreview(a.id), r.println(e.t("terminal.open.opening", { name: a.name })));
+    if (a.kind !== "file") {
+      l(e, `open: ${i}: 是一个目录`);
+      return;
+    }
+    if (a.locked) {
+      l(e, `open: ${i}: ${READ_DENIED_MSG}`);
+      return;
+    }
+    if (!a.node.file || !a.node.file.id) {
+      l(e, `open: ${i}: 不是可预览的文件`);
+      return;
+    }
+    (r.println(e.t("terminal.open.opening", { name: a.node.name })), e.launchPreview(a.node.file.id));
   } catch {
     l(e, e.t("terminal.open.noSuchFile", { path: i }));
   }
+}
+async function downloadBar(r) {
+  const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
+  const speed = 40 + Math.random() * 45;
+  const seconds = 1.3 + Math.random() * 0.8;
+  const sizeGiB = speed * seconds;
+  const width = 28;
+  const frames = 26;
+  const step = (seconds * 1000) / frames;
+  for (let f = 0; f <= frames; f += 1) {
+    const pct = f / frames;
+    const filled = Math.max(0, Math.min(width, Math.round(width * pct)));
+    const bar = "#".repeat(filled) + "-".repeat(width - filled);
+    const line = "  [" + bar + "] " + String(Math.round(pct * 100)).padStart(3) + "%  " + (sizeGiB * pct).toFixed(1) + "/" + sizeGiB.toFixed(1) + " GiB  " + (pct > 0 ? speed.toFixed(1) : "0.0") + " GiB/s";
+    r.print(String.fromCharCode(13) + line);
+    await sleep(step);
+  }
+  r.print(String.fromCharCode(13) + String.fromCharCode(10));
 }
 async function Ae(e, t) {
   const { editor: r, session: n } = e;
@@ -930,6 +1384,7 @@ async function Ae(e, t) {
   }
   const i = B(n.cwd, s);
   r.println(e.t("terminal.download.downloading", { path: i }));
+  await downloadBar(r);
   try {
     const a = await de(T(o), i);
     if (!a.ok) {
@@ -994,29 +1449,6 @@ function promptOf(e) {
   }
   const user = e.session ? e.session.user : ident.user;
   return `${ANSI.green}${user}${ANSI.reset}@${ANSI.blue}${host}${ANSI.reset}:${ANSI.cyan}${cwd}${ANSI.reset} > `;
-}
-function virtualFile(e, p) {
-  const ident = e.identity || cachedIdentity;
-  const n = p.startsWith("/") ? p : `/${p}`;
-  if (n === "/etc/hostname") return ident.hostname;
-  if (n === "/etc/os-release")
-    return [
-      'NAME="NoriOS"',
-      'PRETTY_NAME="NoriOS 1.2 LTS"',
-      "ID=norios",
-      "ID_LIKE=arch",
-      "BUILD_ID=rolling",
-      'VERSION_ID="1.2"',
-      'HOME_URL="https://norios.local/"',
-      'BUG_REPORT_URL="https://norios.local/bugs"',
-    ].join("\n");
-  if (n === "/proc/version")
-    return `norios-kernel version ${TOY.kernel} (nori@buildhost) (gcc (GCC) 14.2.1 20240910) #1 SMP PREEMPT_DYNAMIC Sat Dec 20 09:12:44 CST 2026`;
-  if (n === "/proc/meminfo")
-    return `MemTotal:       ${TOY.memGi * 1024 * 1024} kB\nMemFree:        155189248 kB\nMemAvailable:   182452224 kB\nSwapTotal:      8388608 kB\nSwapFree:       8388608 kB`;
-  if (n === "/etc/passwd")
-    return `root:x:0:0:root:/root:/usr/bin/fish\n${ident.user}:x:1000:1000:${ident.user}:/home/${ident.user}:/usr/bin/fish`;
-  return null;
 }
 const SERVICE_STATE = {
   sshd: "active",
@@ -1197,10 +1629,46 @@ function runJournalctl(e, args) {
   }
   if (args.includes("-f")) r.println("^C");
 }
-function runPacman(e, args) {
+const MANPAGES = {
+  su: { name: "切换用户身份或以其身份执行命令", synopsis: ["su [options] [-] [user|UID [argument...]]"], desc: ["若未指定 user，默认切换为 root。", "- / -l / --login   以登录 shell 启动", "-c / --command    以目标用户执行一条命令", "-s / --shell      指定 shell", "-m / -p           保留环境变量"] },
+  npkm: { name: "NoriOS PacKage Manager", synopsis: ["npkm <operation> [...targets...]"], desc: ["-Syu 同步数据库并升级；-S <pkg> 安装；-Ss 搜索；-Si 信息；-Q 查询；-R 卸载", "配置文件 /etc/npkm.conf，仓库配置 /etc/npkm.d/"] },
+  vim: { name: "Vi IMproved，程序文本编辑器", synopsis: ["vim [options] [file...]"], desc: [":w 写入；:wq 保存并退出；:q! 强制退出；:wq! 强制写入", "i 进入插入模式，Esc 返回普通模式"] },
+  nvim: { name: "Neovim，Vim 的现代重构版", synopsis: ["nvim [options] [file...]"], desc: ["与 vim 用法一致"] },
+  nano: { name: "Nano 小型文本编辑器", synopsis: ["nano [options] [file...]"], desc: ["Ctrl+O 写入，Ctrl+X 退出"] },
+  vi: { name: "Vi 文本编辑器", synopsis: ["vi [options] [file...]"], desc: ["vim 的经典别名"] },
+  ls: { name: "列出目录内容", synopsis: ["ls [options] [path...]"], desc: ["-a 显示隐藏文件，-l 长格式"] },
+  cat: { name: "连接并输出文件内容", synopsis: ["cat [options] [file...]"], desc: ["逐行输出文件内容"] },
+  bat: { name: "带行号与高亮的 cat", synopsis: ["bat [options] [file...]"], desc: ["输出带行号的文本内容"] },
+  rm: { name: "删除文件或目录", synopsis: ["rm [options] file..."], desc: ["-r 递归删除目录，-f 忽略不存在的文件，-d 删除空目录"] },
+  mkdir: { name: "创建目录", synopsis: ["mkdir [options] directory..."], desc: ["-p 递归创建父目录"] },
+  touch: { name: "创建空文件或更新时间戳", synopsis: ["touch [options] file..."], desc: ["文件不存在时创建空文件"] },
+  mount: { name: "挂载文件系统", synopsis: ["mount [options] [device|label] [dir]"], desc: ["无参数时列出已挂载文件系统"] },
+  umount: { name: "卸载文件系统", synopsis: ["umount [options] dir"], desc: [] },
+  blkid: { name: "查看块设备的 UUID 与文件系统类型", synopsis: ["blkid [options] [device]"], desc: [] },
+  df: { name: "报告文件系统磁盘空间使用", synopsis: ["df [options]"], desc: [] },
+  lsblk: { name: "列出块设备", synopsis: ["lsblk [options]"], desc: [] },
+  chmod: { name: "修改文件权限", synopsis: ["chmod [options] mode file..."], desc: ["归档区为只读文件系统，拒绝写入"] },
+  chown: { name: "修改文件所有者", synopsis: ["chown [options] owner file..."], desc: [] },
+  cd: { name: "切换当前目录", synopsis: ["cd [dir]"], desc: [] },
+  pwd: { name: "显示当前目录", synopsis: ["pwd"], desc: [] },
+  grep: { name: "输出匹配模式的行", synopsis: ["grep [options] pattern [file...]"], desc: ["-i 忽略大小写，-n 显示行号，-v 反向匹配，-r 递归"] },
+  find: { name: "在目录树中查找文件", synopsis: ["find [path] [options]"], desc: ["-name 按名称匹配"] },
+};
+const sleepMs = (ms) => new Promise((res) => setTimeout(res, ms));
+async function npkmCandy(r, width) {
+  const total = Math.max(20, width || 36);
+  for (let i = 0; i <= total; i += 1) {
+    const bar = "-".repeat(i) + "C" + " ".repeat(total - i);
+    r.print("\r " + bar + " " + Math.round((i / total) * 100) + "%");
+    await sleepMs(45);
+  }
+  r.println("");
+}
+async function runNpkm(e, args) {
   const r = e.editor;
   const flag = args.find((a) => a.startsWith("-")) || "";
   const target = args.filter((a) => !a.startsWith("-"))[0];
+  const noconfirm = args.includes("--noconfirm");
   if (flag.startsWith("-Syu") || flag.startsWith("-Syyu")) {
     r.println(":: Synchronizing package databases...");
     r.println(" core is up to date");
@@ -1213,8 +1681,8 @@ function runPacman(e, args) {
     const term = target || "";
     const hits = PACKAGES_AVAIL.filter((p) => p.includes(term));
     for (const p of hits.slice(0, 6)) {
-      r.println(`extra/${p} 1.2.0-1 [installed]`);
-      r.println(`    ${p} — NoriOS 软件包`);
+      r.println("extra/" + p + " 1.2.0-1 [installed]");
+      r.println("    " + p + " — NoriOS 软件包");
     }
     if (hits.length === 0) r.println("error: no targets found");
     return;
@@ -1224,13 +1692,13 @@ function runPacman(e, args) {
       r.println("error: no targets specified (use -h for help)");
       return;
     }
-    r.println(`Repository      : extra`);
-    r.println(`Name            : ${target}`);
-    r.println(`Version         : 1.2.0-1`);
-    r.println(`Description     : ${target} — NoriOS 软件包`);
-    r.println(`Architecture    : x86_64`);
-    r.println(`Download Size   : 4.82 MiB`);
-    r.println(`Installed Size  : 18.42 MiB`);
+    r.println("Repository      : extra");
+    r.println("Name            : " + target);
+    r.println("Version         : 1.2.0-1");
+    r.println("Description     : " + target + " — NoriOS 软件包");
+    r.println("Architecture    : x86_64");
+    r.println("Download Size   : 4.82 MiB");
+    r.println("Installed Size  : 18.42 MiB");
     return;
   }
   if (flag.startsWith("-S")) {
@@ -1246,9 +1714,19 @@ function runPacman(e, args) {
     r.println("Total Download Size:   4.82 MiB");
     r.println("Total Installed Size:  18.42 MiB");
     r.println("");
-    r.println(":: Proceed with installation? [Y/n] y");
+    let proceed = true;
+    if (noconfirm) r.println(":: Proceed with installation? [Y/n] y");
+    else {
+      const ans = (await r.read(":: Proceed with installation? [Y/n] ")).trim().toLowerCase();
+      proceed = !(ans === "n" || ans === "no");
+    }
+    if (!proceed) {
+      r.println(":: 已取消安装。");
+      return;
+    }
     r.println(":: Retrieving packages...");
-    r.println(`${target}-1.2.0-1-x86_64 downloading...`);
+    r.println(target + "-1.2.0-1-x86_64 downloading...");
+    if (npkmILoveCandy(e)) await npkmCandy(r, 36);
     r.println("checking keys in keyring...");
     r.println("checking package integrity...");
     r.println("loading package files...");
@@ -1260,10 +1738,10 @@ function runPacman(e, args) {
   if (flag.startsWith("-Q")) {
     if (flag === "-Qs" || flag === "-Q") {
       const list = flag === "-Qs" && target ? PACKAGES_INSTALLED.filter((p) => p.includes(target)) : PACKAGES_INSTALLED;
-      for (const p of list) r.println(`${p} 1.2.0-1`);
+      for (const p of list) r.println(p + " 1.2.0-1");
       return;
     }
-    if (target) r.println(`${target} 1.2.0-1`);
+    if (target) r.println(target + " 1.2.0-1");
     return;
   }
   if (flag.startsWith("-R")) {
@@ -1279,17 +1757,25 @@ function runPacman(e, args) {
     r.println("");
     r.println("Total Removed Size:  18.42 MiB");
     r.println("");
-    r.println(":: Do you want to remove these packages? [Y/n] y");
+    let proceed = true;
+    if (!noconfirm) {
+      const ans = (await r.read(":: Do you want to remove these packages? [Y/n] ")).trim().toLowerCase();
+      proceed = !(ans === "n" || ans === "no");
+    } else r.println(":: Do you want to remove these packages? [Y/n] y");
+    if (!proceed) {
+      r.println(":: 已取消卸载。");
+      return;
+    }
     r.println(":: Processing package changes...");
     r.println("removing " + target + "...");
     return;
   }
-  r.println("usage: pacman <operation> [...operation targets...]");
+  r.println("usage: npkm <operation> [...operation targets...]");
   r.println("operations:");
-  r.println("    pacman {-S --sync} [options] [package(s)]");
-  r.println("    pacman {-Q --query} [options] [package(s)]");
-  r.println("    pacman {-R --remove} [options] [package(s)]");
-  r.println("use 'pacman -h' for more information");
+  r.println("    npkm {-S --sync} [options] [package(s)]");
+  r.println("    npkm {-Q --query} [options] [package(s)]");
+  r.println("    npkm {-R --remove} [options] [package(s)]");
+  r.println("use npkm -h for more information");
 }
 async function toyCommand(e, cmd, args) {
   const r = e.editor;
@@ -1308,7 +1794,8 @@ async function toyCommand(e, cmd, args) {
       r.println(cwd);
       return true;
     case "id":
-      r.println(`uid=1000(${user}) gid=1000(${user}) groups=1000(${user}),998(wheel)`);
+      if (e.elevated || user === "root") r.println("uid=0(root) gid=0(root) groups=0(root)");
+      else r.println(`uid=1000(${user}) gid=1000(${user}) groups=1000(${user}),998(wheel)`);
       return true;
     case "uname": {
       const flag = args.find((a) => a.startsWith("-")) || "";
@@ -1338,11 +1825,15 @@ async function toyCommand(e, cmd, args) {
       r.println(`Mem:          ${TOY.memGi}Gi        62Gi       148Gi       1.2Gi        45Gi       174Gi`);
       r.println("Swap:             8Gi          0B         8Gi");
       return true;
-    case "df":
+    case "df": {
+      const qfr = !!(e.getQfrInstalled && e.getQfrInstalled());
       r.println("Filesystem      Size  Used Avail Use% Mounted on");
-      r.println(`/dev/nvme0n1p2  ${TOY.diskTiB}T   21T   46T  32% /`);
+      r.println("/dev/nvme0n1p2  " + TOY.diskTiB + "T   21T   46T  32% /");
+      r.println("/dev/nvme0n1p2  " + TOY.diskTiB + "T   21T   46T  32% /home");
       r.println("/dev/nvme0n1p1  512M  320M  192M  63% /boot");
+      if (qfr) r.println("RSRCH-COLD-VOL   64T   41T   23T  64% /mnt/RSRCH-COLD-VOL");
       return true;
+    }
     case "ps": {
       r.println("USER       PID %CPU %MEM    VSZ   RSS TTY      STAT START   TIME COMMAND");
       const rows = [
@@ -1368,8 +1859,8 @@ async function toyCommand(e, cmd, args) {
     case "journalctl":
       runJournalctl(e, args);
       return true;
-    case "pacman":
-      runPacman(e, args);
+    case "npkm":
+      await runNpkm(e, args);
       return true;
     case "ip": {
       const sub = args[0] || "addr";
@@ -1403,16 +1894,19 @@ async function toyCommand(e, cmd, args) {
       r.println("rtt min/avg/max/mdev = 12.4/13.1/14.0/0.6 ms");
       return true;
     }
-    case "lsblk":
-      r.println(
-        [
-          "NAME        MAJ:MIN RM   SIZE RO TYPE MOUNTPOINTS",
-          "nvme0n1     259:0    0  68.0T  0 disk",
-          "├─nvme0n1p1 259:1    0   512M  0 part /boot",
-          "└─nvme0n1p2 259:2    0  68.0T  0 part /",
-        ].join("\n"),
-      );
+    case "lsblk": {
+      const qfr = !!(e.getQfrInstalled && e.getQfrInstalled());
+      const lines = [
+        "NAME        MAJ:MIN RM   SIZE RO TYPE MOUNTPOINTS",
+        "nvme0n1     259:0    0  68.0T  0 disk",
+        "├─nvme0n1p1 259:1    0   512M  0 part /boot",
+        "└─nvme0n1p2 259:2    0  68.0T  0 part /home",
+        "nvme1n1     259:3    0  64.0T  0 disk",
+      ];
+      lines.push(qfr ? "└─nvme1n1p1 259:4    0  64.0T  0 part /mnt/RSRCH-COLD-VOL" : "└─nvme1n1p1 259:4    0  64.0T  0 part");
+      r.println(lines.join("\n"));
       return true;
+    }
     case "lscpu":
       r.println(
         [
@@ -1431,14 +1925,14 @@ async function toyCommand(e, cmd, args) {
           "    CPU max MHz:          4500.0000",
           "    Virtualization:       AMD-V",
           "Caches (sum of all):",
-          "  L1d:                    8 MiB (256 instances)",
-          "  L2:                     128 MiB (256 instances)",
-          "  L3:                     512 MiB (16 instances)",
+          "  L1d:                    16 GiB (256 instances)",
+          "  L2:                     128 GiB (256 instances)",
+          "  L3:                     512 GiB (16 instances)",
         ].join("\n"),
       );
       return true;
     case "history": {
-      const items = ["ls", "cd /", "cat /etc/os-release", "uname -a", "free -h", "df -h", "systemctl status nori-backend", "journalctl -u nori-backend -n 20", "pacman -Syu", "nori-backend --status"];
+      const items = ["ls", "cd /", "cat /etc/os-release", "uname -a", "free -h", "df -h", "systemctl status nori-backend", "journalctl -u nori-backend -n 20", "npkm -Syu", "nori-backend --status"];
       items.forEach((c, i) => r.println(`${String(i + 1).padStart(5)}  ${c}`));
       return true;
     }
@@ -1471,15 +1965,21 @@ async function toyCommand(e, cmd, args) {
         l(e, "What manual page do you want?");
         return true;
       }
-      r.println(`${target.toUpperCase()}(1)                       User Commands                       ${target.toUpperCase()}(1)`);
+      const page = MANPAGES[target];
+      if (!page) {
+        r.println("No manual entry for " + target);
+        return true;
+      }
+      r.println(target.toUpperCase() + "(1)                       User Commands                       " + target.toUpperCase() + "(1)");
       r.println("");
       r.println("NAME");
-      r.println(`       ${target} - NoriOS 用户命令（视觉模拟）`);
+      r.println("       " + target + " - " + page.name);
       r.println("");
       r.println("SYNOPSIS");
-      r.println(`       ${target} [OPTION]...`);
+      for (const line of page.synopsis) r.println("       " + line);
       r.println("");
-      r.println("       （模拟手册页：此处不提供真实手册内容）");
+      r.println("DESCRIPTION");
+      for (const line of page.desc) r.println("       " + line);
       return true;
     }
     case "fastfetch": {
@@ -1505,7 +2005,7 @@ async function toyCommand(e, cmd, args) {
         "Host: Nori Compute Engine v2",
         `Kernel: ${TOY.kernel}`,
         "Uptime: 12 days, 4 hours, 31 mins",
-        "Packages: 1337 (pacman)",
+        "Packages: 1337 (npkm)",
         "Shell: fish 4.0.2",
         "Resolution: 3840x2160",
         "DE: Nori Plasma 6.5",
@@ -1528,9 +2028,9 @@ async function toyCommand(e, cmd, args) {
     case "poweroff":
       if (!e.elevated) {
         r.println(`Failed to ${cmd}: Interactive authentication required.`);
-        r.println("（需要 sudo 提权；视觉模拟，不会真的重启）");
+        r.println("（需要 root 权限）");
       } else {
-        r.println(`${cmd}: 视觉模拟：已向系统发送 ${cmd} 指令（不会真的重启）。`);
+        r.println(cmd + ": 已请求 systemd 执行 " + cmd + " 目标。");
       }
       return true;
     case "logout":
@@ -1566,10 +2066,499 @@ async function sudoCommand(e, a) {
   }
 }
 async function suCommand(e, a) {
-  const target = a.find((x) => !x.startsWith("-")) || "root";
-  e.elevated = true;
-  e.elevatedUser = target;
-  e.editor.println(`切换到 ${target}（视觉模拟）。输入 exit 返回。`);
+  const r = e.editor;
+  const ident = e.identity || cachedIdentity;
+  const whoBefore = e.elevated ? e.elevatedUser || "root" : ident.user;
+  let login = false;
+  let cmdStr = null;
+  let target = null;
+  let endOpts = false;
+  for (let i = 0; i < a.length; i += 1) {
+    const x = a[i];
+    if (!endOpts && x === "--") { endOpts = true; continue; }
+    if (!endOpts && (x === "-" || x === "-l" || x === "--login")) { login = true; continue; }
+    if (!endOpts && x === "-c") { cmdStr = a[i + 1] !== undefined ? a[i + 1] : ""; i += 1; continue; }
+    if (!endOpts && x.indexOf("--command=") === 0) { cmdStr = x.slice(10); continue; }
+    if (!endOpts && (x === "-s" || x === "--shell" || x === "-g" || x === "--group" || x === "-G" || x === "-w")) { i += 1; continue; }
+    if (!endOpts && (x === "-m" || x === "-p" || x === "--preserve-environment")) continue;
+    if (!endOpts && (x === "-h" || x === "--help")) {
+      r.println("用法：su [选项] [-] [用户|UID [参数...]]");
+      r.println("");
+      r.println("选项：");
+      r.println("  -c, --command <命令>            以目标用户执行命令");
+      r.println("  -l, --login                     以登录 shell 启动");
+      r.println("  -m, -p, --preserve-environment  保留环境变量");
+      r.println("  -s, --shell <shell>             指定 shell");
+      r.println("  -, --                           结束选项");
+      return;
+    }
+    if (!endOpts && (x === "-V" || x === "--version")) { r.println("su (util-linux) 2.40.2"); return; }
+    if (!endOpts && x.length > 1 && x.charAt(0) === "-") {
+      if (x.indexOf("--") === 0) { r.println("su: 无法识别的选项 " + x); return; }
+      r.println("su: 无效选项 -- " + String.fromCharCode(39) + x.charAt(1) + String.fromCharCode(39));
+      return;
+    }
+    if (!target) target = x;
+  }
+  const spec = target || "root";
+  let acct = null;
+  if (spec === "root" || spec === "0") acct = { name: "root", home: "/root" };
+  else if (spec === ident.user || spec === "1000") acct = { name: ident.user, home: "/home/" + ident.user };
+  if (!acct) { l(e, "su: 用户 " + spec + " 不存在"); return; }
+  if (acct.name === whoBefore && !login && !cmdStr) {
+    r.println("您已经以 " + acct.name + " 身份运行。");
+    return;
+  }
+  const prev = { elevated: e.elevated, elevatedUser: e.elevatedUser, localCwd: e.localCwd };
+  const apply = () => {
+    e.elevated = acct.name === "root";
+    e.elevatedUser = acct.name;
+    if (login) e.localCwd = acct.home;
+  };
+  if (cmdStr) {
+    apply();
+    if (cmdStr.trim()) await Fe(e, cmdStr);
+    e.elevated = prev.elevated;
+    e.elevatedUser = prev.elevatedUser;
+    e.localCwd = prev.localCwd;
+    return;
+  }
+  apply();
+  e._suReturn = prev;
+  r.println("已切换为 " + acct.name + "。输入 exit 返回。");
+}
+function needBinding(e, cmd) {
+  const b = e.getBinding();
+  if (!b) {
+    l(e, e.t("terminal.notReady", { cmd }));
+    return null;
+  }
+  return b;
+}
+async function viewCommand(e, cmd, args) {
+  const { editor: r } = e;
+  let n = cmd === "head" || cmd === "tail" ? 10 : 0;
+  const files = [];
+  for (let i = 0; i < args.length; i += 1) {
+    const a = args[i];
+    if (a === "-n") { n = parseInt(args[i + 1] || "10", 10); i += 1; continue; }
+    if (/^-d+$/.test(a)) { n = parseInt(a.slice(1), 10); continue; }
+    if (a.startsWith("-")) continue;
+    files.push(a);
+  }
+  const target = files[0];
+  if (!target) { l(e, "usage: " + cmd + " <file>"); return true; }
+  const b = needBinding(e, cmd); if (!b) return true;
+  const ctx = $(e, b, cmd); if (!ctx) return true;
+  const abs = B(ctx.cwd, target);
+  const rd = await ctx.fs.readText(abs);
+  if (!rd.ok) { l(e, cmd + ": " + abs + ": " + (rd.error || "没有那个文件或目录")); return true; }
+  let lines = rd.text.split("\n");
+  if ((cmd === "head" || cmd === "tail") && n > 0) lines = cmd === "head" ? lines.slice(0, n) : lines.slice(-n);
+  for (let i = 0; i < lines.length; i += 1) {
+    if (cmd === "bat") r.println(ANSI.reset + String(i + 1).padStart(5) + "  " + ANSI.reset + lines[i]);
+    else r.println(lines[i]);
+  }
+  return true;
+}
+async function wcCommand(e, args) {
+  const { editor: r } = e;
+  const target = args.find((a) => !a.startsWith("-"));
+  if (!target) { l(e, "usage: wc <file>"); return true; }
+  const b = needBinding(e, "wc"); if (!b) return true;
+  const ctx = $(e, b, "wc"); if (!ctx) return true;
+  const abs = B(ctx.cwd, target);
+  const rd = await ctx.fs.readText(abs);
+  if (!rd.ok) { l(e, "wc: " + abs + ": " + (rd.error || "没有那个文件或目录")); return true; }
+  const lines = rd.text.split("\n").length;
+  const words = rd.text.trim() ? rd.text.trim().split(/\s+/).length : 0;
+  r.println(String(lines).padStart(7) + String(words).padStart(8) + String(rd.text.length).padStart(8) + " " + abs);
+  return true;
+}
+async function grepCommand(e, args) {
+  const { editor: r } = e;
+  let icase = false, num = false, inv = false;
+  const files = [];
+  for (const a of args) {
+    if (a === "-n") num = true;
+    else if (a === "-i") icase = true;
+    else if (a === "-v") inv = true;
+    else if (a.startsWith("-")) {}
+    else files.push(a);
+  }
+  const pat = files.shift();
+  if (!pat) { l(e, "usage: grep [options] pattern [file...]"); return true; }
+  let re;
+  try { re = new RegExp(pat, icase ? "i" : ""); } catch { l(e, "grep: 正则表达式无效"); return true; }
+  const b = needBinding(e, "grep"); if (!b) return true;
+  const ctx = $(e, b, "grep"); if (!ctx) return true;
+  if (files.length === 0) files.push(".");
+  for (const f of files) {
+    const abs = B(ctx.cwd, f);
+    const rd = await ctx.fs.readText(abs);
+    if (!rd.ok) { l(e, "grep: " + abs + ": " + (rd.error || "没有那个文件或目录")); continue; }
+    rd.text.split("\n").forEach((line, i) => {
+      const hit = re.test(line);
+      if (hit !== inv) r.println((files.length > 1 ? abs + ":" : "") + (num ? (i + 1) + ":" : "") + line);
+    });
+  }
+  return true;
+}
+async function findCommand(e, args) {
+  const { editor: r } = e;
+  let start = ".";
+  let name = null;
+  for (let i = 0; i < args.length; i += 1) {
+    const a = args[i];
+    if (a === "-name") { name = args[i + 1] || ""; i += 1; continue; }
+    if (a.startsWith("-")) continue;
+    start = a;
+  }
+  const b = needBinding(e, "find"); if (!b) return true;
+  const ctx = $(e, b, "find"); if (!ctx) return true;
+  const root = B(ctx.cwd, start);
+  const st = await ctx.fs.stat(root);
+  if (!st.ok) { l(e, "find: " + root + ": " + (st.error || "没有那个文件或目录")); return true; }
+  let re = null;
+  if (name) {
+    const glob = name.replace(/[.+^${}()|[]\]/g, "\$&").replace(/\*/g, ".*").replace(/\?/g, ".");
+    re = new RegExp("^" + glob + "$");
+  }
+  const walk = async (abs) => {
+    const ls = await ctx.fs.list(abs);
+    if (!ls.ok) return;
+    for (const ent of ls.entries) {
+      const child = abs === "/" ? "/" + ent.name : abs + "/" + ent.name;
+      if (!re || re.test(ent.name)) r.println(child);
+      if (ent.kind === "dir") await walk(child);
+    }
+  };
+  if (!re || re.test(root.split("/").filter(Boolean).pop() || "/")) r.println(root);
+  await walk(root);
+  return true;
+}
+async function treeCommand(e, args) {
+  const { editor: r } = e;
+  const start = args.find((a) => !a.startsWith("-")) || ".";
+  const b = needBinding(e, "tree"); if (!b) return true;
+  const ctx = $(e, b, "tree"); if (!ctx) return true;
+  const abs = B(ctx.cwd, start);
+  let dirs = 0, files = 0;
+  const walk = async (p, prefix) => {
+    const ls = await ctx.fs.list(p);
+    if (!ls.ok) return;
+    const ents = ls.entries;
+    for (let i = 0; i < ents.length; i += 1) {
+      const ent = ents[i];
+      const last = i === ents.length - 1;
+      r.println(prefix + (last ? "└── " : "├── ") + ent.name + (ent.kind === "dir" ? "/" : ""));
+      if (ent.kind === "dir") { dirs += 1; await walk(p === "/" ? "/" + ent.name : p + "/" + ent.name, prefix + (last ? "    " : "│   ")); }
+      else files += 1;
+    }
+  };
+  r.println(abs);
+  await walk(abs, "");
+  r.println("");
+  r.println(dirs + " directories, " + files + " files");
+  return true;
+}
+async function duCommand(e, args) {
+  const { editor: r } = e;
+  const start = args.find((a) => !a.startsWith("-")) || ".";
+  const b = needBinding(e, "du"); if (!b) return true;
+  const ctx = $(e, b, "du"); if (!ctx) return true;
+  const abs = B(ctx.cwd, start);
+  let total = 0;
+  const walk = async (p) => {
+    const ls = await ctx.fs.list(p);
+    if (!ls.ok) return;
+    for (const ent of ls.entries) {
+      if (ent.kind === "dir") await walk(p === "/" ? "/" + ent.name : p + "/" + ent.name);
+      else total += ent.bytes || 0;
+    }
+  };
+  const st = await ctx.fs.stat(abs);
+  if (!st.ok) { l(e, "du: " + abs + ": " + (st.error || "没有那个文件或目录")); return true; }
+  if (st.kind === "dir") await walk(abs);
+  else total = vfsNodeBytes(st.node);
+  r.println(humanSize(total) + "	" + abs);
+  return true;
+}
+async function statCommand(e, args) {
+  const { editor: r } = e;
+  const target = args.find((a) => !a.startsWith("-"));
+  if (!target) { l(e, "usage: stat <file>"); return true; }
+  const b = needBinding(e, "stat"); if (!b) return true;
+  const ctx = $(e, b, "stat"); if (!ctx) return true;
+  const abs = B(ctx.cwd, target);
+  const a = await ctx.fs.stat(abs);
+  if (!a.ok) { l(e, "stat: " + abs + ": " + (a.error || "没有那个文件或目录")); return true; }
+  const isDir = a.kind === "dir";
+  r.println("  File: " + abs);
+  r.println("  Size: " + (isDir ? 4096 : vfsNodeBytes(a.node)) + "	Type: " + (isDir ? "directory" : a.node.exec ? "executable" : "regular file"));
+  r.println("Owner: " + ((a.node && a.node.owner) || "root"));
+  r.println("Access: " + (isDir ? "drwxr-xr-x" : a.node.exec ? "-rwxr-xr-x" : "-rw-r--r--"));
+  if (a.locked) r.println("Locked: 文件尚未解密");
+  return true;
+}
+async function fileTypeCommand(e, args) {
+  const { editor: r } = e;
+  const target = args.find((a) => !a.startsWith("-"));
+  if (!target) { l(e, "usage: file <file>"); return true; }
+  const b = needBinding(e, "file"); if (!b) return true;
+  const ctx = $(e, b, "file"); if (!ctx) return true;
+  const abs = B(ctx.cwd, target);
+  const st = await ctx.fs.stat(abs);
+  if (!st.ok) { l(e, "file: " + abs + ": " + (st.error || "没有那个文件或目录")); return true; }
+  let desc;
+  if (st.kind === "dir") desc = "directory";
+  else if (st.locked) desc = "data (文件尚未解密)";
+  else if (st.node.virtual) desc = "UTF-8 text";
+  else if (st.node.file && st.node.file.kind === "text") desc = "UTF-8 text";
+  else desc = "binary data（请用 open 打开）";
+  r.println(abs + ": " + desc);
+  return true;
+}
+async function rmCommand(e, cmd, args) {
+  const { editor: r } = e;
+  const flags = args.filter((a) => a.startsWith("-")).join("");
+  const recursive = flags.includes("r") || flags.includes("R");
+  const force = flags.includes("f");
+  const rmdir = cmd === "rmdir";
+  const targets = args.filter((a) => !a.startsWith("-"));
+  if (targets.length === 0) { l(e, "usage: " + cmd + " [options] file..."); return true; }
+  const b = needBinding(e, cmd); if (!b) return true;
+  const ctx = $(e, b, cmd); if (!ctx) return true;
+  for (const t of targets) {
+    const abs = B(ctx.cwd, t);
+    const res = await ctx.fs.remove(abs, { recursive: rmdir ? false : recursive, force, rmdir });
+    if (!res.ok) l(e, cmd + ": " + abs + ": " + res.error);
+  }
+  return true;
+}
+async function mkdirCommand(e, args) {
+  const { editor: r } = e;
+  const rec = args.includes("-p");
+  const targets = args.filter((a) => !a.startsWith("-"));
+  if (targets.length === 0) { l(e, "usage: mkdir [options] directory..."); return true; }
+  const b = needBinding(e, "mkdir"); if (!b) return true;
+  const ctx = $(e, b, "mkdir"); if (!ctx) return true;
+  for (const t of targets) {
+    const abs = B(ctx.cwd, t);
+    const res = await ctx.fs.mkdir(abs, rec);
+    if (!res.ok) l(e, "mkdir: " + abs + ": " + res.error);
+  }
+  return true;
+}
+async function touchCommand(e, args) {
+  const { editor: r } = e;
+  const targets = args.filter((a) => !a.startsWith("-"));
+  if (targets.length === 0) { l(e, "usage: touch [options] file..."); return true; }
+  const b = needBinding(e, "touch"); if (!b) return true;
+  const ctx = $(e, b, "touch"); if (!ctx) return true;
+  for (const t of targets) {
+    const abs = B(ctx.cwd, t);
+    const res = await ctx.fs.touch(abs);
+    if (!res.ok) l(e, "touch: " + abs + ": " + res.error);
+  }
+  return true;
+}
+async function cpCommand(e, cmd, args) {
+  const { editor: r } = e;
+  const rec = args.includes("-r") || args.includes("-R");
+  const targets = args.filter((a) => !a.startsWith("-"));
+  if (targets.length < 2) { l(e, "usage: " + cmd + " [options] src dst"); return true; }
+  const src = targets[0], dst = targets[1];
+  const b = needBinding(e, cmd); if (!b) return true;
+  const ctx = $(e, b, cmd); if (!ctx) return true;
+  const sa = B(ctx.cwd, src), da = B(ctx.cwd, dst);
+  const res = await ctx.fs.copy(sa, da, rec);
+  if (!res.ok) { l(e, cmd + ": " + sa + " -> " + da + ": " + res.error); return true; }
+  if (cmd === "mv") {
+    const rm = await ctx.fs.remove(sa, { recursive: true, force: false });
+    if (!rm.ok) l(e, "mv: " + sa + ": " + rm.error);
+  }
+  return true;
+}
+async function chmodCommand(e, cmd, args) {
+  const { editor: r } = e;
+  const targets = args.filter((a) => !a.startsWith("-"));
+  if (targets.length < 2) { l(e, "usage: " + cmd + " owner file..."); return true; }
+  const files = cmd === "chmod" ? targets.slice(1) : targets.slice(1);
+  const b = needBinding(e, cmd); if (!b) return true;
+  const ctx = $(e, b, cmd); if (!ctx) return true;
+  for (const f of files) {
+    const abs = B(ctx.cwd, f);
+    const st = await ctx.fs.stat(abs);
+    if (!st.ok) { l(e, cmd + ": " + abs + ": " + (st.error || "没有那个文件或目录")); continue; }
+    const perm = vfsWritePerm(e, abs, st.node);
+    if (perm) l(e, cmd + ": " + abs + ": " + perm);
+  }
+  return true;
+}
+async function mountCommand(e, args) {
+  const { editor: r } = e;
+  const qfr = !!(e.getQfrInstalled && e.getQfrInstalled());
+  const lines = [
+    "/dev/nvme0n1p2 on / type btrfs (rw,relatime,subvol=/@,compress=zstd:3)",
+    "/dev/nvme0n1p2 on /home type btrfs (rw,relatime,subvol=/@home,compress=zstd:3)",
+    "/dev/nvme0n1p1 on /boot type vfat (rw,relatime,fmask=0022,dmask=0022)",
+  ];
+  if (qfr) lines.push("RSRCH-COLD-VOL on /mnt/RSRCH-COLD-VOL type qsfs (ro,relatime) (Quantum Secure File System)");
+  const targets = args.filter((a) => !a.startsWith("-"));
+  if (targets.length === 0) { for (const x of lines) r.println(x); return true; }
+  const dir = targets[targets.length - 1];
+  const abs = B(e.localCwd, dir);
+  if (abs === ARCHIVE_MOUNT) {
+    if (!qfr) l(e, "mount: " + abs + ": " + UNKNOWN_FS_ERROR);
+    else r.println("mount: " + abs + " 已挂载（qsfs，只读）。");
+    return true;
+  }
+  l(e, "mount: " + abs + ": 没有那个设备或挂载点");
+  return true;
+}
+async function umountCommand(e, args) {
+  const { editor: r } = e;
+  const target = args.find((a) => !a.startsWith("-"));
+  if (!target) { l(e, "usage: umount [options] dir"); return true; }
+  const abs = B(e.localCwd, target);
+  if (abs === ARCHIVE_MOUNT) { l(e, "umount: " + abs + ": target is busy."); return true; }
+  l(e, "umount: " + abs + ": not mounted.");
+  return true;
+}
+async function blkidCommand(e, args) {
+  const { editor: r } = e;
+  const qfr = !!(e.getQfrInstalled && e.getQfrInstalled());
+  r.println("/dev/nvme0n1p1: LABEL_FATBOOT=\"NORI-BOOT\" UUID=\"3C6A-92F1\" TYPE=\"vfat\"");
+  r.println("/dev/nvme0n1p2: UUID=\"9f1d0a2c-4e7b-4c11-a0d3-8b5e2f6a7c31\" TYPE=\"btrfs\"");
+  if (qfr) r.println("/dev/nvme1n1p1: LABEL=\"RSRCH-COLD-VOL\" UUID=\"7b1e0c94-2a6f-4d84-9d2a-51c3f0a6e8b7\" TYPE=\"qsfs\"");
+  else r.println("/dev/nvme1n1p1: LABEL=\"RSRCH-COLD-VOL\" UUID=\"7b1e0c94-2a6f-4d84-9d2a-51c3f0a6e8b7\" TYPE=\"unknown\"");
+  return true;
+}async function editorCommand(e, cmd, args) {
+  const { editor: r } = e;
+  const target = args.find((a) => !a.startsWith("-"));
+  if (!target) { l(e, "usage: " + cmd + " <file>"); return true; }
+  const b = needBinding(e, cmd); if (!b) return true;
+  const ctx = $(e, b, cmd); if (!ctx) return true;
+  const abs = B(ctx.cwd, target);
+  const fs = ctx.fs;
+  let lines = [];
+  const st = await fs.stat(abs);
+  if (st.ok) {
+    if (st.kind === "dir") { l(e, cmd + ": " + abs + ": 是一个目录"); return true; }
+    if (st.locked) { l(e, cmd + ": " + abs + ": " + READ_DENIED_MSG); return true; }
+    const rd = await fs.readText(abs);
+    if (!rd.ok) { l(e, cmd + ": " + abs + ": " + (rd.error || "无法打开")); return true; }
+    lines = rd.text.length ? rd.text.split("\n") : [];
+  }
+  if (cmd === "nano") await runNano(e, r, abs, lines, fs);
+  else await runVim(e, r, abs, lines, fs);
+  return true;
+}
+async function runVim(e, r, abs, lines, fs) {
+  let buf = [...lines];
+  let dirty = false;
+  let pending = null;
+  r.onSpecialKey = (k) => {
+    pending = k;
+    if (r.active) r.active.resolve("");
+  };
+  const name = abs.split("/").filter(Boolean).pop() || abs;
+  const draw = () => {
+    for (let i = 0; i < buf.length; i += 1) r.println(String(i + 1).padStart(3) + " " + buf[i]);
+    if (buf.length === 0) r.println("~");
+    r.println(String.fromCharCode(34) + name + String.fromCharCode(34) + " " + buf.length + "L, " + buf.join("\n").length + "C");
+  };
+  const save = async () => {
+    const res = await fs.writeText(abs, buf.join("\n"));
+    if (res.ok) { dirty = false; r.println(String.fromCharCode(34) + name + String.fromCharCode(34) + " 已写入 " + buf.length + "L"); return true; }
+    r.println("E212: 无法打开或写入文件 " + String.fromCharCode(39) + abs + String.fromCharCode(39) + ": " + res.error);
+    return false;
+  };
+  draw();
+  for (;;) {
+    if (pending === "save") { pending = null; await save(); draw(); continue; }
+    if (pending === "exit") {
+      pending = null;
+      if (dirty) { r.println("E37: 有未保存的修改 (加 ! 强制退出)"); continue; }
+      break;
+    }
+    const cmd = (await r.read(":")).trim();
+    if (cmd === "q") { if (dirty) { r.println("E37: 有未保存的修改 (加 ! 强制退出)"); continue; } break; }
+    if (cmd === "q!") break;
+    if (cmd === "w") { await save(); continue; }
+    if (cmd === "wq" || cmd === "wq!" || cmd === "x" || cmd === "xit" || cmd === "exit") {
+      if (await save()) break;
+      continue;
+    }
+    if (cmd === "i" || cmd === "a" || cmd === "o" || cmd === "O") {
+      r.println("-- 插入模式 --（单独一行 . 结束插入）");
+      const ins = [];
+      for (;;) {
+        const t = await r.read("> ");
+        if (t === ".") break;
+        ins.push(t);
+      }
+      if (ins.length > 0) {
+        if (cmd === "a" || cmd === "o") buf = buf.concat(ins);
+        else buf = ins.concat(buf);
+        dirty = true;
+      }
+      r.println("-- 普通模式 --");
+      draw();
+      continue;
+    }
+    if (cmd === "") continue;
+    r.println("E492: 不是编辑器命令: " + cmd);
+  }
+  r.onSpecialKey = null;
+}
+async function runNano(e, r, abs, lines, fs) {
+  const name = abs.split("/").filter(Boolean).pop() || abs;
+  let buf = [...lines];
+  r.println("");
+  r.println("  GNU nano 8.0                          " + name);
+  for (let i = 0; i < buf.length; i += 1) r.println(String(i + 1).padStart(3) + "  " + buf[i]);
+  r.println("");
+  r.println("逐行输入新内容（单独一行 . 结束；直接 . 则保持原内容）");
+  const ins = [];
+  for (;;) {
+    const t = await r.read("> ");
+    if (t === ".") break;
+    ins.push(t);
+  }
+  if (ins.length > 0) buf = ins;
+  r.println("");
+  const ans = (await r.read("保存并退出? (y/n) ")).trim().toLowerCase();
+  if (ans === "y" || ans === "yes" || ans === "") {
+    const res = await fs.writeText(abs, buf.join("\n"));
+    if (res.ok) r.println(String.fromCharCode(34) + name + String.fromCharCode(34) + " 已写入 " + buf.length + "L");
+    else r.println("无法写入文件 " + abs + ": " + res.error);
+  } else {
+    r.println("已取消。");
+  }
+}
+async function fileCommand(e, cmd, args) {
+  switch (cmd) {
+    case "bat": case "less": case "more": case "head": case "tail": return viewCommand(e, cmd, args);
+    case "wc": return wcCommand(e, args);
+    case "grep": return grepCommand(e, args);
+    case "find": return findCommand(e, args);
+    case "tree": return treeCommand(e, args);
+    case "du": return duCommand(e, args);
+    case "stat": return statCommand(e, args);
+    case "file": return fileTypeCommand(e, args);
+    case "rm": case "rmdir": return rmCommand(e, cmd, args);
+    case "mkdir": return mkdirCommand(e, args);
+    case "touch": return touchCommand(e, args);
+    case "cp": case "mv": return cpCommand(e, cmd, args);
+    case "chmod": case "chown": return chmodCommand(e, cmd, args);
+    case "nano": case "nvim": case "vim": case "vi": return editorCommand(e, cmd, args);
+    case "mount": return mountCommand(e, args);
+    case "umount": return umountCommand(e, args);
+    case "blkid": return blkidCommand(e, args);
+    default: return false;
+  }
 }
 async function completePath(ctx, cur) {
   const slash = cur.lastIndexOf("/");
@@ -1597,7 +2586,7 @@ async function argComplete(e, cmd, args, cur, ctx) {
     if (prev === "-n") return has(["10", "20", "50", "100", "200"]);
     return has(["-u", "-b", "-f", "-n", "--since", "--until", "-p", "--no-pager", "-k", "--quiet"]);
   }
-  if (cmd === "pacman") {
+  if (cmd === "npkm") {
     if (prev && ["-S", "-Si", "-Ss", "-R", "-Rns", "-Qi", "-Qs"].includes(prev)) return has(PACKAGES_AVAIL);
     if (cur.startsWith("-")) return has(["-Syu", "-S", "-Ss", "-Si", "-Q", "-Qs", "-Qi", "-Ql", "-R", "-Rns", "-Sc", "--noconfirm", "--needed"]);
     return has(PACKAGES_AVAIL);
@@ -1612,14 +2601,18 @@ async function argComplete(e, cmd, args, cur, ctx) {
     if (rest.length === 0) return ctx.commands.filter((c) => c !== "sudo");
     return argComplete(e, rest[0], args.slice(1), cur, ctx);
   }
-  if (cmd === "su") return has(["root", "nori"]);
+  if (cmd === "su") {
+    const me = (e.identity || cachedIdentity).user;
+    if (cur.startsWith("-")) return has(["-l", "-c", "-s", "-m", "-p", "--help", "--version"]);
+    return has(["root", me]);
+  }
   if (cmd === "ip") return has(["addr", "a", "route", "r", "link", "show", "l"]);
   if (cmd === "ping") return cur.startsWith("-") ? has(["-c", "-i", "-W", "-s"]) : has(SSH_HOSTS);
   if (cmd === "man" || cmd === "which") return has(ctx.commands);
   if (cmd === "uname") return has(["-a", "-r", "-m", "-s", "-n", "-v", "-p", "-o"]);
   if (cmd === "systemd-analyze") return has(["time", "blame", "critical-chain"]);
   if (cmd === "ls") return has(["-a", "-l", "-la", "-lh", "-R", "-h"]);
-  if (cmd === "cat" || cmd === "cd" || cmd === "open") return completePath(ctx, cur);
+  if (["cat", "cd", "open", "bat", "less", "more", "head", "tail", "wc", "grep", "stat", "file", "rm", "rmdir", "mkdir", "touch", "cp", "mv", "chmod", "chown", "nano", "nvim", "vim", "vi", "tree", "du", "find"].includes(cmd)) return completePath(ctx, cur);
   return [];
 }
 async function Fe(e, t) {
@@ -1659,7 +2652,13 @@ async function Fe(e, t) {
       await suCommand(e, a);
       break;
     case "exit":
-      if (e.elevated) {
+      if (e._suReturn) {
+        e.elevated = e._suReturn.elevated;
+        e.elevatedUser = e._suReturn.elevatedUser;
+        e.localCwd = e._suReturn.localCwd;
+        e._suReturn = null;
+        r.println("已退出 su 会话。");
+      } else if (e.elevated) {
         e.elevated = false;
         e.elevatedUser = null;
         r.println("已退出提权会话。");
@@ -1670,7 +2669,12 @@ async function Fe(e, t) {
       }
       break;
     default:
+      if (i.toLowerCase() === "pacman") {
+        r.println("pacman: 命令未找到。pacman 已改名为 npkm（NoriOS PacKage Manager），请改用 npkm。");
+        break;
+      }
       if (await toyCommand(e, i.toLowerCase(), a)) break;
+      if (await fileCommand(e, i.toLowerCase(), a)) break;
       l(e, e.t("terminal.commandNotFound", { cmd: i }));
   }
 }
@@ -1693,12 +2697,14 @@ function Le({ instanceId: e }) {
     r = Q(),
     n = X(e),
     s = x("system.repaired"),
+    qf = x("qfr.installed"),
     o = ee(),
     i = d.useRef(null),
     a = d.useRef(null),
     c = d.useRef(null),
     b = d.useRef(r),
     S = d.useRef(s),
+    Z = d.useRef(qf),
     C = d.useRef(o),
     k = d.useRef(t);
   return (
@@ -1708,6 +2714,9 @@ function Le({ instanceId: e }) {
     d.useEffect(() => {
       S.current = s;
     }, [s]),
+    d.useEffect(() => {
+      Z.current = qf;
+    }, [qf]),
     d.useEffect(() => {
       C.current = o;
     }, [o]),
@@ -1761,6 +2770,7 @@ function Le({ instanceId: e }) {
               session: null,
               localCwd: "/",
               getSynced: () => S.current,
+              getQfrInstalled: () => Z.current,
               launchPreview: (m) => {
                 C.current?.({ appId: "preview", mode: "launch", args: { fileId: m } });
               },
