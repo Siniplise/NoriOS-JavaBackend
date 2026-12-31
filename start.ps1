@@ -1,8 +1,8 @@
 ﻿# start.ps1 — Nori 后端启动器（Windows PowerShell 5.1 / PowerShell 7）
 # 功能：
-#   1) 检查 Java/JDK：开发版（Gradle bootRun）需要 JDK 25，运行 release jar 需要 JDK 21+；缺失时给出下载引导
+#   1) 检查 Java/JDK：构建（Gradle bootRun）需要 JDK 25，运行时最低 JDK 21；缺失时给出下载引导
 #   2) 读写 config/nori-backend.json 与 .env（DeepSeek / Inworld TTS / 阿里云百炼 TTS / 端口），修改前自动备份
-#   3) 启动开发版（gradlew.bat --offline bootRun）或正式版（release jar）
+#   3) 从源码构建并启动（gradlew.bat --offline bootRun）；release 启动器以后另做，本脚本不处理 release jar
 # 本文件以 UTF-8 + BOM 保存，兼容 Windows PowerShell 5.1 读取中文。
 # 注意：本脚本与 start.sh 的功能一一对应；Linux/macOS 请用 ./start.sh。
 
@@ -355,7 +355,7 @@ function Show-JdkGuide {
   Write-Host '       https://learn.microsoft.com/java/openjdk/download'
   Write-Host ''
   Write-Host '  装完请重开终端（或重新运行 start.bat），再回到本脚本菜单 7 启动开发版。'
-  Write-Host '  验证：java -version 应显示 25.x（run release jar 需要 21+）。'
+  Write-Host '  验证：java -version 应显示 25.x。'
   Write-Host ''
   Pause-Menu
 }
@@ -541,27 +541,10 @@ function Test-PortInUse([int]$port) {
   }
 }
 
-function Find-ReleaseJar {
-  $cands = New-Object System.Collections.ArrayList
-  if ($env:NORI_JAR -and (Test-Path -LiteralPath $env:NORI_JAR)) { [void]$cands.Add($env:NORI_JAR) }
-  foreach ($pat in @(
-      (Join-Path $script:Root '*.jar'),
-      (Join-Path $script:Root 'release\*.jar'),
-      (Join-Path $script:Root 'build\libs\nori-backend-*.jar')
-    )) {
-    foreach ($f in @(Get-ChildItem -Path $pat -File -ErrorAction SilentlyContinue)) {
-      if ($f.Name -match '(-plain|-sources|-javadoc)\.jar$') { continue }
-      [void]$cands.Add($f.FullName)
-    }
-  }
-  if ($cands.Count -gt 0) { return $cands[0] }
-  return ''
-}
-
 function Start-Dev {
   Clear-Host
   Show-Header '启动（开发版 · Gradle bootRun）'
-  Write-WarnMsg '这是开发版：从源码构建并启动（Gradle bootRun）。正式版要等 release 的 jar 包。'
+  Write-WarnMsg '从源码构建并启动（Gradle bootRun）。'
   Write-Host ''
   Update-JavaInfo
   $answer = ''
@@ -627,50 +610,10 @@ function Start-Dev {
   Write-Host ''
   if ($rc -eq 0) { Write-Ok '后端已退出（正常）' } else { Write-ErrMsg "后端退出码 $($rc)（非 0：看上面的报错）" }
   Write-Host '  常见问题：'
-  Write-Host '  - 缺 JDK 25（No matching toolchains found）→ 菜单 9 看安装引导'
+  Write-Host '  - 缺 JDK 25（No matching toolchains found）→ 菜单 8 看安装引导'
   Write-Host '  - 端口被占用（Address already in use）→ 先停掉占用端口的旧进程'
   Write-Host '  - 依赖没缓存（--offline 失败）→ 重新启动时选联网（离线模式选 n）'
   Write-Host '  - API Key 未设置 → 回到菜单 1/2/3 配置'
-  Pause-Menu
-}
-
-function Start-Release {
-  Clear-Host
-  Show-Header '启动（正式版 · release jar）'
-  Write-Host '正式版 = release 发布的 jar 包（java -jar 启动，不经过 Gradle）。'
-  Write-Host ''
-  $jar = Find-ReleaseJar
-  if ([string]::IsNullOrEmpty($jar)) {
-    Write-WarnMsg '没有找到 release jar 包。'
-    Write-Host '  正式版要等 release 发布（GitHub / Gitee Releases）。发布后把 jar 放到：'
-    Write-Host '    - 项目根目录：nori-backend*.jar'
-    Write-Host '    - 或 release\ 目录'
-    Write-Host '  也可以设置环境变量 NORI_JAR=C:\path\to\nori-backend.jar'
-    Write-Host ''
-    Write-Host '  目前请先用菜单「启动（开发版 · Gradle bootRun）」（从源码启动）。'
-    Write-Host ''
-    Pause-Menu
-    return
-  }
-  Write-Host "找到 jar：$($jar)"
-  Update-JavaInfo
-  if ($script:JavaMajor -eq 0 -or $script:JavaMajor -lt 21) {
-    Write-ErrMsg '运行 release jar 需要 JDK 21+，当前没有可用的 Java。'
-    Write-Host ''
-    $answer = Read-Host -Prompt '查看 JDK 下载引导？[Y/n]'
-    if ($answer -notmatch '^[nN]$') { Show-JdkGuide }
-    return
-  }
-  Import-DotEnv
-  Write-Host ''
-  Write-InfoMsg "运行：$($script:JavaExe) -jar $($jar)"
-  Write-Host ''
-  $rc = 0
-  $ErrorActionPreference = 'Continue'
-  & $script:JavaExe -jar $jar
-  $rc = $LASTEXITCODE
-  Write-Host ''
-  if ($rc -eq 0) { Write-Ok '后端已退出（正常）' } else { Write-ErrMsg "后端退出码 $($rc)（非 0：看上面的报错）" }
   Pause-Menu
 }
 
@@ -692,8 +635,7 @@ while ($true) {
   Write-Host "  5) 配置服务端口（当前 game=$(Get-CfgValue 'ports.game') admin=$(Get-CfgValue 'ports.admin')）"
   Write-Host '  6) 查看当前配置（脱敏）'
   Write-Host '  7) 启动（开发版 · Gradle bootRun）'
-  Write-Host '  8) 启动（正式版 · release jar）'
-  Write-Host '  9) 查看 JDK 安装引导（下载对应版本）'
+  Write-Host '  8) 查看 JDK 安装引导（下载对应版本）'
   Write-Host '  0) 退出'
   Write-Host ''
   $c = Read-Host -Prompt '请选择'
@@ -705,8 +647,7 @@ while ($true) {
     '5' { Show-PortsMenu }
     '6' { Show-ViewMenu }
     '7' { Start-Dev }
-    '8' { Start-Release }
-    '9' { Show-JdkGuide }
+    '8' { Show-JdkGuide }
     '0' { Write-Host ''; Write-Host '已退出。'; break }
     default { Write-WarnMsg "  无效选择：$($c)"; Start-Sleep -Milliseconds 600 }
   }

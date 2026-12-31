@@ -3,13 +3,11 @@
 # Nori 后端 · 启动脚本（TUI）
 #
 # 说明：
-#   - 本脚本启动的是「开发版」：从源码用 Gradle bootRun 拉起后端
-#     （./tools/gtest.sh --offline bootRun）。
-#   - 「正式版」要等 release 发布的 jar 包（GitHub / Gitee Releases）。
-#     拿到 jar 后放到项目根目录或 release/ 目录，菜单里选
-#     「启动（正式版 · release jar）」即可（等价于 java -jar）。
-#   - 检查 Java：开发版构建需要 JDK 25（Gradle toolchain 固定 25），
-#     运行 release jar 需要 JDK 21+；找不到时引导去下载对应版本 JDK。
+#   - 本脚本负责从源码构建并启动后端（Gradle bootRun，即
+#     ./tools/gtest.sh --offline bootRun）。release 版启动器以后另做，
+#     本脚本不处理 release jar。
+#   - 检查 Java：构建需要 JDK 25（Gradle toolchain 固定 25），运行时最低
+#     JDK 21；找不到时引导去下载对应版本 JDK。
 #   - TUI 配置：LLM BaseURL / 模型 / API Key、Inworld TTS、
 #     阿里云百炼 TTS、TTS 服务商、服务端口。
 #       配置写 config/nori-backend.json（与出厂默认深合并，改前备份到
@@ -26,7 +24,6 @@ set -u
 
 # set -u 下先给可能不存在的环境变量兜底
 JAVA_HOME="${JAVA_HOME:-}"
-NORI_JAR="${NORI_JAR:-}"
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 cd "$ROOT" || exit 1
@@ -393,7 +390,7 @@ print_java_status() {
   if [ "$JAVA_MAJOR" = "0" ]; then
     warn "Java：未检测到（PATH 与 JAVA_HOME 都没有 java）"
   elif [ "$JAVA_MAJOR" -ge 21 ]; then
-    ok "Java：$JAVA_BIN（版本 $JAVA_MAJOR；满足 release jar 的 21+ 要求）"
+    ok "Java：$JAVA_BIN（版本 $JAVA_MAJOR；满足运行时最低要求 21+）"
   else
     err "Java：$JAVA_BIN（版本 $JAVA_MAJOR，低于 21，不满足要求）"
   fi
@@ -415,7 +412,7 @@ menu_jdk_guide() {
   - 开发版（源码启动，Gradle bootRun）：构建工具链固定为 JDK 25
     （build.gradle.kts 里 java.toolchain = 25）。Gradle 找不到 JDK 25 会报
     "No matching toolchains found for requested specification: {languageVersion=25}"。
-  - 正式版（release 的 jar 包）：最低 JDK 21（jar 字节码目标是 21）。
+  - 运行时最低 JDK 21（NoriBackendApplication 启动时会检查）。
 
 推荐：Eclipse Temurin（Adoptium，免费开源）
   下载页：https://adoptium.net/temurin/releases/?version=25
@@ -435,7 +432,7 @@ menu_jdk_guide() {
             set -gx PATH $JAVA_HOME/bin $PATH
 
 验证：
-    java -version      # 应显示 25.x（开发版）或 21.x 以上（仅跑 release jar）
+    java -version      # 应显示 25.x
 
 备选：Microsoft Build of OpenJDK
   https://learn.microsoft.com/java/openjdk/download
@@ -488,9 +485,7 @@ port_in_use() {
 print_banner() {
   echo "$C_BOLD============================================================$C_RESET"
   echo "$C_BOLD Nori 后端 · 启动脚本（TUI）$C_RESET"
-  echo " 当前启动项：$C_YELLOW开发版$C_RESET（从源码用 Gradle bootRun 启动）"
-  echo " 正式版：要等 release 的 jar 包；发布后把 jar 放在项目根目录"
-  echo "         或 release/ 目录，菜单里选「启动（正式版 · release jar）」。"
+  echo " 从源码构建并启动：$C_YELLOW Gradle bootRun $C_RESET（release 启动器以后另做）"
   echo "$C_BOLD============================================================$C_RESET"
   if [ ! -x "$ROOT/start.sh" ]; then
     warn "提示：start.sh 没有执行权限；可运行 bash start.sh，或先 chmod +x start.sh"
@@ -687,7 +682,7 @@ menu_show() {
 start_dev() {
   clear_screen
   header "启动（开发版 · Gradle bootRun）"
-  warn "这是开发版：从源码构建并启动（Gradle bootRun）。正式版要等 release 的 jar 包。"
+  warn "从源码构建并启动（Gradle bootRun）。"
   echo
 
   detect_java
@@ -794,66 +789,10 @@ onexit_hint() {
   local rc="$1"
   if [ "$rc" = "0" ]; then return 0; fi
   echo "  常见原因："
-  echo "  - 缺 JDK 25（No matching toolchains found）→ 菜单 9 看安装引导"
+  echo "  - 缺 JDK 25（No matching toolchains found）→ 菜单 8 看安装引导"
   echo "  - 端口被占用（Address already in use）→ 先停掉 4183 上的旧进程"
   echo "  - 依赖没缓存（--offline 失败）→ 重新启动时选联网（离线模式选 n）"
   echo "  - API Key 未设置 → 回到菜单 1/2/3 配置"
-}
-
-find_release_jar() {
-  local j
-  if [ -n "$NORI_JAR" ] && [ -f "$NORI_JAR" ]; then
-    printf '%s' "$NORI_JAR"
-    return 0
-  fi
-  for j in "$ROOT"/*.jar "$ROOT"/release/*.jar "$ROOT"/build/libs/nori-backend-*.jar; do
-    case "$j" in *-plain.jar|*-sources.jar|*-javadoc.jar) continue ;; esac
-    if [ -f "$j" ]; then
-      printf '%s' "$j"
-      return 0
-    fi
-  done
-  return 1
-}
-
-start_release() {
-  clear_screen
-  header "启动（正式版 · release jar）"
-  echo "正式版 = release 发布的 jar 包（java -jar 启动，不经过 Gradle）。"
-  echo
-  local jar
-  if ! jar="$(find_release_jar)"; then
-    warn "没有找到 release jar 包。"
-    echo "  正式版要等 release 发布（GitHub / Gitee Releases）。发布后把 jar 放到："
-    echo "    - 项目根目录：nori-backend*.jar"
-    echo "    - 或 release/ 目录"
-    echo "  也可以设置环境变量 NORI_JAR=/path/to/nori-backend.jar"
-    echo
-    echo "  目前请先用菜单「启动（开发版 · Gradle bootRun）」（从源码启动）。"
-    echo
-    read -r -p "回车返回..." _ || true
-    return
-  fi
-  echo "找到 jar：$jar"
-  detect_java
-  local ans
-  if [ "$JAVA_MAJOR" = "0" ] || [ "$JAVA_MAJOR" -lt 21 ]; then
-    err "运行 release jar 需要 JDK 21+，当前没有可用的 Java。"
-    echo
-    read -r -p "查看 JDK 下载引导？[Y/n]: " ans || true
-    case "$ans" in n|N) ;; *) menu_jdk_guide ;; esac
-    return
-  fi
-  load_env
-  echo
-  info "运行：$JAVA_BIN -jar $jar"
-  echo
-  "$JAVA_BIN" -jar "$jar"
-  local rc=$?
-  echo
-  if [ "$rc" -eq 0 ]; then ok "后端已退出（正常）"; else err "后端退出码 $rc（非 0：看上面的报错）"; fi
-  onexit_hint "$rc"
-  read -r -p "回车返回菜单..." _ || true
 }
 
 # ---------- 环境自检 ----------
@@ -879,8 +818,7 @@ while true; do
   echo "  5) 配置服务端口（当前 game=$(py_cfg get ports.game) admin=$(py_cfg get ports.admin)）"
   echo "  6) 查看当前配置（脱敏）"
   echo "  7) 启动（开发版 · Gradle bootRun）"
-  echo "  8) 启动（正式版 · release jar）"
-  echo "  9) 查看 JDK 安装引导（下载对应版本）"
+  echo "  8) 查看 JDK 安装引导（下载对应版本）"
   echo "  0) 退出"
   echo
   printf '请选择: '
@@ -893,8 +831,7 @@ while true; do
     5) menu_ports ;;
     6) menu_show ;;
     7) start_dev ;;
-    8) start_release ;;
-    9) menu_jdk_guide ;;
+    8) menu_jdk_guide ;;
     0|q|Q) break ;;
     *) warn "无效选择：$choice" ;;
   esac

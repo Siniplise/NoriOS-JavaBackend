@@ -72,7 +72,7 @@ export NORI_PERSONA_DIR=/path/to/NoriOSNew/Cleaned_Space_Current/01_runtime/pers
 - 读写 `config/nori-backend.json`：LLM 的 baseUrl / 模型、Inworld TTS、阿里云百炼 TTS、端口、切换 `tts.provider`
 - 写 `.env`：`DEEPSEEK_API_KEY` / `INWORLD_API_KEY` / `DASHSCOPE_API_KEY`（输入不回显；界面里 Key 只显示「已设置 / 未设置」）
 - 检查 Java：没有 Java 或版本低于 21 时给出 Temurin / Microsoft OpenJDK 下载页和按发行版的安装命令；开发版需要 JDK 25（脚本会去找 `~/.jdks/jdk-25*`、`/usr/lib/jvm/*25*`、Windows 的 `%USERPROFILE%\.jdks\jdk-25*`、`C:\Program Files\Eclipse Adoptium\jdk-25*` 等）
-- 启动开发版（Linux/macOS：`./tools/gtest.sh --offline bootRun`；Windows：`gradlew.bat --offline bootRun`），或启动 release jar（放项目根目录 / `release/` / `build/libs/nori-backend-*.jar`，或设 `NORI_JAR`）
+- 从源码构建并启动开发版（Linux/macOS：`./tools/gtest.sh --offline bootRun`；Windows：`gradlew.bat --offline bootRun`）。这个脚本只做源码构建方式的启动；release 版启动器以后另做，本脚本不处理 release jar
 
 要注意的：
 
