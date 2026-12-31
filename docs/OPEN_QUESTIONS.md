@@ -1354,9 +1354,22 @@ admin 页附带坑：
 
 **关联**：Q70/Q71（终端拟真、npkm.conf 跟随账户世界）、Q69（终端拟真进一步开发）。
 
-**状态**：仅登记，代码未动；Q70/Q71 终端改造刚落地（待推送）。
+**状态**：已实现（2026-12-31）——别名展开、补全、账户隔离持久化、~/.bashrc 同步已落地；待用户真机验证。
 
 **备份**（登记本文时）：backups/docs/OPEN_QUESTIONS.md.before-q73-20261231、backups/docs/HANDOFF.md.before-q73-20261231。
+
+### 实现（2026-12-31）
+
+- **存储**：localStorage key `nori:alias:<用户名>`（与 Q71 的 `nori:npkm.conf:<用户>` 同一套按账户隔离；跨标签/重开持久）。默认表 `{ll:"ls -la", la:"ls -a"}`（与骨架 `~/.bashrc` 一致）；用户一旦用 alias 改过就以存下的表为准。
+- **~/.bashrc 同步**：`alias` / `unalias` 改完表后会读当前 `/home/<用户>/.bashrc`（优先 VFS 里用户改过的版本）重建 alias 行并写回 VFS；反过来 `writeText` 写 `/home/<用户>/.bashrc`（vim/nano 保存）时会解析其中的 `alias name='value'` 行整表覆盖存储 —— 两处保持一致。
+- **命令**：`alias`（列全部，按名排序，格式 `alias n='v'`）、`alias n=value`（单/双引号值会去引号；非法名/空值报错）、`alias n`（查单个）、`unalias n...`、`unalias -a`（清空）。
+- **展开**：`Fe(e,t)` 开头在命令解析前做 `expandAliasLine`：首词命中别名就替换成 `别名值 + 原参数`，最多 16 层；`seen` 集合防循环（`alias a=b,b=a` 报「alias: 检测到别名循环: a」）。`sudo`/`su` 的参数不展开（与 bash 默认一致：别名只在命令位置展开）。
+- **补全**：命令位补全合并 `commands` 与当前账户别名名；`argComplete` 对别名先展开再按展开后的命令/参数补全（深度上限 8）；`alias`/`unalias` 参数补全给现有别名名。
+- **帮助**：`help` 的 NoriOS 常用命令表加 `alias / unalias` 一行。
+- **改动文件**：`src/main/resources/static/terminal/TerminalWindow.js`（新增 DEFAULT_ALIASES / aliasKey / loadAliases / saveAliases / unquoteAliasValue / parseAliasLines / bashrcWithAliases / splitFirstWord / expandAliasLine / syncBashrcAliases / aliasCommand / unaliasCommand；H 命令表、writeText 钩子、Fe 展开与 alias/unalias 分支、ue 命令补全、ye.aliases、argComplete 别名分支、help 行）。
+- **验证**：`node --check` 语法通过；用 node 抽出 alias 辅助块做逻辑测试（默认列表、设置带引号值、baseline bashrc 回写、ll/lt 展开、循环报错、跨用户隔离、unalias -a、parseAliasLines 引号解析）全部符合预期；IDEA build_project isSuccess / problems []；全量 `./tools/gtest.sh --offline test` → 922 tests / 0 failures / 0 errors / 47 skipped（build/tmp/full-test-q73.log）；4183 重启（bootRun pid 878053），`/assets/TerminalWindow-Hb4yqnNK.js` 已带 `DEFAULT_ALIASES`。
+- **待用户真机验证**：`alias` 列出默认 ll/la；`alias gs='ls -la /home/<用户>/下载'` 后 `gs` 可用、Tab 能补全到 gs；`cat ~/.bashrc`/`vim ~/.bashrc` 能看到并编辑别名，保存后 `alias` 列表同步变；`unalias gs`/`unalias -a`；切换账户后别名互不影响；`alias a=b` `alias b=a` 后跑 a 报循环。
+- **备份**（实现时）：backups/src/main/resources/static/terminal/TerminalWindow.js.before-q73-alias-20261231、backups/docs/OPEN_QUESTIONS.md.before-q73-fix-20261231、backups/docs/HANDOFF.md.before-q73-fix-20261231。
 
 ---
 

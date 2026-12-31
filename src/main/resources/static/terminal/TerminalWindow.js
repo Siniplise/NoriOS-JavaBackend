@@ -518,6 +518,149 @@ function npkmILoveCandy(e) {
   const text = npkmConfText(e);
   return /^[ \t]*ILoveCandy[ \t]*(?:#.*)?$/m.test(text);
 }
+const DEFAULT_ALIASES = { ll: "ls -la", la: "ls -a" };
+function aliasKey(user) {
+  return "nori:alias:" + user;
+}
+function loadAliases(user) {
+  try {
+    const raw = localStorage.getItem(aliasKey(user));
+    if (typeof raw === "string" && raw.length > 0) {
+      const obj = JSON.parse(raw);
+      if (obj && typeof obj === "object" && !Array.isArray(obj)) {
+        const out = {};
+        for (const [k, v] of Object.entries(obj)) if (typeof v === "string") out[k] = v;
+        return out;
+      }
+    }
+  } catch {}
+  return { ...DEFAULT_ALIASES };
+}
+function saveAliases(user, map) {
+  try {
+    localStorage.setItem(aliasKey(user), JSON.stringify(map || {}));
+    return true;
+  } catch {
+    return false;
+  }
+}
+function unquoteAliasValue(s) {
+  const t = String(s).trim();
+  if (t.length >= 2 && ((t[0] === "'" && t[t.length - 1] === "'") || (t[0] === '"' && t[t.length - 1] === '"')))
+    return t.slice(1, -1);
+  return t;
+}
+function parseAliasLines(text) {
+  const out = {};
+  for (const line of String(text || "").split("\n")) {
+    const m = /^\s*alias\s+([A-Za-z_][\w.-]*)=(.+?)\s*$/.exec(line);
+    if (m) out[m[1]] = unquoteAliasValue(m[2]);
+  }
+  return out;
+}
+function bashrcWithAliases(text, map) {
+  const names = Object.keys(map || {});
+  const aliasLines = names.map((n) => "alias " + n + "='" + String(map[n]).replace(/'/g, "'\\''") + "'");
+  const lines = String(text ?? "").split("\n");
+  const out = [];
+  let done = false;
+  for (const line of lines) {
+    if (/^\s*alias\s+[A-Za-z_][\w.-]*=/.test(line)) {
+      if (!done) {
+        for (const a of aliasLines) out.push(a);
+        done = true;
+      }
+      continue;
+    }
+    out.push(line);
+  }
+  if (!done) {
+    out.unshift(...aliasLines);
+    out.unshift("# ~/.bashrc");
+  }
+  return out.join("\n").replace(/\n+$/, "\n");
+}
+function splitFirstWord(s) {
+  const m = /^\s*(\S+)(?:\s+([\s\S]*))?$/.exec(String(s));
+  return m ? [m[1], (m[2] || "").trim()] : [null, ""];
+}
+function expandAliasLine(raw, map) {
+  let line = String(raw).trim();
+  const seen = new Set();
+  for (let i = 0; i < 16; i += 1) {
+    const [w, rest] = splitFirstWord(line);
+    if (!w) return { line, error: null };
+    const val = Object.prototype.hasOwnProperty.call(map, w) ? map[w] : null;
+    if (typeof val !== "string" || val.length === 0) return { line, error: null };
+    if (seen.has(w)) return { line, error: "alias: 检测到别名循环: " + w };
+    seen.add(w);
+    line = rest ? val + " " + rest : val;
+  }
+  return { line, error: "alias: 别名展开层级过深" };
+}
+async function syncBashrcAliases(e, map) {
+  const binding = e.getBinding();
+  if (!binding || !e.getSynced || !e.getSynced()) return;
+  const { user } = vfsIdent(e);
+  try {
+    const fs = M(D(binding), e);
+    const cur = await fs.readText("/home/" + user + "/.bashrc");
+    const base = cur.ok ? cur.text : "# ~/.bashrc\n";
+    await fs.writeText("/home/" + user + "/.bashrc", bashrcWithAliases(base, map));
+  } catch {}
+}
+async function aliasCommand(e, args) {
+  const { user } = vfsIdent(e);
+  let map = loadAliases(user);
+  if (!args || args.length === 0) {
+    const names = Object.keys(map).sort();
+    for (const n of names) e.editor.println("alias " + n + "='" + map[n] + "'");
+    return;
+  }
+  const raw = args.join(" ");
+  const eq = raw.indexOf("=");
+  if (eq < 0) {
+    const names = raw.split(/\s+/).filter(Boolean);
+    for (const n of names) {
+      if (Object.prototype.hasOwnProperty.call(map, n)) e.editor.println("alias " + n + "='" + map[n] + "'");
+      else l(e, "alias: " + n + ": 未找到别名");
+    }
+    return;
+  }
+  const name = raw.slice(0, eq).trim();
+  const value = unquoteAliasValue(raw.slice(eq + 1));
+  if (!/^[A-Za-z_][\w.-]*$/.test(name)) {
+    l(e, "alias: 无效的别名: " + name);
+    return;
+  }
+  if (!value) {
+    l(e, "alias: " + name + ": 缺少别名值");
+    return;
+  }
+  map[name] = value;
+  saveAliases(user, map);
+  await syncBashrcAliases(e, map);
+  e.editor.println("alias " + name + "='" + value + "'");
+}
+async function unaliasCommand(e, args) {
+  const { user } = vfsIdent(e);
+  const map = loadAliases(user);
+  if (!args || args.length === 0) {
+    l(e, "unalias: 需要给出别名名（或 -a 清除全部）");
+    return;
+  }
+  if (args.includes("-a")) {
+    saveAliases(user, {});
+    await syncBashrcAliases(e, {});
+    return;
+  }
+  for (const n of args) {
+    if (Object.prototype.hasOwnProperty.call(map, n)) delete map[n];
+    else l(e, "unalias: " + n + ": 未找到别名");
+  }
+  saveAliases(user, map);
+  await syncBashrcAliases(e, map);
+}
 function artifactBodyPresent(f) {
   if (!f) return false;
   if (f.kind === "text") return typeof f.content === "string" && f.content.length > 0;
@@ -937,6 +1080,8 @@ function M(e, s) {
       vfsOverlay.files.delete(abs);
       return { ok: true };
     }
+    const bashrcOwner = /^\/home\/([^/]+)\/\.bashrc$/.exec(abs);
+    if (bashrcOwner) saveAliases(bashrcOwner[1], parseAliasLines(text));
     vfsOverlay.files.set(abs, {
       mtime: new Date().toISOString(),
       virtual: text,
@@ -1035,8 +1180,10 @@ async function ue(e, t, r) {
   const o = n.slice(s, t).join(""),
     i = n.slice(0, s).join("").trim();
   if (i === "") {
-    const h = r.commands
+    const names = [...new Set([...r.commands, ...(r.aliases ? r.aliases() : [])])];
+    const h = names
       .filter((f) => f.startsWith(o))
+      .sort()
       .map((f) => ({ value: `${f} `, display: f }));
     return h.length > 0 ? { start: s, end: t, options: h } : null;
   }
@@ -1141,6 +1288,8 @@ const T = (e) => (t, r) => te(e, t, r),
     "env",
     "which",
     "man",
+    "alias",
+    "unalias",
     "sudo",
     "su",
     "reboot",
@@ -1217,6 +1366,7 @@ function ye(e) {
   };
   return {
     commands: t ? pe : me,
+    aliases: () => Object.keys(loadAliases(vfsIdent(e).user)),
     pathCommands: we,
     dirOnlyCommands: ge,
     resolveDir: (n) => B(r, n || "."),
@@ -1270,6 +1420,7 @@ function ve(e) {
     ["whoami / hostname / id / uname / date / uptime", "当前身份与系统信息"],
     ["free / ps / lscpu", "资源与进程概览"],
     ["ip [a|r] / ping <host>", "网络信息"],
+    ["alias / unalias", "查看、设置、删除命令别名（保存到 ~/.bashrc，跟随账户）"],
     ["sudo <cmd> / su [options] [-] [user|UID]", "切换用户身份"],
     ["fastfetch", "系统信息与 logo"],
     ["history / env / which / man <cmd>", "Shell 实用命令"],
@@ -3081,9 +3232,18 @@ async function completePath(ctx, cur) {
   if (!res) return [];
   return res.entries.map((h) => `${dirPart}${h.name}${h.kind === "dir" ? "/" : ""}`);
 }
-async function argComplete(e, cmd, args, cur, ctx) {
+async function argComplete(e, cmd, args, cur, ctx, depth) {
   const prev = args.length >= 2 ? args[args.length - 2] : null;
   const has = (arr) => arr.filter((x) => x.startsWith(cur));
+  const aliasMap = loadAliases((e.identity || cachedIdentity).user);
+  if ((depth || 0) < 8 && Object.prototype.hasOwnProperty.call(aliasMap, cmd)) {
+    const [w, rest] = splitFirstWord(aliasMap[cmd]);
+    if (w && w !== cmd) {
+      const head = rest ? rest.split(/\s+/) : [];
+      return argComplete(e, w, [...head, ...args], cur, ctx, (depth || 0) + 1);
+    }
+  }
+  if (cmd === "alias" || cmd === "unalias") return has(Object.keys(aliasMap));
   if (cmd === "systemctl") {
     const units = Object.keys(SERVICE_STATE);
     if (prev && ["status", "start", "stop", "restart", "reload", "enable", "disable", "is-active", "is-enabled", "cat", "show"].includes(prev))
@@ -3129,9 +3289,15 @@ async function argComplete(e, cmd, args, cur, ctx) {
   return [];
 }
 async function Fe(e, t) {
-  const { editor: r, terminal: n, session: s } = e,
-    o = t.trim();
+  const { editor: r, terminal: n, session: s } = e;
+  let o = t.trim();
   if (!o) return;
+  const expanded = expandAliasLine(o, loadAliases(vfsIdent(e).user));
+  if (expanded.error) {
+    l(e, expanded.error);
+    return;
+  }
+  o = expanded.line;
   const [i, ...a] = o.split(/\s+/);
   switch (i.toLowerCase()) {
     case "help":
@@ -3157,6 +3323,12 @@ async function Fe(e, t) {
       break;
     case "download":
       await Ae(e, a);
+      break;
+    case "alias":
+      await aliasCommand(e, a);
+      break;
+    case "unalias":
+      await unaliasCommand(e, a);
       break;
     case "sudo":
       await sudoCommand(e, a);

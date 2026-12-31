@@ -1251,3 +1251,13 @@ node tools/cdp-net-fail.js 4183 15
 - 验证：IDEA 构建 isSuccess / problems []；全量 `./tools/gtest.sh --offline test` → 922 tests / 0 failures / 0 errors / 47 skipped（build/tmp/full-test-q74.log）；4183 重启（bootRun pid 850559，Started 1.779s，HTTP 200）。
 - 备份：backups/src/.../LocalArcadeWebSocket.java.before-q74-pacing-20261231 / .before-q74-reveal-gate-20261231 / .before-q74-pic-driver-20261231；ChessEngine.java.before-q74-chess-fix-20261231；CodenamesEngine.java.before-q74-codenames-tutorial-20261231；测试备份若干；docs 备份 backups/docs/OPEN_QUESTIONS.md.before-q74-fix-20261231、HANDOFF.md.before-q74-fix-20261231。
 - 待用户真机逐项验证四卡带；Q72 待验证 Pharos/芯片/气泡。
+
+## 2026-12-31 · Q73 终端 alias 别名功能落地（G14）
+
+- 用户 m05895 登记；实现文件 `src/main/resources/static/terminal/TerminalWindow.js`。
+- 存储：localStorage `nori:alias:<用户名>`（与 npkm.conf 同套按账户隔离、跨重开持久），默认 `{ll:"ls -la", la:"ls -a"}`。
+- `~/.bashrc` 双向同步：alias/unalias 命令改表后重建 `~/.bashrc` 的 alias 行写回 VFS；vim/nano 保存 `~/.bashrc`（writeText 钩子）时解析其中 alias 行覆盖存储。
+- 展开在 `Fe` 最前（expandAliasLine，16 层上限、seen 防循环）；补全：命令位合并别名名，argComplete 先展开别名再补全，alias/unalias 参数补别名名；help 加 alias/unalias 行。
+- 验证：node --check 通过；node 抽出辅助块逻辑测试通过；IDEA build_project isSuccess/problems []；全量 ./tools/gtest.sh --offline test → 922 tests / 0 failures / 0 errors / 47 skipped（build/tmp/full-test-q73.log）；4183 重启（bootRun pid 878053/878546），`/assets/TerminalWindow-Hb4yqnNK.js` 含 DEFAULT_ALIASES。
+- 待用户真机验证（见 docs/OPEN_QUESTIONS.md Q73 待用户真机验证项）。
+- 备份：backups/src/main/resources/static/terminal/TerminalWindow.js.before-q73-alias-20261231、backups/docs/OPEN_QUESTIONS.md.before-q73-fix-20261231、backups/docs/HANDOFF.md.before-q73-fix-20261231。
