@@ -1038,3 +1038,23 @@ admin 页附带坑：
 
 **备份**：backups/src/main/java/net/siniplise/noriosbackend/arcade/LocalArcadeWebSocket.java.before-facts-sync-cmd-20261227、backups/src/test/java/net/siniplise/noriosbackend/arcade/LocalArcadeWebSocketArtifactsTest.java.before-facts-sync-cmd-20261227、backups/docs/OPEN_QUESTIONS.md.before-q65-20261227、backups/docs/HANDOFF.md.before-q65-20261227。
 
+---
+
+## Q66 · 依赖安全：Bouncy Castle 传递依赖 4 条 CVE → constraints 钉到 1.87；Dependabot 的「1 high」是已删除的旧 ws
+
+**背景**：推送 4dd1e0a 时 GitHub 提醒「1 vulnerability on default branch (1 high)」。dependabot 页面需登录（无 gh CLI）不可读，用户 m03968 确认看到的是 ws 那条；查证 ws 是已删旧依赖残留（见下）。另按实际解析版本查 OSV，Java 运行期依赖里 Bouncy Castle 命中 4 条（来源 dashscope-sdk-java:3.0.2 的传递依赖：bcprov-jdk18on 1.80→1.80.2、bcpkix-jdk18on 1.80、bcutil-jdk18on [1.80,1.81)→1.80.2）。用户 m03991 在卡片 bc-vuln-next 选 upgrade。
+
+**命中（OSV querybatch，按实际解析版本）**：
+- GHSA-9pwp-9qqc-pr26 / CVE-2026-8763 CRITICAL — bcprov-jdk18on < 1.85（Name Constraints bypass）
+- GHSA-cggx-vw4r-j93f / CVE-2026-12860 HIGH — bcprov-jdk18on < 1.85（RSA PKCS#1 验签）
+- GHSA-qp49-qgx5-5m26 / CVE-2026-13506 HIGH — bcprov-jdk18on < 1.85（Lazy ASN.1 sequence）
+- GHSA-wg6q-6289-32hp / CVE-2026-5588 MODERATE — bcpkix-jdk18on 1.49–<1.84
+
+**修复**：build.gradle.kts 的 dependencies 里（gson 之后）加 constraints：bcprov-jdk18on / bcpkix-jdk18on / bcutil-jdk18on 均钉到 1.87（Maven Central 当前最新，修复线 bcprov 1.85 / bcpkix 1.84）；dashscope-sdk-java:3.0.2 保持不动。
+
+**验证**：IDEA mcp__idea__build_project → isSuccess true、problems []；`./tools/gtest.sh --offline -q dependencies --configuration runtimeClasspath` → build/tmp/deps-after.txt 显示三件均实际解析到 1.87（bcprov/bcpkix 行里旧声明 1.80 与解析后 1.87 同现属正常）；全量 `./tools/gtest.sh --offline test` → BUILD SUCCESSFUL，876 tests / 0 failures / 0 errors / 46 skipped，EXIT=0（build/tmp/full-test-bc-187.log）。
+
+**ws 那条（非当前隐患）**：用户 m03968 答看到的是「ws：通过无限自动 pong 响应实现内存耗尽的 DoS」= GHSA-37g9-w4hg-h9qr / CVE-2026-140009（ws 8.0.0–<8.23.0，WebSocket 协议 ping/pong 控制帧，非 ICMP；只要端口连得上就能触发）。仓库 HEAD 无任何 package.json；历史 16fed5e（2026-10-31）引入的 tools/golden/package.json（ws ^8.22.0）+ tools/golden/package-lock.json（ws 8.22.0）已在 fb29f26「chore: 清理 node 时代工具与残留（归档到 backups/node-era-cleanup-20261225）」删除并已在 origin/main。→ 建议用户在 GitHub Dependabot 页面 Dismiss（Vulnerable code not used）或等自动刷新。
+
+**备份**：backups/build.gradle.kts.before-bouncycastle-1.87-20261231、backups/docs/OPEN_QUESTIONS.md.before-q66-20261231、backups/docs/HANDOFF.md.before-q66-20261231。
+

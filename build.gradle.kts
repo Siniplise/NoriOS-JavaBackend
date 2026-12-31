@@ -68,6 +68,15 @@ dependencies {
     // 阿里云SDK和依赖
     implementation("com.alibaba:dashscope-sdk-java:3.0.2")
     implementation("com.google.code.gson:gson:2.15.0")
+
+    // 安全：dashscope-sdk-java:3.0.2 传递进来的 Bouncy Castle 钉到修复版本。
+    // bcprov-jdk18on 1.80.2 命中 CVE-2026-8763（CRITICAL）、CVE-2026-12860、CVE-2026-13506，
+    // bcpkix-jdk18on 1.80 命中 CVE-2026-5588；修复线 bcprov 1.85 / bcpkix 1.84，1.87 为当前最新。
+    constraints {
+        implementation("org.bouncycastle:bcprov-jdk18on:1.87")
+        implementation("org.bouncycastle:bcpkix-jdk18on:1.87")
+        implementation("org.bouncycastle:bcutil-jdk18on:1.87")
+    }
     // Spring Boot 4：BOM 管版本，不写 @ConfigurationProperties 也不用 yaml
     implementation(platform(libs.spring.boot.bom))
 

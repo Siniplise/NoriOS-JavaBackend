@@ -1112,3 +1112,11 @@ node tools/cdp-net-fail.js 4183 15
 - 用户真机验证（m03788 卡片「验过了，动画正常」）：dock 上 system.repair 修复动画正常显示。A6 三症状全部验收通过；仅余桌面壁纸黑条按用户选择先放着等上游。
 - 备份：*.before-facts-sync-cmd-20261227（LocalArcadeWebSocket.java / LocalArcadeWebSocketArtifactsTest.java / docs）。
 
+## 2026-12-31 · 依赖安全：Bouncy Castle 传递依赖升到 1.87（Gradle constraints）
+
+- 背景：推送 4dd1e0a 时 GitHub 提醒「1 vulnerability on default branch (1 high)」，Dependabot 页面需登录不可读。OSV 按实际解析版本查得 Java 运行期依赖里 Bouncy Castle 4 条（来自 dashscope-sdk-java:3.0.2 传递依赖）：bcprov-jdk18on 1.80.2（CVE-2026-8763 CRITICAL / CVE-2026-12860 HIGH / CVE-2026-13506 HIGH）、bcpkix-jdk18on 1.80（CVE-2026-5588 MODERATE）。
+- 修复：build.gradle.kts dependencies 加 constraints——bcprov-jdk18on / bcpkix-jdk18on / bcutil-jdk18on 均 1.87（Maven Central 当前最新；用户 m03991 在卡片选 upgrade）。
+- ws 告警（用户 m03968）：GHSA-37g9-w4hg-h9qr / CVE-2026-140009（WebSocket 自动 pong 内存耗尽 DoS，非 ICMP）；来源 tools/golden/package.json 的 ws ^8.22.0，已在 fb29f26「清理 node 时代工具与残留」删除且已在 origin/main，HEAD 无任何 package.json → 旧依赖残留，需用户在 GitHub Dependabot 页面 Dismiss。
+- 验证：IDEA 构建 0 problems；依赖解析 bcprov/bcpkix/bcutil 三件均 1.87（build/tmp/deps-after.txt）；全量 876 tests / 0 failures / 0 errors / 46 skipped，EXIT=0（build/tmp/full-test-bc-187.log）。
+- 备份：backups/build.gradle.kts.before-bouncycastle-1.87-20261231、docs 备份 *.before-q66-20261231。
+
