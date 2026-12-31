@@ -1039,6 +1039,13 @@ public final class PictionaryEngine implements CartridgeEngine {
      * 笔画只是"她看图"的输入，服务端 state 里没有画布（{@code game/pictionary/PictionaryBoard}
      * 是给 driver 攒图的旁路）。所以这里 state 不变、events 为空 ⇒ 运行时回
      * {@code committed:false}，与 golden 里那 12 条 submitStrokeBatch 的 ack 完全一致。
+     *
+     * <p>Q74 提醒：玩家是画者时，笔画批<b>不会</b>进 transition，因此 {@code runAgentTurns}
+     * 不会被它触发；「她该猜了」也不是引擎自己会推进的事（{@link #agentCommand} /
+     * {@link #recoveryCommand} 在这里故意给 null）。上游 Node 是靠事件通道驱动的：
+     * 前端每笔画发 {@code pictionary.revision}，服务端回 {@code pictionary.snapshot.request}
+     * 拿图后再开她的回合。这条链路在 LocalArcadeWebSocket 的 handleEvent 里还缺着——
+     * 别把"她不动"当成引擎 bug 去改这里的 committed 语义（会跟前端 reducer 对不上）。
      */
     private ObjectNode submitStrokeBatch(ObjectNode state, String actor) {
         if (!ROLE_PLAYER.equals(actor)) {

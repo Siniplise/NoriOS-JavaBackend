@@ -1243,3 +1243,11 @@ node tools/cdp-net-fail.js 4183 15
 - 已写入 docs/OPEN_QUESTIONS.md 的 Q74（原文照录、对应引擎与 turn planner 位置、待验证 6 条）；备份 backups/docs/OPEN_QUESTIONS.md.before-q74-20261231、HANDOFF.md.before-q74-20261231。
 - 此前 HANDOFF 追加（Q67 二次修节）因 fish 不支持 heredoc 实际未写入，本次用 node 追加补上。
 - 下一步：定位回归提交（git log 近期对 LocalArcadeWebSocket / ChipCatalog / nori-render-fix.js 的改动），核对 Q72 subagent 正在改的 ChipCatalog/LocalArcadeWebSocket 是否相关。
+
+**修复（2026-12-31，Q72+Q74 同一本地提交）**
+
+- Q74 五条根因已修：① ChessEngine.gameState 重写为前端 17 键契约（status/winner/moveHistory…）——进局不再直接判 Nori 赢，补三次重复/50 回合/子力不足/和棋；② 新增 `arcade/ArcadePacer.java`（STEP_MS 2200、thinkMs 四档、REVEAL_TOTAL_MS 11500），`runAgentTurns` 按步暂停，修 AI 推进过快；③ 质疑事件识别 `{type:"engine",event:{type:"challenge_made"}}` 包装 + `revealHoldUntil/awaitRevealHold` 静默 11.5s，修蛋糕对决缺质疑翻牌动画；④ CodenamesEngine 补 13 步教程（startTutorial/tutorialLoadStage/enforceTutorialGate/advanceTutorial/tutorialAgentCommand）并修正 settle 回合交接方向；llm 模式教程态由 `inCodenamesTutorial` 改走 engine.agentCommand；⑤ pictionary 驱动补齐（schedulePictionaryGuess / pictionaryNextRoundCommand / notePainting）。
+- 同提交含 Q72：Pharos 聊天钩子、芯片回应路由（fixed_chat 上屏 + 记忆写入 + /nori-chip 正文）、会话台词 agentMessage 注入 chat 卡带；新增 LocalArcadeWebSocketChatHooksTest、SessionStoryTest 用例。
+- 验证：IDEA 构建 isSuccess / problems []；全量 `./tools/gtest.sh --offline test` → 922 tests / 0 failures / 0 errors / 47 skipped（build/tmp/full-test-q74.log）；4183 重启（bootRun pid 850559，Started 1.779s，HTTP 200）。
+- 备份：backups/src/.../LocalArcadeWebSocket.java.before-q74-pacing-20261231 / .before-q74-reveal-gate-20261231 / .before-q74-pic-driver-20261231；ChessEngine.java.before-q74-chess-fix-20261231；CodenamesEngine.java.before-q74-codenames-tutorial-20261231；测试备份若干；docs 备份 backups/docs/OPEN_QUESTIONS.md.before-q74-fix-20261231、HANDOFF.md.before-q74-fix-20261231。
+- 待用户真机逐项验证四卡带；Q72 待验证 Pharos/芯片/气泡。

@@ -247,6 +247,8 @@ public final class ArtifactHooks {
         m.put("arg.memory.start", List.of("file"));          // 记忆过场要训练日志窗口
         m.put("arg.memory.shown", List.of("file"));
         m.put("arg.cult_truth", List.of("file", "app"));
+        // Q72：聊天里的 Pharos 口令（老 Node pushArtifactSignal(['file','app'], 'arg.seal_released')）
+        m.put("arg.seal_released", List.of("file", "app"));
         m.put("system.repaired", List.of("app"));            // 浏览器 / 消息应用安装
         return Map.copyOf(m);
     }

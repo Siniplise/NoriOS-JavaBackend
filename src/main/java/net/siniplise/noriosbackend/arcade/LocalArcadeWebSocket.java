@@ -20,6 +20,7 @@ import net.siniplise.noriosbackend.arcade.cartridge.CartridgeEngine.CommandRejec
 import net.siniplise.noriosbackend.arcade.cartridge.CartridgeRegistry;
 import net.siniplise.noriosbackend.arcade.turn.PaintingCache;
 import net.siniplise.noriosbackend.speech.MediaSink;
+import net.siniplise.noriosbackend.speech.SpeechQueue;
 import net.siniplise.noriosbackend.tts.SpeechFramer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -182,6 +183,21 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
      */
     private volatile PaintingCache paintings = new PaintingCache();
 
+    /**
+     * 你画我猜的笔画去抖定时器（Q74）：玩家停笔 {@link ArcadePacer#PIC_DEBOUNCE_MS} 后
+     * 才叫她看图猜（对齐旧 Node {@code nori_game.js} 的 picKick/picTick）。
+     */
+    private static final java.util.concurrent.ScheduledExecutorService PIC_TIMER =
+            java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
+                Thread t = new Thread(r, "nori-pic-kick");
+                t.setDaemon(true);
+                return t;
+            });
+
+    /** 每次新笔画自增：只有最后一次停笔后的定时器才作数。 */
+    private final java.util.concurrent.atomic.AtomicLong picKickSeq =
+            new java.util.concurrent.atomic.AtomicLong();
+
     /** 装上画布缓存；{@code null} 等于换回一个空缓存。生产在 {@code GatewayWebSocketConfig} 装配。 */
     public void attachPaintings(PaintingCache cache) {
         this.paintings = cache == null ? new PaintingCache() : cache;
@@ -262,6 +278,40 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
     }
 
     /**
+     * 芯片扫描后「她说什么」的输入：对应老 Node {@code POST /nori-chip} 的 body
+     * （{@code {kind, title, summary, content}}）。{@code content} 是补丁表的
+     * {@code humanized_display}（给 LLM 的转述），不是上屏读数。
+     */
+    public record ChipAsk(String kind, String title, String summary, String content) {
+    }
+
+    /**
+     * 芯片固定台词要写进记忆的一句话：对应老 Node {@code chipRemember} 的
+     * {@code POST /nori-scriptline} body（{@code {beat, emotion, lines}}），
+     * {@code beat} 形如 {@code chip:browser.browser.buckonair.episode.aleph-pro.aleph-pro}。
+     */
+    public record ChipMemory(String beat, String emotion, List<String> lines) {
+    }
+
+    /** 接上人格层的 /nori-chip；{@code null} 等于不接（humanized_display 条目不说话）。 */
+    public void setChipAnswerer(java.util.function.Function<ChipAsk, ChatReply> chipAnswerer) {
+        this.chipAnswerer = chipAnswerer;
+    }
+
+    /** 接上记忆写入（/nori-scriptline）；{@code null} 等于不写。 */
+    public void setChipMemorySink(Consumer<ChipMemory> sink) {
+        this.chipMemorySink = sink;
+    }
+
+    /**
+     * 服务端事实往哪落账。默认走 {@code SessionRuntime.acceptServerFact}（会话线程记账、
+     * 自动推工件失效）；测试可以换成记录器，不启动会话。
+     */
+    public void setFactSink(Consumer<String> sink) {
+        this.factSink = sink;
+    }
+
+    /**
      * 换账号/登出时把世界事实投影重置成该账号的（空集合 = 新局）。
      *
      * <p>knownFacts 是单例 WS 上的副本，读档/登出后必须跟着换，
@@ -282,6 +332,8 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
         maxCompute = -1;
         currentCompute = -1;
         recoverLast = 0;
+        // Q74：换账号/读档后，上一个世界的「停笔后叫她猜」定时器必须作废。
+        picKickSeq.incrementAndGet();
         // G22：读档/登出/换账号后，manifold.web 的 state 必须一起回到出生形状再写进新 facts。
         // 以前这里只换了 knownFacts（单例 WS 上的副本），state.facts 还是旧的/空的：
         // world_joined 给前端的快照就是空 facts → 世界停在初始（管理页却有 73 条）；
@@ -498,12 +550,12 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
                     eventFrame("manifold.command.response", cartridgeId, requestId,
                             commandResponse(payload)).toString());
             case "manifold.chip.scan" -> {
-                ObjectNode result = chipScan(payload);
+                ObjectNode result = chipScan(payload, requestId);
                 if (result == null) {
                     // 表里没有这条键 / 阶段未到 / 只有骨架 —— **不接管**。
                     // 这里没有「官方读数」可以透传（本地模式没有 4174 的 exe），
                     // 编一句 text 会把前端从 chip.scan_failed 换成一个假读数，更糟。
-                    log.debug("arcade: chip.scan 未命中补丁表（contentKey={}），不接管",
+                    log.debug("arcade: chip.scan 不接管读数（contentKey={}）",
                             payload == null ? "?" : payload.path("contentKey").asString("?"));
                 } else {
                     reply.accept(eventFrame("manifold.chip.scan.result", cartridgeId, requestId, result)
@@ -1445,6 +1497,12 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
     /** 密封卷恢复节流（Node 版 `RECOVER_LAST`，1500ms）。 */
     private volatile long recoverLast;
 
+    /**
+     * 质疑揭示后的静默截止时刻（Q74）。蛋糕对决的质疑揭示动画由前端串起来（翻牌 + 3s 停留，
+     * 旧 `Pacer.AFTER_REVEAL_MS` 下限 11.5s）；不论质疑是玩家发起还是她发起，下一拍都要等满。
+     */
+    private volatile long revealHoldUntil;
+
     /** 密封卷：文件 id → {恢复事实, 算力阈值}（Node 版 `FILE_GATE`）。懒构建，第一次用到时读世界包。 */
     private Map<String, Gate> sealedGates;
 
@@ -1639,6 +1697,22 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
         this.chips = catalog != null ? catalog : ChipCatalog.empty();
     }
 
+    /** 芯片 `gate.once` 已触发过的键（内存集合；对齐老 Node 的 CHIP_ONCE，不落存档）。 */
+    private final Set<String> chipOnce = ConcurrentHashMap.newKeySet();
+
+    /** `manifold.chip.scan` 的 requestId 去重（对齐老 Node 的 CHIP_DONE，>200 清空）。 */
+    private final Set<String> chipDone = ConcurrentHashMap.newKeySet();
+
+    /** 芯片台词进语音队列的序号（qid = chip_<n>）。 */
+    private final java.util.concurrent.atomic.AtomicLong chipLineSeq =
+            new java.util.concurrent.atomic.AtomicLong();
+
+    /** 她的芯片回应（/nori-chip）；null = 没接人格层（humanized_display 条目不会说话）。 */
+    private volatile java.util.function.Function<ChipAsk, ChatReply> chipAnswerer;
+
+    /** 芯片固定台词写记忆（/nori-scriptline）；null = 不写。 */
+    private volatile Consumer<ChipMemory> chipMemorySink;
+
     /**
      * `manifold.chip.scan`：`{appId, windowType, contentKey, title?}` → `{kind, text}`。
      *
@@ -1646,9 +1720,13 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
      * 删掉 4174 后没有来源；`humanized_display` 是给 LLM 的转述（会走 `/nori-chip`，不上屏）；
      * 世界包正文也不该整段塞进 OSD 那个小窗。所以「命中」= 键存在**且有可上屏读数**。
      *
+     * <p>Q72：命中（gate 过）后还要按老 Node `chipRoute` 让 Nori 接话 —— 固定台词
+     * （`fixed_chat` / `fixed`）直接上屏并写记忆；否则有 `humanized_display` 才走
+     * `/nori-chip`。接话是另一条通道（chat 卡带的 `agentMessage`），读数回包与否不影响它。
+     *
      * @return 要回给前端的 payload；{@code null} = 不接管（调用方不回帧）
      */
-    private ObjectNode chipScan(JsonNode payload) {
+    private ObjectNode chipScan(JsonNode payload, String requestId) {
         if (payload == null || !payload.isObject()) {
             return null;
         }
@@ -1660,14 +1738,141 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
                     appId, contentKey);
             return null;
         }
-        ChipCatalog.Scan scan = chips.resolve(chipKeys(appId, contentKey), knownFacts);
-        if (scan == null) {
+        if (requestId != null && !requestId.isEmpty()) {
+            if (chipDone.size() > 200) {
+                chipDone.clear();
+            }
+            if (!chipDone.add(requestId)) {
+                return null;
+            }
+        }
+        ChipCatalog.Hit hit = chips.hit(chipKeys(appId, contentKey), knownFacts);
+        if (hit == null) {
+            return null;
+        }
+        if (ChipCatalog.gateOnce(hit.entry()) && chipOnce.contains(ChipCatalog.onceKey(hit.entry()))) {
+            // gate.once 已经说过一次了：不接管读数、也不再让她接话。
+            return null;
+        }
+        scheduleChipReact(hit, payload.path("title").asString("").strip());
+        if (hit.readout() == null || hit.readout().isEmpty()) {
+            // 只有 fixed_chat / humanized_display 的条目：没有可上屏读数，但 Nori 仍要接话。
             return null;
         }
         ObjectNode result = MAPPER.createObjectNode();
         result.put("kind", "readout");
-        result.put("text", scan.text());
+        result.put("text", hit.readout());
         return result;
+    }
+
+    /** 补丁表命中后异步让她接话（LLM 是阻塞调用，不能卡 WS 线程）。 */
+    private void scheduleChipReact(ChipCatalog.Hit hit, String title) {
+        Runnable task = () -> {
+            try {
+                chipReact(hit, title);
+            } catch (RuntimeException e) {
+                log.warn("chip: 回应失败（旁路） key={}: {}", hit.key(), e.toString());
+            }
+        };
+        if (agentRunner != null) {
+            agentRunner.accept(task);
+        } else {
+            task.run();
+        }
+    }
+
+    /**
+     * 老 Node `chipRoute` 的 Java 版：① 固定台词优先（不调 LLM，改走记忆写入）；
+     * ② 否则 `humanized_display` → `/nori-chip` → 上屏；③ 两者都没有 = 官方读数透传，
+     * 不说话、不写记忆。
+     */
+    private void chipReact(ChipCatalog.Hit hit, String title) {
+        JsonNode entry = hit.entry();
+        boolean once = ChipCatalog.gateOnce(entry);
+        String onceKey = ChipCatalog.onceKey(entry);
+        List<String> fixed = ChipCatalog.fixedChat(entry);
+        if (!fixed.isEmpty()) {
+            String mood = safeEmotion(ChipCatalog.mood(entry, 0));
+            log.info("chip: 固定台词 key={} lines={} mood={}", hit.key(), fixed.size(), mood);
+            for (int i = 0; i < fixed.size(); i++) {
+                chipSpeak(fixed.get(i), safeEmotion(ChipCatalog.mood(entry, i)));
+            }
+            if (once && onceKey != null && !onceKey.isEmpty()) {
+                chipOnce.add(onceKey);
+            }
+            chipRemember(hit.key(), mood, fixed);
+            return;
+        }
+        String bodyText = ChipCatalog.humanizedDisplay(entry);
+        if (bodyText.isEmpty()) {
+            log.debug("chip: 无正文 key={} -> 官方读数透传（不写记忆、不说话）", hit.key());
+            return;
+        }
+        var answerer = chipAnswerer;
+        if (answerer == null) {
+            log.debug("chip: 未接 /nori-chip（key={}），不说话", hit.key());
+            return;
+        }
+        String safeTitle = title == null ? "" : title;
+        String memo = ChipCatalog.workingMemory(entry);
+        if (memo.isEmpty()) {
+            memo = "扫了《" + (safeTitle.isEmpty() ? "一个窗口" : safeTitle) + "》。";
+        }
+        if (memo.length() > 80) {
+            memo = memo.substring(0, 80);
+        }
+        ChatReply reply = answerer.apply(new ChipAsk("authored", safeTitle, memo, bodyText));
+        if (reply == null || reply.text() == null || reply.text().strip().isEmpty()) {
+            return;
+        }
+        chipSpeak(reply.text().strip(), safeEmotion(reply.emotion()));
+        if (once && onceKey != null && !onceKey.isEmpty()) {
+            chipOnce.add(onceKey);
+        }
+    }
+
+    /** 芯片的一句台词：先排进语音队列（/nori-line 取走合成），再作为 agentMessage 上 chat 卡带。 */
+    private void chipSpeak(String text, String emotion) {
+        String t = text == null ? "" : text.strip();
+        if (t.isEmpty()) {
+            return;
+        }
+        String emo = safeEmotion(emotion);
+        if (observer != null) {
+            try {
+                observer.enqueue(new SpeechQueue.Line("chip_" + chipLineSeq.incrementAndGet(), 0, 1, t, emo));
+            } catch (RuntimeException e) {
+                log.warn("chip: 语音入队失败（旁路）: {}", e.toString());
+            }
+        }
+        pushGameLine(t);
+    }
+
+    /** 固定台词写记忆：POST /nori-scriptline 的 Java 直调（beat=chip:<key 去掉前缀>，≤40 字，≤12 行）。 */
+    private void chipRemember(String key, String emotion, List<String> lines) {
+        Consumer<ChipMemory> sink = chipMemorySink;
+        if (sink == null || lines == null || lines.isEmpty()) {
+            return;
+        }
+        String rest = key == null ? "" : key.replaceFirst("^[a-z][a-z0-9_]*:", "");
+        String beat = "chip:" + rest;
+        if (beat.length() > 40) {
+            beat = beat.substring(0, 40);
+        }
+        List<String> capped = lines.size() > 12 ? List.copyOf(lines.subList(0, 12)) : List.copyOf(lines);
+        try {
+            sink.accept(new ChipMemory(beat, safeEmotion(emotion), capped));
+        } catch (RuntimeException e) {
+            log.warn("chip: 记忆写入失败（旁路）: {}", e.toString());
+        }
+    }
+
+    /** 情绪只能是 ChatEngine 认的那几个（前端 schema 会校验），不认识的就退回 neutral。 */
+    private static String safeEmotion(String emotion) {
+        if (emotion == null || emotion.isEmpty()) {
+            return "neutral";
+        }
+        return ChatEngine.EMOTIONS.contains(emotion) ? emotion : "neutral";
     }
 
     /**
@@ -2094,10 +2299,20 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
                 broadcast(transitionMessage(cartridgeId, commit));
                 broadcast(fenceMessage(cartridgeId, runtime));
                 copyEvents(commit.transition(), collected);
+                // 质疑揭示：玩家自己发起的质疑也要让前端把翻牌动画播完（Q74）
+                if (hasEvent(commit.transition(), "challenge_made")) {
+                    revealHoldUntil = System.currentTimeMillis() + ArcadePacer.AFTER_REVEAL_MS;
+                }
             }
         }
         reply.accept(dispatchSuccess(cartridgeId, requestId, runtime.headVersion(),
                 commit.committed(), commit.result()).toString());
+        // 你画我猜（Q74）：笔画命令本身不推进 state（committed:false），所以不能等
+        // “commit 后叫她走”；她该不该看图由停笔去抖决定（旧 Node picKick）。
+        if ("pictionary".equals(cartridgeId) && cmd != null
+                && "submitStrokeBatch".equals(cmd.path("type").asString(""))) {
+            schedulePictionaryGuess(cartridgeId);
+        }
         if ("chat".equals(cartridgeId) && cmd != null) {
             String cmdType = cmd.path("type").asString("");
             if ("audioStarted".equals(cmdType) || "audioDone".equals(cmdType)) {
@@ -2129,10 +2344,14 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
             });
         }
         // 聊天卡带：玩家消息已经落进 state，她的回复交给后台线程（LLM 是阻塞调用）。
-        if (chatReply != null && "chat".equals(cartridgeId)
+        if ("chat".equals(cartridgeId)
                 && "playerMessage".equals(cmd.path("type").asString(""))) {
             String text = cmd.path("text").asString("");
-            agentRunner.accept(() -> runChatReply(text));
+            // Q72：聊天里提到 Pharos / 法罗斯 也算口令（老 Node maybePharos，独立于有没有接 LLM）。
+            maybePharos(text);
+            if (chatReply != null) {
+                agentRunner.accept(() -> runChatReply(text));
+            }
         }
     }
 
@@ -2143,6 +2362,124 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
             sb.append(entry.getKey());
         }
         return sb.append("]").toString();
+    }
+
+    // ── 聊天里的 Pharos 口令（Q72，对齐老 Node maybePharos）──────────
+
+    /** Pharos 口令事实（老 Node `addFact('arg.seal_released','chat.passphrase')`）。 */
+    private static final String PHAROS_FACT = "arg.seal_released";
+
+    /** 老 Node 的 1200 ms 延迟：等玩家这条聊天帧落定再记事实。 */
+    private static final long PHAROS_DELAY_MS = 1200L;
+
+    private volatile long pharosDelayMs = PHAROS_DELAY_MS;
+
+    /** 正在延迟里的口令文本（同一句连发只排一次）。 */
+    private final Set<String> pharosPending = ConcurrentHashMap.newKeySet();
+
+    /** 服务端事实落账渠道；默认走 {@link SessionRuntime#acceptServerFact}，测试可替换。 */
+    private volatile Consumer<String> factSink;
+
+    /** 测试用：把 Pharos 延迟调短（生产固定 1200 ms）。 */
+    void setPharosDelayMs(long ms) {
+        this.pharosDelayMs = Math.max(0L, ms);
+    }
+
+    /**
+     * Q72：聊天里提到 Pharos / 法罗斯 也算口令 —— 对齐老 Node `maybePharos`：
+     * 还没有 `arg.seal_released` 时，延迟 1200 ms 记上它。**只记事实，不造台词**：
+     * 台词表里 `arg_seal_released` 的 `lines=[]` 是老端「只记不说」的设计，
+     * 之后 Nori 上屏的话由对话 LLM 基于记忆自己说。
+     *
+     * <p>去重两层：`knownFacts`（事实已到就不再排期）+ `pharosPending`（同一句连发只排一次）。
+     * 延迟到期时再比一次 `knownFacts` 引用：期间换账号 / 重置世界（`resetFacts` 换掉集合）
+     * 就作废，不会把上一局的「Pharos 已说」漏进新账号。
+     */
+    void maybePharos(String text) {
+        if (text == null || text.isEmpty()) {
+            return;
+        }
+        String lower = text.toLowerCase(java.util.Locale.ROOT);
+        if (!lower.contains("pharos") && !lower.contains("法罗斯")) {
+            return;
+        }
+        if (knownFacts.contains(PHAROS_FACT)) {
+            return;
+        }
+        if (!pharosPending.add(lower)) {
+            return;
+        }
+        final Set<String> factsAtSchedule = knownFacts;
+        final long delay = pharosDelayMs;
+        try {
+            CompletableFuture.delayedExecutor(delay, TimeUnit.MILLISECONDS).execute(() -> {
+                try {
+                    if (knownFacts != factsAtSchedule || knownFacts.contains(PHAROS_FACT)) {
+                        return;
+                    }
+                    acceptFact(PHAROS_FACT);
+                    log.info("arcade: chat.passphrase → {}（聊天里提到 Pharos）", PHAROS_FACT);
+                } finally {
+                    pharosPending.remove(lower);
+                }
+            });
+        } catch (RuntimeException e) {
+            pharosPending.remove(lower);
+            log.warn("arcade: Pharos 延迟任务排期失败: {}", e.toString());
+        }
+    }
+
+    /** 记一个服务端事实：优先用注入的 sink，缺省走会话（并在落地后刷新 facts 投影）。 */
+    private void acceptFact(String factId) {
+        Consumer<String> sink = factSink;
+        if (sink != null) {
+            sink.accept(factId);
+            return;
+        }
+        if (observer == null) {
+            return;
+        }
+        observer.acceptServerFact(factId).whenComplete((v, err) -> {
+            if (err != null) {
+                log.warn("arcade: 记事实 {} 失败: {}", factId, err.toString());
+                return;
+            }
+            requestFactsRefresh();
+        });
+    }
+
+    /**
+     * Q72：让一句台词上 chat 卡带（老 Node `pushGameLineRaw` → `AGENT_CHAT_PUSH` →
+     * `pushAgentChatRaw`）。
+     *
+     * <p>条件对齐老 Node：text 非空、`from !== 'chat'`、非 ui。Java 侧的调用点是剧情台词
+     * （{@code SessionRuntime.deliver}）与芯片回应（{@code chipSpeak}），都不是 chat LLM 的回复
+     * （那走 {@code runChatReply} 自己的分块推流），所以不会重复。文本超过 500 字截断
+     * （老 Node `t.slice(0,500)`）。
+     *
+     * @return 是否真的提交进 chat 卡带（没挂载 / 被拒返回 false）
+     */
+    public boolean pushGameLine(String text) {
+        String t = text == null ? "" : text.strip();
+        if (t.isEmpty()) {
+            return false;
+        }
+        if (t.length() > 500) {
+            t = t.substring(0, 500);
+        }
+        CartridgeRuntime runtime = mounted.get(ChatEngine.ID);
+        if (runtime == null) {
+            return false;
+        }
+        ObjectNode cmd = MAPPER.createObjectNode();
+        cmd.put("type", "agentMessage");
+        cmd.put("text", t);
+        CartridgeRuntime.Commit commit = chatDispatch(runtime, cmd);
+        if (commit == null || !commit.committed()) {
+            return false;
+        }
+        log.info("arcade: AGENTCHAT → 原版气泡（{} 字）", t.length());
+        return true;
     }
 
     /** 一次回复最多拆成几块（前端聊天面板只留最近 3 条，太多会把玩家消息挤掉）。 */
@@ -2452,6 +2789,92 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
         }
     }
 
+    /**
+     * 你画我猜：玩家停笔后叫她看图（Q74）。
+     *
+     * <p>对齐旧 Node nori_game.js 的 picKick/picTick：每来一批笔画重置定时器，停笔
+     * {@link ArcadePacer#PIC_DEBOUNCE_MS} 后才真正跑她的回合。缺了这一步，玩家画完
+     * 她永远不动（submitStrokeBatch 不改 state，原来只靠 commit.committed() 才触发她的回合）。
+     */
+    private void schedulePictionaryGuess(String cartridgeId) {
+        if ("off".equals(agentMode) || agentRunner == null) {
+            return;
+        }
+        long token = picKickSeq.incrementAndGet();
+        PIC_TIMER.schedule(() -> {
+            if (picKickSeq.get() != token) {
+                return;   // 期间又来了新笔画：等玩家真正停笔
+            }
+            CartridgeRuntime runtime = mounted.get(cartridgeId);
+            if (runtime == null || !pictionaryAwaitingNoriGuess(runtime.state())) {
+                return;   // 轮次没停在她猜（她画/玩家猜/轮已结束），不用叫
+            }
+            ArrayNode collected = MAPPER.createArrayNode();
+            agentRunner.accept(() -> {
+                try {
+                    runAgentTurns(cartridgeId, collected);
+                } catch (ArcadeAgentException e) {
+                    log.error("arcade: 她的回合中断 —— {}", e.scene(), e);
+                    broadcast(agentErrorFrame(cartridgeId, e));
+                } finally {
+                    CartridgeRuntime target = mounted.get(cartridgeId);
+                    if (target != null) {
+                        appendReport(cartridgeId, target, collected);
+                    }
+                }
+            });
+        }, ArcadePacer.PIC_DEBOUNCE_MS, TimeUnit.MILLISECONDS);
+    }
+
+    /** 你画我猜：局面是否停在“轮到她猜”（回合进行中、这一轮还在 active、猜者是 agent）。 */
+    static boolean pictionaryAwaitingNoriGuess(JsonNode state) {
+        JsonNode game = pictionaryGame(state);
+        if (game == null || !"PLAYING".equals(game.path("phase").asString(""))) {
+            return false;
+        }
+        JsonNode round = game.get("round");
+        if (round == null || !round.isObject()
+                || !"active".equals(round.path("status").asString(""))) {
+            return false;
+        }
+        return "agent".equals(round.path("roles").path("guesser").asString(""));
+    }
+
+    /**
+     * 你画我猜：轮已结束（solved/skipped）但整局还在 PLAYING ⇒ 该她发 startNextRound。
+     *
+     * <p>golden/20261030-174825 的 ws.jsonl（seq 1492、1529、1618）里，轮与轮之间是
+     * actor:agent, cmd:{type:startNextRound} 推进的；前端只显示倒计时，不 dispatch。
+     * 没有这一步，一轮画完就永远停在 round.status=skipped/solved。
+     */
+    static JsonNode pictionaryNextRoundCommand(String cartridgeId, JsonNode state) {
+        if (!"pictionary".equals(cartridgeId)) {
+            return null;
+        }
+        JsonNode game = pictionaryGame(state);
+        if (game == null || !"PLAYING".equals(game.path("phase").asString(""))) {
+            return null;
+        }
+        JsonNode round = game.get("round");
+        if (round == null || !round.isObject()
+                || "active".equals(round.path("status").asString(""))) {
+            return null;
+        }
+        ObjectNode cmd = MAPPER.createObjectNode();
+        cmd.put("type", "startNextRound");
+        cmd.put("atMs", System.currentTimeMillis());
+        return cmd;
+    }
+
+    /** 你画我猜的 gameState（PictionaryEngine 的状态是 {settings, gameState}）。 */
+    private static JsonNode pictionaryGame(JsonNode state) {
+        if (state == null || !state.isObject()) {
+            return null;
+        }
+        JsonNode game = state.get("gameState");
+        return game != null && game.isObject() ? game : null;
+    }
+
     /** 把一份 transition 里的 events 追加进本轮收集器（没有 events 就什么都不做）。 */
     private static void copyEvents(JsonNode transition, ArrayNode into) {
         JsonNode events = transition == null ? null : transition.get("events");
@@ -2544,20 +2967,44 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
             return;
         }
         synchronized (agentLock) {
+            long turnStart = System.currentTimeMillis();
+            if (!awaitRevealHold(cartridgeId)) {
+                return;
+            }
             for (int step = 0; step < MAX_AGENT_STEPS; step++) {
+                if (!awaitRevealHold(cartridgeId)) {
+                    return;
+                }
                 CartridgeRuntime runtime = mounted.get(cartridgeId);
                 if (runtime == null || !runtime.hasEngine()) {
                     return;
                 }
                 CartridgeEngine engine = runtime.engine();
-                JsonNode command = decide(cartridgeId, step, runtime, engine);
+                // 你画我猜（Q74）：轮与轮之间由她发 startNextRound（golden 里 actor:agent），
+                // 前端只显示倒计时、不 dispatch；否则一轮结束就永远停在 skipped/solved。
+                JsonNode nextRound = pictionaryNextRoundCommand(cartridgeId, runtime.state());
+                boolean autoNextRound = nextRound != null;
+                JsonNode command = autoNextRound ? nextRound : decide(cartridgeId, step, runtime, engine);
+                if (autoNextRound && !pauseQuietly(
+                        ArcadePacer.PIC_NEXT_ROUND_MS, cartridgeId, "下一轮")) {
+                    return;
+                }
+                // 节奏闸门（Q74）：从"轮到她"算起至少等最短思考时间，别秒回
+                if (command != null && !autoNextRound && !pauseQuietly(
+                        ArcadePacer.waitMs(ArcadePacer.thinkMs(cartridgeId),
+                                System.currentTimeMillis() - turnStart),
+                        cartridgeId, "思考")) {
+                    return;
+                }
                 CartridgeRuntime.Commit commit = null;
                 if (command != null) {
                     try {
                         commit = runtime.dispatch("agent", command);
+                        notePainting(cartridgeId, command);
                     } catch (CommandRejected rejected) {
                         log.warn("arcade: {} 她的动作被拒（{}）", cartridgeId, rejected.getMessage());
-                        if (!"rules".equals(agentMode)) {
+                        if (!"rules".equals(agentMode)
+                                && !inCodenamesTutorial(cartridgeId, runtime.state())) {
                             // 大脑给了一条引擎不认的命令：这是要修的 bug，不是"她不想动"
                             throw new ArcadeAgentException(cartridgeId, step, runtime.headVersion(),
                                     ArcadeAgentException.summarize(runtime.state()),
@@ -2583,6 +3030,7 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
                     }
                     try {
                         commit = runtime.dispatch("agent", recovery);
+                        notePainting(cartridgeId, recovery);
                     } catch (RuntimeException e) {
                         log.warn("arcade: {} 兜底 pass 也被拒，停止自动走: {}", cartridgeId, e.toString());
                         return;
@@ -2594,16 +3042,42 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
                 broadcast(transitionMessage(cartridgeId, commit));
                 broadcast(fenceMessage(cartridgeId, runtime));
                 copyEvents(commit.transition(), collected);
+
+                // 节奏闸门（Q74）：质疑揭示后静默等前端动画播完；其余步间一条一条发
+                if (autoNextRound) {
+                    // 新一轮开始了：思考时间从这一刻重新算（否则 thinkMs 早已被上一轮耗完）
+                    turnStart = System.currentTimeMillis();
+                }
+                boolean challenged = hasEvent(commit.transition(), "challenge_made");
+                if (challenged) {
+                    revealHoldUntil = System.currentTimeMillis() + ArcadePacer.AFTER_REVEAL_MS;
+                }
+                long wait = challenged ? ArcadePacer.AFTER_REVEAL_MS
+                        : (step + 1 < MAX_AGENT_STEPS ? ArcadePacer.STEP_MS : 0);
+                if (!pauseQuietly(wait, cartridgeId, challenged ? "质疑揭示" : "步间")) {
+                    return;
+                }
             }
             log.warn("arcade: {} 她的回合连续走了 {} 步仍未交回，停止（agent 模式={}）",
                     cartridgeId, MAX_AGENT_STEPS, agentMode);
         }
     }
 
+    /** 森林寻宝教程态（state.tutorial 为对象）：教程脚本固定，不走大脑。 */
+    static boolean inCodenamesTutorial(String cartridgeId, JsonNode state) {
+        if (!"codenames".equals(cartridgeId) || state == null) {
+            return false;
+        }
+        JsonNode tutorial = state.get("tutorial");
+        return tutorial != null && tutorial.isObject();
+    }
+
     /** 这一步该做什么：规则 / 大脑二选一；出错时抛 {@link ArcadeAgentException}，绝不静默降级。 */
     private JsonNode decide(String cartridgeId, int step, CartridgeRuntime runtime,
                             CartridgeEngine engine) {
-        if ("rules".equals(agentMode)) {
+        // 森林寻宝教程（Q74）：教程脚本是固定流程，LLM 不可能猜中每一步；
+        // 教程态直接由引擎的 agentCommand 驱动（哪怕 agentMode=llm），普通对局仍走大脑。
+        if ("rules".equals(agentMode) || inCodenamesTutorial(cartridgeId, runtime.state())) {
             try {
                 return engine.agentCommand(runtime.state());
             } catch (RuntimeException e) {
@@ -2636,6 +3110,52 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
                     ArcadeAgentException.summarize(runtime.state()),
                     "大脑调用异常: " + e, e);
         }
+    }
+
+    /** 节奏闸门：睡 ms 毫秒；被中断返回 false（调用方停止自动走）。 */
+    private static boolean pauseQuietly(long ms, String cartridgeId, String phase) {
+        if (ms <= 0) {
+            return true;
+        }
+        log.debug("arcade: {} {}等待 {}ms（节奏闸门）", cartridgeId, phase, ms);
+        try {
+            Thread.sleep(ms);
+            return true;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            log.warn("arcade: {} 节奏等待被中断（{}）", cartridgeId, phase);
+            return false;
+        }
+    }
+
+    /**
+     * transition 的 events 里是否有该类型事件（如蛋糕对决的 challenge_made）。
+     * 引擎事件包在 {@code {type:"engine", event:{...}}} 里（前端 dF 也是这么解的），两种都认。
+     */
+    static boolean hasEvent(JsonNode transition, String type) {
+        JsonNode events = transition == null ? null : transition.get("events");
+        if (events == null || !events.isArray()) {
+            return false;
+        }
+        for (JsonNode event : events) {
+            String t = event.path("type").asString("");
+            if (type.equals(t)) {
+                return true;
+            }
+            if ("engine".equals(t) && type.equals(event.path("event").path("type").asString(""))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 等质疑揭示静默期满（Q74）；被中断返回 false。 */
+    private boolean awaitRevealHold(String cartridgeId) {
+        long left = revealHoldUntil - System.currentTimeMillis();
+        if (left <= 0) {
+            return true;
+        }
+        return pauseQuietly(left, cartridgeId, "质疑揭示");
     }
 
     /** 她这步失败的前端通知：带卡带、版本、原因，界面能显示"她卡住了"而不是装死。 */

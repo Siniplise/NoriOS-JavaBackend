@@ -174,9 +174,11 @@ def main():
     fenF = cli.last_fen()
     g = cli.last_game() or {}
     check("最终 FEN 有 6 段", bool(fenF) and len(fenF.split()) == 6, (fenF or "")[:70])
-    check("history 有记录", isinstance(g.get("history"), list) and len(g["history"]) > 0,
-          "history=%d 步" % len(g.get("history") or []))
-    check("phase 合法", g.get("phase") in ("playing", "checkmate", "stalemate", "draw", "resigned"),
+    check("moveHistory 有记录", isinstance(g.get("moveHistory"), list) and len(g["moveHistory"]) > 0,
+          "moveHistory=%d 步" % len(g.get("moveHistory") or []))
+    check("status 合法", g.get("status") in ("playing", "checkmate", "stalemate", "draw", "resigned"),
+          "status=%s" % g.get("status"))
+    check("phase 合法", g.get("phase") in ("opening", "middlegame", "endgame"),
           "phase=%s" % g.get("phase"))
 
     ws.close()

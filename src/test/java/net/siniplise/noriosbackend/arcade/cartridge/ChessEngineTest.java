@@ -22,7 +22,10 @@ import tools.jackson.databind.node.ObjectNode;
  * 表现是"棋局结束了玩家还能走"或"她走了一步不合法然后卡住"——都很难归因。
  *
  * <p>规则本身（{@link MoveGen}）已有自己的测试；这里只验**引擎对这层的接线**：
- * FEN 有没有更新、phase 有没有推进、非法步有没有被拒、她给的是不是合法步。
+ * FEN 有没有更新、status 有没有推进（终局）、派生字段有没有算对、非法步有没有被拒、她给的是不是合法步。
+ *
+ * <p>★ Q74 之后 gameState 与前端 ChessScreen 的 reducer 输出逐字段同形（status/winner/turn/"white"/
+ * moveHistory/startFen/...），这里从 state 字段层面盯住这个契约 —— 少一个 status，前端就当对局已结束。
  */
 class ChessEngineTest {
 
@@ -32,19 +35,30 @@ class ChessEngineTest {
 
     // ── 小工具 ────────────────────────────────────────────────
 
-    /** 直接把局面摆成指定 FEN（跳过开局流程，构造边界局用）。 */
+    /** 直接把局面摆成指定 FEN（跳过开局流程，构造边界局用）；字段与前端 reducer 同形。 */
     private ObjectNode stateAt(String fen) {
         ObjectNode st = engine.initialState();
         ObjectNode settings = (ObjectNode) st.get("settings");
         settings.put("playerSide", "white");
+        Board b = Board.fromFen(fen);
         ObjectNode game = st.putObject("gameState");
         game.put("fen", fen);
-        game.put("phase", "playing");
-        Board b = Board.fromFen(fen);
-        game.put("turn", b.turn() == Board.WHITE ? "w" : "b");
-        game.put("moveNumber", b.fullmove());
-        game.putNull("lastMove");
-        game.putArray("history");
+        game.put("pgn", "");
+        game.put("turn", b.turn() == Board.WHITE ? "white" : "black");
+        game.put("phase", "opening");
+        game.put("status", "playing");
+        game.put("fullMoveNumber", b.fullmove());
+        game.put("halfMoveClock", b.halfmove());
+        game.put("isCheck", false);
+        game.put("isCheckmate", false);
+        game.put("isStalemate", false);
+        game.put("isDraw", false);
+        game.put("isInsufficientMaterial", false);
+        game.put("isThreefoldRepetition", false);
+        game.putNull("winner");
+        game.putArray("moveHistory");
+        game.put("startFen", fen);
+        game.putNull("openingMatch");
         return st;
     }
 
@@ -66,8 +80,24 @@ class ChessEngineTest {
         return r.state().path("gameState").path("fen").asString("");
     }
 
+    /** 对局状态（前端 ChessScreen 看的就是这个字段）。 */
+    private static String statusOf(CartridgeEngine.ApplyResult r) {
+        return r.state().path("gameState").path("status").asString("");
+    }
+
+    /** 赢家颜色：null = 对局进行中，"white"/"black" = 胜方，"draw" = 和棋。 */
+    private static String winnerOf(CartridgeEngine.ApplyResult r) {
+        JsonNode w = r.state().path("gameState").path("winner");
+        return (w == null || w.isNull()) ? null : w.asString();
+    }
+
+    /** 阶段标签：opening/middlegame/endgame（不是对局状态）。 */
     private static String phaseOf(CartridgeEngine.ApplyResult r) {
         return r.state().path("gameState").path("phase").asString("");
+    }
+
+    private static boolean flag(CartridgeEngine.ApplyResult r, String field) {
+        return r.state().path("gameState").path(field).asBoolean(false);
     }
 
     // ── 初始状态 ──────────────────────────────────────────────
@@ -106,7 +136,10 @@ class ChessEngineTest {
         CartridgeEngine.ApplyResult r = engine.reduce(st, "player", start);
 
         assertThat(fenOf(r)).isEqualTo(ChessEngine.START_FEN);
-        assertThat(phaseOf(r)).isEqualTo("playing");
+        assertThat(statusOf(r)).as("对局状态走 status（旧实现写 phase，前端不认 → Q74）").isEqualTo("playing");
+        assertThat(r.state().path("gameState").path("turn").asString()).isEqualTo("white");
+        assertThat(phaseOf(r)).as("phase 只是阶段标签").isEqualTo("opening");
+        assertThat(winnerOf(r)).as("开局时 winner 必须是 null").isNull();
         assertThat(r.state().path("settings").path("difficulty").asString()).isEqualTo("serious");
         assertThat(r.events().toString()).as("要有 game_start 事件").contains("game_start");
     }
@@ -136,16 +169,27 @@ class ChessEngineTest {
     // ── 走子 ──────────────────────────────────────────────────
 
     @Test
-    @DisplayName("走 e2e4：FEN 更新、turn 变 b、history 记一条")
+    @DisplayName("走 e2e4：FEN 更新、turn 变 black、moveHistory 记一条前端形状摘要")
     void playMove() {
         ObjectNode st = stateAt(ChessEngine.START_FEN);
         CartridgeEngine.ApplyResult r = engine.reduce(st, "player", move("e2", "e4"));
 
         assertThat(fenOf(r)).contains("4P3");
         assertThat(fenOf(r).split(" ")[1]).isEqualTo("b");
-        assertThat(r.state().path("gameState").path("history").size()).isEqualTo(1);
-        assertThat(r.state().path("gameState").path("lastMove").path("san").asString())
-                .isEqualTo("e4");
+        JsonNode item = r.state().path("gameState").path("moveHistory").get(0);
+        assertThat(r.state().path("gameState").path("moveHistory").size()).isEqualTo(1);
+        assertThat(item.path("san").asString()).isEqualTo("e4");
+        assertThat(item.path("by").asString()).isEqualTo("white");
+        assertThat(item.path("piece").asString()).isEqualTo("p");
+        assertThat(item.path("move").path("from").asString()).isEqualTo("e2");
+        assertThat(item.path("move").path("to").asString()).isEqualTo("e4");
+        assertThat(item.has("captured")).isFalse();
+        assertThat(item.path("isPromotion").asBoolean()).isFalse();
+        // 前端 ChessScreen 的 turn 是 "white"/"black"（旧实现的 "w"/"b" 会被判成"不是你的回合"）
+        assertThat(r.state().path("gameState").path("turn").asString()).isEqualTo("black");
+        assertThat(statusOf(r)).isEqualTo("playing");
+        assertThat(winnerOf(r)).isNull();
+        assertThat(r.state().path("gameState").path("pgn").asString()).isEqualTo("1. e4");
         assertThat(r.result().path("san").asString()).isEqualTo("e4");
     }
 
@@ -187,10 +231,18 @@ class ChessEngineTest {
         CartridgeEngine.ApplyResult r3 = engine.reduce(r2.state(), "player", move("g2", "g4"));
         CartridgeEngine.ApplyResult r4 = engine.reduce(r3.state(), "agent", move("d8", "h4"));
 
-        assertThat(phaseOf(r4))
-                .as("Qh4# 是将死，phase 必须是 checkmate（否则前端还以为能走）")
+        assertThat(statusOf(r4))
+                .as("Qh4# 是将死，status 必须是 checkmate（否则前端还以为能走）")
                 .isEqualTo("checkmate");
-        assertThat(r4.state().path("gameState").path("history").size()).isEqualTo(4);
+        assertThat(winnerOf(r4)).as("Qh4# 是黑方将死白方，赢家是下将的一方（黑）").isEqualTo("black");
+        assertThat(flag(r4, "isCheck")).isTrue();
+        assertThat(flag(r4, "isCheckmate")).isTrue();
+        assertThat(flag(r4, "isStalemate")).isFalse();
+        assertThat(r4.state().path("gameState").path("moveHistory").size()).isEqualTo(4);
+        assertThat(r4.state().path("gameState").path("moveHistory").get(3).path("san").asString())
+                .isEqualTo("Qh4#");
+        assertThat(r4.state().path("gameState").path("moveHistory").get(3).path("isCheckmate").asBoolean())
+                .isTrue();
         assertThat(r4.events().toString()).contains("game_ended");
 
         // 终局后不能再走
@@ -205,12 +257,17 @@ class ChessEngineTest {
     }
 
     @Test
-    @DisplayName("认输：phase=resigned，且发起方输")
+    @DisplayName("认输：status=resigned、winner=对方颜色，且发出 game_ended")
     void resign() {
+        // 玩家执白认输 ⇒ 赢家是黑
         ObjectNode st = stateAt(ChessEngine.START_FEN);
         CartridgeEngine.ApplyResult r = engine.reduce(st, "player", cmd("resign"));
-        assertThat(phaseOf(r)).isEqualTo("resigned");
+        assertThat(statusOf(r)).isEqualTo("resigned");
+        assertThat(winnerOf(r)).isEqualTo("black");
         assertThat(r.events().toString()).contains("game_ended");
+        assertThatThrownBy(() -> engine.reduce(r.state(), "player", move("e2", "e4")))
+                .as("认输后不能再走")
+                .isInstanceOf(CartridgeEngine.CommandRejected.class);
     }
 
     // ── 特殊规则（这些最容易错，错了没人报错）──────────────────
@@ -231,6 +288,10 @@ class ChessEngineTest {
         assertThat(fenOf(r).split(" ")[2])
                 .as("白方易位权用掉后应从 KQkq 里去掉 K/Q")
                 .doesNotContain("K");
+        JsonNode item = r.state().path("gameState").path("moveHistory").get(0);
+        assertThat(item.path("isCastling").asBoolean()).as("易位手必须标 isCastling").isTrue();
+        assertThat(item.path("move").path("from").asString()).isEqualTo("e1");
+        assertThat(item.path("move").path("to").asString()).isEqualTo("g1");
     }
 
     @Test
@@ -256,6 +317,10 @@ class ChessEngineTest {
         assertThat(fenOf(r).split(" ")[0])
                 .as("指定 n 就必须升马 —— 忽略指定的后果是玩家以为升了后")
                 .startsWith("N");
+        JsonNode item = r.state().path("gameState").path("moveHistory").get(0);
+        assertThat(item.path("isPromotion").asBoolean()).isTrue();
+        assertThat(item.path("promotionPiece").asString()).isEqualTo("n");
+        assertThat(item.path("move").path("promotion").asString()).as("前端重放升变要看 move.promotion").isEqualTo("n");
     }
 
     @Test
@@ -319,7 +384,7 @@ class ChessEngineTest {
 
             CartridgeEngine.ApplyResult r = engine.reduce(state, actor, c);
             state = r.state();
-            if (!"playing".equals(phaseOf(r))) {
+            if (!"playing".equals(statusOf(r))) {
                 break;
             }
         }
@@ -330,5 +395,162 @@ class ChessEngineTest {
     @DisplayName("没开局时 agentCommand 返回 null（不该她动）")
     void agentCommandNullBeforeStart() {
         assertThat(engine.agentCommand(engine.initialState())).isNull();
+    }
+
+    // ── Q74：state schema 与前端 reducer 对齐 ──────────────────
+
+    @Test
+    @DisplayName("★ Q74：startGame 的 gameState 与前端 bn() 同形（status/winner/turn/moveHistory/...）")
+    void gameStateMatchesFrontendShape() {
+        ObjectNode start = MAPPER.createObjectNode();
+        start.put("type", "startGame");
+        start.put("side", "white");
+        CartridgeEngine.ApplyResult r = engine.reduce(engine.initialState(), "player", start);
+        JsonNode g = r.state().path("gameState");
+
+        // 前端 ChessScreen 的分支只看 status；缺失 ≠ "playing" → 一进对局就被判成已结束，
+        // 再读不到 winner → 结果页按"Nori 赢了"渲染（用户报的症状）。
+        assertThat(statusOf(r)).isEqualTo("playing");
+        assertThat(g.path("turn").asString()).isEqualTo("white");
+        assertThat(g.path("winner").isNull()).as("对局进行中 winner 必须是 null").isTrue();
+        assertThat(g.path("phase").asString()).as("phase 是阶段标签，不是对局状态").isEqualTo("opening");
+        assertThat(g.path("startFen").asString()).isEqualTo(ChessEngine.START_FEN);
+        assertThat(g.path("moveHistory").isArray()).isTrue();
+        assertThat(g.path("moveHistory").size()).isZero();
+        assertThat(g.path("fullMoveNumber").asInt()).isEqualTo(1);
+        assertThat(g.path("halfMoveClock").asInt()).isZero();
+        assertThat(g.path("isCheck").asBoolean()).isFalse();
+        assertThat(g.path("isCheckmate").asBoolean()).isFalse();
+        assertThat(g.path("isStalemate").asBoolean()).isFalse();
+        assertThat(g.path("isDraw").asBoolean()).isFalse();
+        assertThat(g.path("isInsufficientMaterial").asBoolean()).isFalse();
+        assertThat(g.path("isThreefoldRepetition").asBoolean()).isFalse();
+        assertThat(g.path("openingMatch").isNull()).isTrue();
+        assertThat(g.path("pgn").asString()).isEmpty();
+        for (String f : new String[]{"fen", "pgn", "turn", "phase", "status", "fullMoveNumber",
+                "halfMoveClock", "isCheck", "isCheckmate", "isStalemate", "isDraw",
+                "isInsufficientMaterial", "isThreefoldRepetition", "winner", "moveHistory",
+                "startFen", "openingMatch"}) {
+            assertThat(g.has(f)).as("gameState 缺前端 bn() 的字段 %s", f).isTrue();
+        }
+    }
+
+    @Test
+    @DisplayName("吃子手：moveHistory 摘要带 captured，且 by/move{piece,from,to}/san 与前端 ld() 同形")
+    void moveHistoryItemCapturesPiece() {
+        // 白王 e1 吃 e2 黑车
+        String fen = "4k3/8/8/8/8/8/4r3/4K3 w - - 0 1";
+        CartridgeEngine.ApplyResult r = engine.reduce(stateAt(fen), "player", move("e1", "e2"));
+        JsonNode item = r.state().path("gameState").path("moveHistory").get(0);
+
+        assertThat(item.path("by").asString()).isEqualTo("white");
+        assertThat(item.path("piece").asString()).isEqualTo("k");
+        assertThat(item.path("san").asString()).isEqualTo("Kxe2");
+        assertThat(item.path("captured").asString()).isEqualTo("r");
+        assertThat(item.path("move").path("piece").asString()).isEqualTo("k");
+        assertThat(item.path("move").path("from").asString()).isEqualTo("e1");
+        assertThat(item.path("move").path("to").asString()).isEqualTo("e2");
+        assertThat(item.path("move").has("promotion")).isFalse();
+        assertThat(item.path("isCheck").isBoolean()).isTrue();
+        assertThat(item.path("isCastling").asBoolean()).isFalse();
+        assertThat(item.path("isEnPassant").asBoolean()).isFalse();
+        assertThat(item.has("promotionPiece")).isFalse();
+    }
+
+    @Test
+    @DisplayName("★ 逼和：无合法步且未被将 → status=stalemate、winner=draw")
+    void detectsStalemate() {
+        // 黑王 a8，白后 b2→b6：a7/b7/b8 全被后控、a8 本身不被攻击 ⇒ 逼和（不是将死）
+        String fen = "k7/8/8/8/8/8/1Q6/K7 w - - 0 1";
+        CartridgeEngine.ApplyResult r = engine.reduce(stateAt(fen), "player", move("b2", "b6"));
+
+        assertThat(statusOf(r)).isEqualTo("stalemate");
+        assertThat(winnerOf(r)).isEqualTo("draw");
+        assertThat(flag(r, "isStalemate")).isTrue();
+        assertThat(flag(r, "isCheck")).isFalse();
+        assertThat(flag(r, "isCheckmate")).isFalse();
+        assertThat(flag(r, "isDraw")).as("前端 chess.js 的 isDraw() 包含 stalemate").isTrue();
+        assertThat(r.events().toString()).contains("game_ended");
+        assertThat(engine.actingIndex(r.state())).isEqualTo(-1);
+    }
+
+    @Test
+    @DisplayName("★ 三次重复：Nf3 Nf6 Ng1 Ng8 两轮 → status=draw 且 isThreefoldRepetition")
+    void detectsThreefoldRepetition() {
+        ObjectNode st = stateAt(ChessEngine.START_FEN);
+        String[][] moves = {{"g1", "f3"}, {"g8", "f6"}, {"f3", "g1"}, {"f6", "g8"},
+                {"g1", "f3"}, {"g8", "f6"}, {"f3", "g1"}, {"f6", "g8"}};
+        JsonNode state = st;
+        CartridgeEngine.ApplyResult last = null;
+        for (int i = 0; i < moves.length; i++) {
+            String actor = (i % 2 == 0) ? "player" : "agent";
+            last = engine.reduce(state, actor, move(moves[i][0], moves[i][1]));
+            state = last.state();
+            if (i < moves.length - 1) {
+                assertThat(statusOf(last)).as("第 %d 手后还没到三次重复，status 应仍是 playing", i + 1)
+                        .isEqualTo("playing");
+            }
+        }
+        assertThat(statusOf(last)).isEqualTo("draw");
+        assertThat(winnerOf(last)).isEqualTo("draw");
+        assertThat(flag(last, "isThreefoldRepetition")).isTrue();
+        assertThat(flag(last, "isDraw")).isTrue();
+        assertThat(state.path("gameState").path("moveHistory").size()).isEqualTo(8);
+        assertThat(last.events().toString()).contains("game_ended");
+    }
+
+    @Test
+    @DisplayName("★ 50 回合规则：halfMoveClock 到 100 → status=draw")
+    void detectsFiftyMoveDraw() {
+        // 半回合数 99、轮到白；白王走一步（无兵动、无吃子）→ 100
+        String fen = "7k/8/8/8/8/8/4K3/R7 w - - 99 60";
+        CartridgeEngine.ApplyResult r = engine.reduce(stateAt(fen), "player", move("e2", "e3"));
+
+        assertThat(r.state().path("gameState").path("halfMoveClock").asInt()).isEqualTo(100);
+        assertThat(statusOf(r)).isEqualTo("draw");
+        assertThat(winnerOf(r)).isEqualTo("draw");
+        assertThat(flag(r, "isDraw")).isTrue();
+        assertThat(flag(r, "isCheckmate")).isFalse();
+        assertThat(r.state().path("gameState").path("fullMoveNumber").asInt())
+                .as("黑方还没走，fullMoveNumber 不应前进").isEqualTo(60);
+    }
+
+    @Test
+    @DisplayName("★ 子力不足：只剩双王 → status=draw 且 isInsufficientMaterial")
+    void detectsInsufficientMaterial() {
+        String fen = "7k/8/8/8/8/8/8/6K1 w - - 0 1";
+        CartridgeEngine.ApplyResult r = engine.reduce(stateAt(fen), "player", move("g1", "f1"));
+
+        assertThat(statusOf(r)).isEqualTo("draw");
+        assertThat(winnerOf(r)).isEqualTo("draw");
+        assertThat(flag(r, "isInsufficientMaterial")).isTrue();
+        assertThat(flag(r, "isDraw")).isTrue();
+        assertThat(flag(r, "isCheckmate")).isFalse();
+        assertThat(r.state().path("gameState").path("moveHistory").get(0).path("isCheckmate").asBoolean())
+                .isFalse();
+    }
+
+    @Test
+    @DisplayName("协议和棋：offerDraw → acceptDraw 后 status=draw、winner=draw、isDraw=true")
+    void agreedDrawUpdatesStatusAndWinner() {
+        ObjectNode st = stateAt(ChessEngine.START_FEN);
+        CartridgeEngine.ApplyResult offered = engine.reduce(st, "player", cmd("offerDraw"));
+        assertThat(offered.state().path("drawOffer").isNull()).isFalse();
+        assertThatThrownBy(() -> engine.reduce(offered.state(), "player", cmd("offerDraw")))
+                .as("同一时刻只能有一个挂起的和棋请求")
+                .isInstanceOf(CartridgeEngine.CommandRejected.class);
+
+        CartridgeEngine.ApplyResult accepted = engine.reduce(offered.state(), "agent", cmd("acceptDraw"));
+        assertThat(statusOf(accepted)).isEqualTo("draw");
+        assertThat(winnerOf(accepted)).isEqualTo("draw");
+        assertThat(flag(accepted, "isDraw")).isTrue();
+        assertThat(flag(accepted, "isCheck")).isFalse();
+        assertThat(flag(accepted, "isCheckmate")).isFalse();
+        assertThat(flag(accepted, "isStalemate")).isFalse();
+        assertThat(accepted.state().path("drawOffer").isNull()).isTrue();
+        assertThat(accepted.events().toString()).contains("game_ended");
+        assertThatThrownBy(() -> engine.reduce(accepted.state(), "player", move("e2", "e4")))
+                .as("和棋后不能再走")
+                .isInstanceOf(CartridgeEngine.CommandRejected.class);
     }
 }

@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import net.siniplise.noriosbackend.script.ScriptTable;
 import net.siniplise.noriosbackend.speech.SpeechQueue;
@@ -150,6 +151,26 @@ class SessionStoryTest {
             // 负数（畸形帧）不能把上限写成 -1/负数
             worldFrame(runtime, "{\"type\":\"probe.world\",\"variables\":{\"idle\":{\"maxCompute\":-3}}}");
             assertThat(maxComputeOf(runtime)).isEqualTo(9);
+        } finally {
+            runtime.close();
+        }
+    }
+
+    @Test
+    @DisplayName("Q72 台词上屏旁路：台词入队时同步叫 chatLineSink，带出文本与 emotion")
+    void chatLineSinkReceivesSpokenLines() throws Exception {
+        ScriptTable table = ScriptTable.parse("""
+                {"beats":[
+                  {"id":"two_lines","when":["boot.completed"],"act":1,
+                   "emotion":"happy","lines":["欢迎回来。","坐吧。"]}
+                ]}""");
+        SessionRuntime runtime = new SessionRuntime("test", null, null, table, null);
+        List<String> seen = new CopyOnWriteArrayList<>();
+        runtime.attachChatLine((text, emotion) -> seen.add(text + "|" + emotion));
+        try {
+            runtime.onFact("boot.completed").get(5, TimeUnit.SECONDS);
+            assertThat(drainWithin(runtime, 3000)).hasSize(2);
+            assertThat(seen).containsExactly("欢迎回来。|happy", "坐吧。|happy");
         } finally {
             runtime.close();
         }

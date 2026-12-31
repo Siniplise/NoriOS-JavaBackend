@@ -4,6 +4,8 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Random;
 import java.util.function.LongSupplier;
 import java.util.regex.Pattern;
@@ -34,7 +36,7 @@ import tools.jackson.databind.node.ObjectNode;
  * settings:        { tokens, locale, seed? }        ← startGame 时与 cmd.settings 合并
  * counterpartSide: "A"                              ← player 执哪侧
  * agentSide:       "B"                              ← 她执哪侧
- * tutorial:        null                             ← 教程脚本；本类不支持（明确拒绝，不假实现）
+ * tutorial:        null | {step}                    ← 教程脚本；{@link #startGame} mode=tutorial 写入
  * </pre>
  * ★ 关键：侧别在**顶层**（{@code counterpartSide}/{@code agentSide}），不在 {@code gameState} 里。
  * 上游 reducer 的 {@code sideOf} 就是 {@code actor === "player" ? counterpartSide : agentSide}。
@@ -66,13 +68,18 @@ import tools.jackson.databind.node.ObjectNode;
  * （与 chess 相同）。顶层其它键（settings/counterpartSide/agentSide/tutorial）不动，
  * 版本号也只在真正改变局面时才 +1。
  *
- * <h2>与上游的两处已知差异（不是 bug，是本地边界）</h2>
- * <ol>
+ * <h2>教程脚本</h2>
+ * {@code startGame mode=tutorial} 照上游 reducer 的 tutorial 分支开局：固定线索词表 + 固定 key
+ * （{@code OAe}）+ agent 先手（{@code starter:B}），state 写 {@code tutorial:{step}}。
+ * 之后每一步由 {@link #advanceTutorial} 照上游 {@code WAe} 推进并补 {@code tutorial_step} 事件；
+ * 玩家的命令先过 {@link #enforceTutorialGate}（上游 {@code Kw}/{@code jAe} 的同一套文案）；
+ * 教程里的 agent 动作由 {@link #agentCommand} 按当前 step 的 scripted move 产出。
+ *
+ * <h2>与上游的唯一已知差异（不是 bug，是本地边界）</h2>
+ * <ul>
  *   <li><b>PRNG 不同</b>：上游用 {@code HV(seed)} 生成洗牌序列，这里用 {@code java.util.Random}。
  *       同 seed 不会得到同一张图。要精确复现上游局面，用 {@code restore}（上游也有这条命令）。</li>
- *   <li><b>教程脚本不实现</b>：{@code startGame mode=tutorial} 与 {@code tutorialLoadStage}
- *       直接抛 {@code CommandRejected}，而不是假装开了教程（假实现会让前端停在半截脚本里）。</li>
- * </ol>
+ * </ul>
  */
 public class CodenamesEngine implements CartridgeEngine {
 
@@ -120,6 +127,80 @@ public class CodenamesEngine implements CartridgeEngine {
      * （见 {@code docs/GAME_DRIVERS.md} §2）。这里只用最泛的通用词。
      */
     static final List<String> FALLBACK_CLUES = List.of("词语", "东西", "事情", "物品");
+
+    // ── 教程脚本（照上游 W$ / H$ / OAe / pO / fu，逐项对齐） ─────
+
+    static final String TUTORIAL_START_STEP = "nori_opening_clue";
+    static final String TUTORIAL_FREE_PLAY = "free_play";
+    static final String TUTORIAL_MOVER_PLAYER = "player";
+    static final String TUTORIAL_MOVER_AGENT = "agent";
+
+    /** 脚本一步：id + 该谁动 + 动作种类（guess/freeClue/freeGuessing/clue/loadStage）。 */
+    private record TutorialStep(String id, String mover, String kind, String clueKey, int cell,
+                                String stage) {
+    }
+
+    /** 上游 {@code W$} 的 13 步（格号即 {@code fu} 的 night1/night2/berry/monster/finale）。 */
+    private static final List<TutorialStep> TUTORIAL_SCRIPT = List.of(
+            new TutorialStep("nori_opening_clue", TUTORIAL_MOVER_AGENT, "clue", "nori_opening", -1, null),
+            new TutorialStep("player_first_treasure", TUTORIAL_MOVER_PLAYER, "guess", null, 0, null),
+            new TutorialStep("player_second_treasure", TUTORIAL_MOVER_PLAYER, "guess", null, 10, null),
+            new TutorialStep("player_berry_lesson", TUTORIAL_MOVER_PLAYER, "guess", null, 17, null),
+            new TutorialStep("player_real_clue", TUTORIAL_MOVER_PLAYER, "freeClue", null, -1, null),
+            new TutorialStep("nori_real_guessing", TUTORIAL_MOVER_AGENT, "freeGuessing", null, -1, null),
+            new TutorialStep("nori_canine_clue", TUTORIAL_MOVER_AGENT, "clue", "nori_second", -1, null),
+            new TutorialStep("player_free_guessing", TUTORIAL_MOVER_PLAYER, "freeGuessing", null, -1, null),
+            new TutorialStep("load_monster_lesson", TUTORIAL_MOVER_AGENT, "loadStage", null, -1, "monster"),
+            new TutorialStep("nori_chime_clue", TUTORIAL_MOVER_AGENT, "clue", "nori_chime", -1, null),
+            new TutorialStep("player_monster_touch", TUTORIAL_MOVER_PLAYER, "guess", null, 23, null),
+            new TutorialStep("load_sudden_death", TUTORIAL_MOVER_AGENT, "loadStage", null, -1, "sudden_death"),
+            new TutorialStep("player_finale_guess", TUTORIAL_MOVER_PLAYER, "guess", null, 12, null));
+
+    /** 步骤顺序（上游 {@code H$.stepOrder}）：13 个脚本步 + 末位 {@code free_play}。 */
+    private static final List<String> TUTORIAL_STEPS = tutorialStepOrder();
+
+    /** 重读档时被打回原样的格（上游 {@code fu.finale}）。 */
+    private static final int TUTORIAL_FINALE_CELL = 12;
+
+    /** 教程固定牌局（上游 {@code OAe}），A 是玩家侧、B 是她那侧。 */
+    private static final String[] TUTORIAL_KEY_A = {
+            OWNER_BYSTANDER, OWNER_BYSTANDER, OWNER_BYSTANDER, OWNER_ASSASSIN, OWNER_AGENT,
+            OWNER_AGENT, OWNER_AGENT, OWNER_BYSTANDER, OWNER_AGENT, OWNER_BYSTANDER,
+            OWNER_BYSTANDER, OWNER_BYSTANDER, OWNER_AGENT, OWNER_BYSTANDER, OWNER_AGENT,
+            OWNER_AGENT, OWNER_BYSTANDER, OWNER_BYSTANDER, OWNER_BYSTANDER, OWNER_AGENT,
+            OWNER_BYSTANDER, OWNER_AGENT, OWNER_ASSASSIN, OWNER_ASSASSIN, OWNER_BYSTANDER};
+    private static final String[] TUTORIAL_KEY_B = {
+            OWNER_AGENT, OWNER_BYSTANDER, OWNER_BYSTANDER, OWNER_BYSTANDER, OWNER_BYSTANDER,
+            OWNER_BYSTANDER, OWNER_AGENT, OWNER_AGENT, OWNER_BYSTANDER, OWNER_AGENT,
+            OWNER_AGENT, OWNER_ASSASSIN, OWNER_AGENT, OWNER_AGENT, OWNER_BYSTANDER,
+            OWNER_ASSASSIN, OWNER_BYSTANDER, OWNER_BYSTANDER, OWNER_BYSTANDER, OWNER_BYSTANDER,
+            OWNER_BYSTANDER, OWNER_AGENT, OWNER_AGENT, OWNER_ASSASSIN, OWNER_BYSTANDER};
+
+    /** 上游 {@code pO.en.board}。 */
+    private static final List<String> TUTORIAL_BOARD_EN = List.of(
+            "MOON", "RIVER", "ACORN", "SPARROW", "BRIDGE",
+            "CASTLE", "HONEY", "WOLF", "LANTERN", "MAPLE",
+            "STAR", "MUSHROOM", "BELL", "FOX", "CLOUD",
+            "IVY", "COMPASS", "OWL", "PEBBLE", "SNOW",
+            "FERN", "MEADOW", "CROW", "EMBER", "SHELL");
+
+    /** 上游 {@code pO.ja.board}。 */
+    private static final List<String> TUTORIAL_BOARD_JA = List.of(
+            "満月", "小川", "どんぐり", "スズメ", "つり橋",
+            "古城", "ハチミツ", "オオカミ", "ランタン", "モミジ",
+            "星空", "キノコ", "ベル", "キツネ", "入道雲",
+            "ツタ", "コンパス", "フクロウ", "小石", "吹雪",
+            "シダ", "草原", "カラス", "残り火", "貝殻");
+
+    /** 上游 {@code pO[locale].clues} 里教程真正用到的那三条。 */
+    private static final Map<String, Map<String, String>> TUTORIAL_CLUE_WORDS = Map.of(
+            "en", Map.of("nori_opening", "NIGHT", "nori_second", "CANINE", "nori_chime", "CHIME"),
+            "zh-CN", Map.of("nori_opening", "黑夜", "nori_second", "犬类", "nori_chime", "钟声"),
+            "ja", Map.of("nori_opening", "真夜中", "nori_second", "イヌ科", "nori_chime", "チャイム"));
+
+    /** 线索数字（上游 {@code z$(locale).clues[key].count}）。 */
+    private static final Map<String, Integer> TUTORIAL_CLUE_COUNTS = Map.of(
+            "nori_opening", 2, "nori_second", 2, "nori_chime", 1);
 
     /** 线索校验：位置/字母提示类词一律拒（与上游 {@code validateClue} 同一组正则）。 */
     private static final Pattern CLUE_LETTER_OR_POSITION = Pattern.compile(
@@ -205,7 +286,7 @@ public class CodenamesEngine implements CartridgeEngine {
             case "submitClue" -> submitClue(next, actor, cmd, events, result);
             case "submitGuess" -> submitGuess(next, actor, cmd, events, result);
             case "endTurn" -> endTurn(next, actor, events, result);
-            case "tutorialLoadStage" -> throw new CommandRejected("Tutorial is not supported in the local arcade");
+            case "tutorialLoadStage" -> tutorialLoadStage(next, cmd, events, result);
             case "debugLoadScenario" -> throw new CommandRejected("Codenames debug harness is disabled");
             default -> throw new CommandRejected("Unknown codenames command: " + type);
         }
@@ -227,7 +308,8 @@ public class CodenamesEngine implements CartridgeEngine {
                     "A game is already in progress — only the player may start a new one.");
         }
         if ("tutorial".equals(text(cmd, "mode"))) {
-            throw new CommandRejected("Tutorial is not supported in the local arcade");
+            startTutorial(state, cmd, events, result);
+            return;
         }
         ObjectNode settings = MAPPER.createObjectNode();
         settings.put("tokens", DEFAULT_TOKENS);
@@ -259,12 +341,50 @@ public class CodenamesEngine implements CartridgeEngine {
         result.put("tokensRemaining", tokens);
     }
 
-    /** 重置：上游只允许"没有进行中的局"（活着且非 tutorial）时重置，否则拒。 */
+    /**
+     * 教程开局（上游 startGame reducer 的 tutorial 分支）：固定牌局 {@code OAe} + 对应语种词表，
+     * 她的那一侧（B）先给词，{@code tutorial.step} 从 {@code nori_opening_clue} 起步。
+     *
+     * <p>settings 只留 {@code {tokens:9, wordLocale?}}（不合并旧 settings，上游就这样）；
+     * 事件只有一条 {@code game_start}，result 只有 {@code {success:true}}。
+     */
+    private void startTutorial(ObjectNode state, JsonNode cmd, ArrayNode events, ObjectNode result) {
+        JsonNode cmdSettings = cmd == null ? null : cmd.get("settings");
+        ObjectNode settings = MAPPER.createObjectNode();
+        settings.put("tokens", DEFAULT_TOKENS);
+        String wordLocale = textOrNull(cmdSettings == null ? null : cmdSettings.get("wordLocale"));
+        if (wordLocale != null) {
+            settings.put("wordLocale", wordLocale);
+        }
+        ObjectNode presetKey = MAPPER.createObjectNode();
+        presetKey.set(SIDE_A, strings(TUTORIAL_KEY_A));
+        presetKey.set(SIDE_B, strings(TUTORIAL_KEY_B));
+        ObjectNode game = newGame(DEFAULT_SEED, tutorialWords(normalizeLocale(wordLocale)), presetKey,
+                SIDE_B, DEFAULT_TOKENS);
+        state.set("gameState", game);
+        state.set("settings", settings);
+        state.put("counterpartSide", DEFAULT_COUNTERPART_SIDE);
+        state.put("agentSide", DEFAULT_AGENT_SIDE);
+        ObjectNode tutorial = state.putObject("tutorial");
+        tutorial.put("step", TUTORIAL_START_STEP);
+
+        ObjectNode event = events.addObject();
+        event.put("type", "game_start");
+        event.put("counterpartSide", DEFAULT_COUNTERPART_SIDE);
+        result.put("success", true);
+    }
+
+    /** 教程门用的原始 cell（非整数给 -1，交给后面的 cellIndex 报错）。 */
+    private static int rawCell(JsonNode cmd) {
+        JsonNode node = cmd == null ? null : cmd.get("cell");
+        return node != null && node.isIntegralNumber() ? node.asInt() : -1;
+    }
+
+    /** 重置：上游只允许"没有进行中的局"（活着且非 GAME_OVER）时重置，否则拒。 */
     private void reset(ObjectNode state, ArrayNode events, ObjectNode result) {
         JsonNode game = state.get("gameState");
         boolean live = game != null && game.isObject()
-                && !PHASE_GAME_OVER.equals(text(game, "phase"))
-                && (state.get("tutorial") == null || state.get("tutorial").isNull());
+                && !PHASE_GAME_OVER.equals(text(game, "phase"));
         if (live) {
             throw new CommandRejected("Cannot reset a live game");
         }
@@ -280,6 +400,7 @@ public class CodenamesEngine implements CartridgeEngine {
         if (!PHASE_NORMAL.equals(text(game, "phase"))) {
             throw new CommandRejected("Cannot submit clue in sudden death");
         }
+        enforceTutorialGate(state, actor, "submitClue", -1);
         String side = sideOf(actor, state);
         if (!side.equals(text(game, "whoseTurnToGive"))) {
             throw new CommandRejected("Not your turn");
@@ -327,6 +448,7 @@ public class CodenamesEngine implements CartridgeEngine {
         } else {
             event.put("count", count.asInt());
         }
+        advanceTutorial(state, actor, false, false, events);
         result.put("success", true);
         result.put("clueGiver", side);
     }
@@ -338,6 +460,7 @@ public class CodenamesEngine implements CartridgeEngine {
     private void submitGuess(ObjectNode state, String actor, JsonNode cmd, ArrayNode events,
                              ObjectNode result) {
         ObjectNode game = requireGame(state);
+        enforceTutorialGate(state, actor, "submitGuess", rawCell(cmd));
         String side = sideOf(actor, state);
         int cell = cellIndex(cmd);
         boolean sudden = PHASE_SUDDEN_DEATH.equals(text(game, "phase"));
@@ -405,6 +528,7 @@ public class CodenamesEngine implements CartridgeEngine {
                 ? PHASE_GAME_OVER.equals(afterPhase)
                 : !PHASE_NORMAL.equals(afterPhase)
                         || (lastTurn != null && !isNull(lastTurn.get("endedBy")));
+        advanceTutorial(state, actor, turnEnded, PHASE_GAME_OVER.equals(afterPhase), events);
         result.put("success", true);
         result.put("result", outcome);
         result.put("word", word);
@@ -427,6 +551,7 @@ public class CodenamesEngine implements CartridgeEngine {
         if (!PHASE_NORMAL.equals(text(game, "phase"))) {
             throw new CommandRejected("Cannot end turn in sudden death");
         }
+        enforceTutorialGate(state, actor, "endTurn", -1);
         String side = sideOf(actor, state);
         ObjectNode last = lastTurn(game);
         if (last == null) {
@@ -469,6 +594,7 @@ public class CodenamesEngine implements CartridgeEngine {
             ObjectNode event = events.addObject();
             event.put("type", "sudden_death");
         }
+        advanceTutorial(state, actor, true, false, events);
         result.put("success", true);
         result.put("enteredSuddenDeath", PHASE_SUDDEN_DEATH.equals(afterPhase));
     }
@@ -612,26 +738,28 @@ public class CodenamesEngine implements CartridgeEngine {
     }
 
     /**
-     * 回合结算（上游 {@code settleTurn}）：token 用完或双方都给不了词 ⇒ 突然死亡；
-     * 否则把给词权交给"刚猜完的人的对方"——即谁没猜错、谁继续给新词。
+     * 回合结算（上游 {@code qE}）：token 用完或双方都给不了词 ⇒ 突然死亡；
+     * 否则把给词权交给<b>对方</b>（对方还能给词时），否则原给词方继续——标准规则。
      *
-     * <p>★ 参数是<b>刚结束回合的猜测方</b>，不是 {@code whoseTurnToGive}。搞反的后果：
-     * 猜错的人自己接着给词，前端看到"轮到自己却要输入线索"，整局错位（第一版就是这么错的）。
+     * <p>★ 参数是<b>刚结束回合的给词方</b>（{@code whoseTurnToGive}），不是猜测方。
+     * 上游 {@code qE} 里 {@code e = whoseTurnToGive}、{@code n = other(e)}，
+     * {@code whoseTurnToGive = canGive(n) ? n : e}；两端必须同一向，否则回合交接反了，
+     * 下一回合的给词方对不上（教程第 4→5 步、第 6→7 步就会卡住）。
      */
-    static void settle(ObjectNode game, String guesser) {
+    static void settle(ObjectNode game, String giver) {
         int tokens = intOr(game.get("tokensRemaining"), 0);
         if (tokens == 0 && !allAgentsSolved(game)) {
             game.put("phase", PHASE_SUDDEN_DEATH);
             return;
         }
-        boolean guesserCan = canGiveClues(game, guesser);
-        String opponent = other(guesser);
-        boolean opponentCan = canGiveClues(game, opponent);
-        if (!guesserCan && !opponentCan) {
+        boolean giverCan = canGiveClues(game, giver);
+        String next = other(giver);
+        boolean nextCan = canGiveClues(game, next);
+        if (!giverCan && !nextCan) {
             game.put("phase", PHASE_SUDDEN_DEATH);
             return;
         }
-        game.put("whoseTurnToGive", opponentCan ? opponent : guesser);
+        game.put("whoseTurnToGive", nextCan ? next : giver);
     }
 
     /** 收一条回合（写 endedBy + 扣机会），再 {@link #settle} 交接给词权。 */
@@ -642,7 +770,7 @@ public class CodenamesEngine implements CartridgeEngine {
             game.put("tokensRemaining", tokens - 1);
         }
         String clueGiver = text(turn, "clueGiver");
-        settle(game, clueGiver == null ? SIDE_A : other(clueGiver));
+        settle(game, clueGiver == null ? SIDE_A : clueGiver);
     }
 
     private void recordGuess(ObjectNode turn, int cell, String owner) {
@@ -738,11 +866,359 @@ public class CodenamesEngine implements CartridgeEngine {
         return out;
     }
 
+    // ── 教程脚本 ──────────────────────────────────────────────
+
+    private static List<String> tutorialStepOrder() {
+        List<String> ids = new ArrayList<>();
+        for (TutorialStep step : TUTORIAL_SCRIPT) {
+            ids.add(step.id());
+        }
+        ids.add(TUTORIAL_FREE_PLAY);
+        return Collections.unmodifiableList(ids);
+    }
+
+    /** 按 id 找脚本步；{@code free_play} 或未知 id 返回 null（= 不设限/不是脚本步）。 */
+    private static TutorialStep tutorialStep(String id) {
+        if (id == null || TUTORIAL_FREE_PLAY.equals(id)) {
+            return null;
+        }
+        for (TutorialStep candidate : TUTORIAL_SCRIPT) {
+            if (candidate.id().equals(id)) {
+                return candidate;
+            }
+        }
+        return null;
+    }
+
+    /** 上游 {@code Ia}：归一化 wordLocale（falsy→en，en/zh/ja 前缀，默认 en）。 */
+    static String normalizeLocale(String raw) {
+        if (raw == null) {
+            return "en";
+        }
+        String trimmed = raw.strip();
+        if (trimmed.isEmpty()) {
+            return "en";
+        }
+        String lower = trimmed.toLowerCase(Locale.ROOT);
+        switch (lower) {
+            case "en", "en-us", "en-gb" -> {
+                return "en";
+            }
+            case "zh", "zh-cn", "zh-hans" -> {
+                return "zh-CN";
+            }
+            case "ja", "ja-jp" -> {
+                return "ja";
+            }
+            default -> {
+                // 落到前缀判断
+            }
+        }
+        if (lower.startsWith("zh")) {
+            return "zh-CN";
+        }
+        if (lower.startsWith("ja")) {
+            return "ja";
+        }
+        return "en";
+    }
+
+    private static String localeOf(JsonNode state) {
+        JsonNode settings = state == null ? null : state.get("settings");
+        return normalizeLocale(textOrNull(settings == null ? null : settings.get("wordLocale")));
+    }
+
+    private static List<String> tutorialWords(String locale) {
+        if ("zh-CN".equals(locale)) {
+            return DEFAULT_BOARD;
+        }
+        if ("ja".equals(locale)) {
+            return TUTORIAL_BOARD_JA;
+        }
+        return TUTORIAL_BOARD_EN;
+    }
+
+    private static String tutorialClueWord(String locale, String clueKey) {
+        Map<String, String> clues = TUTORIAL_CLUE_WORDS.get(locale);
+        if (clues == null) {
+            clues = TUTORIAL_CLUE_WORDS.get("en");
+        }
+        String word = clues == null || clueKey == null ? null : clues.get(clueKey);
+        if (word == null) {
+            throw new CommandRejected("Unknown tutorial clue: " + clueKey);
+        }
+        return word;
+    }
+
+    private static int tutorialClueCount(String clueKey) {
+        Integer count = clueKey == null ? null : TUTORIAL_CLUE_COUNTS.get(clueKey);
+        if (count == null) {
+            throw new CommandRejected("Unknown tutorial clue: " + clueKey);
+        }
+        return count;
+    }
+
+    /**
+     * 教程里玩家命令的门（上游 {@code Kw}/{@code jAe}）：只有脚本要求玩家这一步时放行，
+     * 否则抛与上游逐字一致的文案。非教程、非 player 一律放行（她的普通回合不受影响）。
+     */
+    private static void enforceTutorialGate(ObjectNode state, String actor, String type, int cell) {
+        JsonNode tutorial = state.get("tutorial");
+        if (tutorial == null || !tutorial.isObject() || !TUTORIAL_MOVER_PLAYER.equals(actor)) {
+            return;
+        }
+        String problem = tutorialGateProblem(text(tutorial, "step"), type, cell);
+        if (problem != null) {
+            throw new CommandRejected(problem);
+        }
+    }
+
+    /** 上游 {@code $$}/{@code jAe}：返回 null 表示这步允许，否则是要抛的文案。 */
+    static String tutorialGateProblem(String step, String type, int cell) {
+        TutorialStep def = tutorialStep(step);
+        if (def == null) {
+            // free_play（#off）或未知 step：不设限
+            return null;
+        }
+        if (!TUTORIAL_MOVER_PLAYER.equals(def.mover())) {
+            return "Tutorial: wait — it is not your move yet.";
+        }
+        return switch (def.kind()) {
+            case "guess" -> {
+                if (!"submitGuess".equals(type)) {
+                    yield "Tutorial: this step asks you to guess a card.";
+                }
+                yield cell == def.cell()
+                        ? null : "Tutorial: this step asks you to guess the highlighted card.";
+            }
+            case "freeClue" -> "submitClue".equals(type)
+                    ? null : "Tutorial: this step asks you to give a clue of your own.";
+            case "freeGuessing" -> ("submitGuess".equals(type) || "endTurn".equals(type))
+                    ? null : "Tutorial: this step asks you to guess (or end your turn).";
+            default -> "Tutorial: wait — it is not your move yet.";
+        };
+    }
+
+    /**
+     * 照上游 {@code fv}/{@code WAe} 推进 tutorial 并补事件：旧 step 只要不是 {@code free_play}
+     * 就发一条 {@code tutorial_step}，即便这一步没推进（不是该动的人）。
+     */
+    private static void advanceTutorial(ObjectNode state, String mover, boolean turnEnded,
+                                        boolean gameOver, ArrayNode events) {
+        JsonNode tutorial = state.get("tutorial");
+        if (tutorial == null || !tutorial.isObject()) {
+            return;
+        }
+        String step = text(tutorial, "step");
+        String next = tutorialNextStep(step, mover, turnEnded, gameOver);
+        ((ObjectNode) tutorial).put("step", next);
+        if (step != null && !TUTORIAL_FREE_PLAY.equals(step)) {
+            ObjectNode event = events.addObject();
+            event.put("type", "tutorial_step");
+            event.put("step", step);
+        }
+    }
+
+    /** 上游 {@code WAe(step, mover, flags)}：不满足推进条件就停在原 step。 */
+    static String tutorialNextStep(String step, String mover, boolean turnEnded, boolean gameOver) {
+        if (step == null || TUTORIAL_FREE_PLAY.equals(step)) {
+            return step;
+        }
+        TutorialStep def = tutorialStep(step);
+        if (def == null || !def.mover().equals(mover)) {
+            return step;
+        }
+        if ("freeGuessing".equals(def.kind()) && !turnEnded) {
+            return step;
+        }
+        String next = tutorialStepAfter(step);
+        return gameOver ? tutorialResumeStep(next) : next;
+    }
+
+    /** 上游 {@code advanceStep}：只看脚本顺序，取下一步 id，末尾即 {@code free_play}。 */
+    private static String tutorialStepAfter(String step) {
+        int index = TUTORIAL_STEPS.indexOf(step);
+        return (index >= 0 && index + 1 < TUTORIAL_STEPS.size())
+                ? TUTORIAL_STEPS.get(index + 1) : TUTORIAL_FREE_PLAY;
+    }
+
+    /** 上游 {@code zAe}：整局结束/换阶段后，从当前位置往下找第一个 {@code free_play} 或 loadStage 步。 */
+    private static String tutorialResumeStep(String step) {
+        int index = TUTORIAL_STEPS.indexOf(step);
+        if (index < 0) {
+            return TUTORIAL_FREE_PLAY;
+        }
+        for (int i = index; i < TUTORIAL_STEPS.size(); i++) {
+            String candidate = TUTORIAL_STEPS.get(i);
+            if (TUTORIAL_FREE_PLAY.equals(candidate)) {
+                return candidate;
+            }
+            TutorialStep def = tutorialStep(candidate);
+            if (def != null && "loadStage".equals(def.kind())) {
+                return candidate;
+            }
+        }
+        return TUTORIAL_FREE_PLAY;
+    }
+
+    /** 教程里她当前 step 的命令：clue→固定文案 submitClue；loadStage→tutorialLoadStage；其它→null。 */
+    private static JsonNode tutorialAgentCommand(ObjectNode state) {
+        JsonNode tutorial = state.get("tutorial");
+        if (tutorial == null || !tutorial.isObject()) {
+            return null;
+        }
+        String step = text(tutorial, "step");
+        if (TUTORIAL_FREE_PLAY.equals(step)) {
+            return null;
+        }
+        TutorialStep def = tutorialStep(step);
+        if (def == null || !TUTORIAL_MOVER_AGENT.equals(def.mover())) {
+            return null;
+        }
+        if ("clue".equals(def.kind())) {
+            ObjectNode cmd = MAPPER.createObjectNode();
+            cmd.put("type", "submitClue");
+            ObjectNode clue = cmd.putObject("clue");
+            clue.put("word", tutorialClueWord(localeOf(state), def.clueKey()));
+            clue.put("count", tutorialClueCount(def.clueKey()));
+            return cmd;
+        }
+        if ("loadStage".equals(def.kind())) {
+            ObjectNode cmd = MAPPER.createObjectNode();
+            cmd.put("type", "tutorialLoadStage");
+            cmd.put("stage", def.stage());
+            return cmd;
+        }
+        return null;
+    }
+
+    /** 教程脚本是否正停在一个"该她动"的脚本步上（freeGuessing 要落到普通猜牌逻辑）。 */
+    private static boolean tutorialAgentFreeGuessing(ObjectNode state) {
+        JsonNode tutorial = state.get("tutorial");
+        if (tutorial == null || !tutorial.isObject()) {
+            return false;
+        }
+        TutorialStep def = tutorialStep(text(tutorial, "step"));
+        return def != null && TUTORIAL_MOVER_AGENT.equals(def.mover())
+                && "freeGuessing".equals(def.kind());
+    }
+
+    /** 教程换阶段（上游 reducer 的 {@code tutorialLoadStage}）。 */
+    private void tutorialLoadStage(ObjectNode state, JsonNode cmd, ArrayNode events,
+                                   ObjectNode result) {
+        ObjectNode game = requireGame(state);
+        JsonNode tutorial = state.get("tutorial");
+        if (tutorial == null || !tutorial.isObject()) {
+            throw new CommandRejected("No tutorial running");
+        }
+        String stage = text(cmd, "stage");
+        TutorialStep def = tutorialStep(text(tutorial, "step"));
+        if (def == null || !"loadStage".equals(def.kind())
+                || stage == null || !stage.equals(def.stage())) {
+            throw new CommandRejected("Tutorial: not at the \"" + stage + "\" stage boundary");
+        }
+        state.set("gameState", loadStage(game, stage, text(state, "agentSide")));
+        advanceTutorial(state, TUTORIAL_MOVER_AGENT, false, false, events);
+        if ("sudden_death".equals(stage)) {
+            ObjectNode event = events.addObject();
+            event.put("type", "sudden_death");
+        }
+        result.put("success", true);
+    }
+
+    /**
+     * 上游 {@code $Ae}：把牌局换成某个阶段的初态。
+     *
+     * <p>monster：清掉所有 {@code assassinatedBy}，{@code finale} 格整格重置，回合收到
+     * {@code VOLUNTARY_END}，相位回 NORMAL、给词权交给她。
+     * sudden_death：{@code finale} 格整格重置；其余格若两侧 key 都不是目标就只清
+     * {@code assassinatedBy}，是目标就把 {@code solvedBy} 补齐（缺省归 key 是 AGENT 的那侧），
+     * 相位切 SUDDEN_DEATH、机会清零、没有赢家。
+     */
+    private static ObjectNode loadStage(ObjectNode game, String stage, String agentSide) {
+        ObjectNode next = game.deepCopy();
+        JsonNode cellsNode = next.get("cells");
+        if (!(cellsNode instanceof ArrayNode cells)) {
+            return next;
+        }
+        boolean monster = "monster".equals(stage);
+        boolean suddenDeath = "sudden_death".equals(stage);
+        if (!monster && !suddenDeath) {
+            return next;
+        }
+        for (int i = 0; i < cells.size(); i++) {
+            if (!(cells.get(i) instanceof ObjectNode cell)) {
+                continue;
+            }
+            if (i == TUTORIAL_FINALE_CELL) {
+                cell.putNull("solvedBy");
+                ArrayNode marks = cell.putArray("bystanderMarks");
+                marks.addNull();
+                marks.addNull();
+                cell.putNull("assassinatedBy");
+                continue;
+            }
+            if (monster) {
+                cell.putNull("assassinatedBy");
+                continue;
+            }
+            boolean sideAAgent = OWNER_AGENT.equals(keyAt(next, SIDE_A, i));
+            boolean sideBAgent = OWNER_AGENT.equals(keyAt(next, SIDE_B, i));
+            if (!sideAAgent && !sideBAgent) {
+                cell.putNull("assassinatedBy");
+                continue;
+            }
+            if (isNull(cell.get("solvedBy"))) {
+                cell.put("solvedBy", sideBAgent ? SIDE_A : SIDE_B);
+            }
+            cell.putNull("assassinatedBy");
+        }
+        closeOpenTurn(next);
+        if (monster) {
+            next.put("phase", PHASE_NORMAL);
+            next.putNull("winner");
+            next.put("whoseTurnToGive", SIDE_A.equals(agentSide) ? SIDE_A : SIDE_B);
+            return next;
+        }
+        next.put("phase", PHASE_SUDDEN_DEATH);
+        next.putNull("winner");
+        next.put("tokensRemaining", 0);
+        return next;
+    }
+
+    /** 上游 {@code gO}：还开着的最后一回合收成 {@code VOLUNTARY_END}（换阶段/改档时补历史）。 */
+    private static void closeOpenTurn(ObjectNode game) {
+        ObjectNode turn = lastTurn(game);
+        if (turn != null && isNull(turn.get("endedBy"))) {
+            turn.put("endedBy", END_VOLUNTARY);
+        }
+    }
+
     // ── 本地驱动 ─────────────────────────────────────────────
 
     /** 她该动时给一条确定性动作；没有外接大脑时靠这个把局面推下去。 */
     @Override
     public JsonNode agentCommand(JsonNode state) {
+        // 教程脚本：先按当前 step 出固定动作（固定线索词 / 换阶段），这一步在判 GAME_OVER 之前，
+        // 因为 load_sudden_death 时牌局已经是 GAME_OVER 了。
+        if (state instanceof ObjectNode stateObj) {
+            JsonNode tutorialCmd = tutorialAgentCommand(stateObj);
+            if (tutorialCmd != null) {
+                return tutorialCmd;
+            }
+        }
+        // 教程里不是她该动的步（player 步 / 等玩家）一律不出命令，免得抢跑。
+        JsonNode tutorial = state.get("tutorial");
+        if (tutorial != null && tutorial.isObject()) {
+            String step = text(tutorial, "step");
+            if (!TUTORIAL_FREE_PLAY.equals(step)) {
+                TutorialStep def = tutorialStep(step);
+                if (def == null || !TUTORIAL_MOVER_AGENT.equals(def.mover())
+                        || !"freeGuessing".equals(def.kind())) {
+                    return null;
+                }
+            }
+        }
         ObjectNode game = gameOf(state);
         if (game == null) {
             return null;

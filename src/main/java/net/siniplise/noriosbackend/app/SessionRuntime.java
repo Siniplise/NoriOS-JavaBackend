@@ -272,6 +272,16 @@ public final class SessionRuntime implements AutoCloseable {
     /** 世界/事实重置回调（gateway 在本地 WS 就绪时挂上）。 */
     private volatile java.util.function.Consumer<Set<String>> arcadeReset;
 
+    /**
+     * 台词上屏回调（gateway 在本地 WS 就绪时挂上）：{@code (text, emotion)}。
+     *
+     * <p>老 Node 的 {@code pushGameLine} 一路进 GAME_LINES（/nori-line 取做 TTS），
+     * 另一路经 {@code AGENT_CHAT_PUSH} 进游戏聊天窗口的原版气泡。这里补的是后一路：
+     * 台词入语音队列时同步叫一声，由 arcade 侧提交 chat 卡带的 {@code agentMessage}。
+     * 没挂上等于只看 TTS 不显示气泡（旧行为）。
+     */
+    private volatile java.util.function.BiConsumer<String, String> chatLineSink;
+
     /** 上次存记忆快照的时刻（节流：快照是 300KB 级，不能跟存档一样频繁）。 */
     private long lastMemorySnapshotAt;
     /** 记忆快照最小间隔：5 分钟。 */
@@ -1038,10 +1048,21 @@ public final class SessionRuntime implements AutoCloseable {
         ensureAct(fire.beat().act());
         int queued = 0;
         for (int i = 0; i < fire.lines().size(); i++) {
+            String line = fire.lines().get(i);
             enqueueLine(new SpeechQueue.Line(
                     fire.beat().id(), i, fire.lines().size(),
-                    fire.lines().get(i), fire.beat().emotion()));
+                    line, fire.beat().emotion()));
             queued++;
+            // 老 Node 的 pushGameLine：进语音队列的同时也上游戏聊天窗口的气泡。
+            // 回调挂了才走；抛错不能挡住后面的记忆写入，所以就地吞掉只记日志。
+            var sink = chatLineSink;
+            if (sink != null && line != null && !line.isBlank()) {
+                try {
+                    sink.accept(line, fire.beat().emotion());
+                } catch (RuntimeException e) {
+                    log.warn("script: 台词上屏回调失败 beat={}（旁路）: {}", fire.beat().id(), e.toString());
+                }
+            }
         }
         if (persona == null) {
             return queued;
@@ -1501,6 +1522,15 @@ public final class SessionRuntime implements AutoCloseable {
     /** 由 gateway 在本地 WS 就绪时挂上：把 knownFacts / 世界投影同步成这个账号的。 */
     public void attachArcadeReset(java.util.function.Consumer<Set<String>> reset) {
         this.arcadeReset = reset;
+    }
+
+    /**
+     * 由 gateway 在本地 WS 就绪时挂上：台词入队时同步推给游戏聊天窗口的原版气泡。
+     *
+     * <p>回调在会话线程上执行，必须快且不抛（arcade 侧只做一次状态机提交 + 广播）。
+     */
+    public void attachChatLine(java.util.function.BiConsumer<String, String> sink) {
+        this.chatLineSink = sink;
     }
 
     /**

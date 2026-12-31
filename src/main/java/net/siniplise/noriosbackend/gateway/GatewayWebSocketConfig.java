@@ -36,6 +36,8 @@ public class GatewayWebSocketConfig {
             ObjectProvider<net.siniplise.noriosbackend.arcade.turn.TurnPlannerRegistry> plannerProvider,
             ObjectProvider<net.siniplise.noriosbackend.content.WorldPack> packProvider,
             ObjectProvider<net.siniplise.noriosbackend.persona.PersonaService> personaProvider,
+            ObjectProvider<net.siniplise.noriosbackend.persona.PersonaClient> personaClientProvider,
+            ObjectProvider<net.siniplise.noriosbackend.persona.web.PersonaGameController> gameProvider,
             ObjectProvider<MediaHub> mediaProvider) {
 
         // 主通道自己应答；媒体通道接受连接并推服务端音频
@@ -76,12 +78,46 @@ public class GatewayWebSocketConfig {
         net.siniplise.noriosbackend.app.SessionRuntime observer = sessionProvider.getIfAvailable();
         if (observer != null) {
             observer.attachArcadeReset(local::resetFacts);
+            // Q72：剧情台词上屏 —— 以前只进语音队列（/nori-line 给 TTS），
+            // 游戏内聊天窗口没有她的气泡；老 Node pushGameLineRaw 是「台词 + 气泡」一起推。
+            observer.attachChatLine((text, emotion) -> local.pushGameLine(text));
         }
         // 聊天回复：chat 卡带的 playerMessage 交给人格层 LLM。
         // 没有 PersonaService（精简装配/测试）时不接，聊天卡带保持只存状态。
         net.siniplise.noriosbackend.persona.PersonaService persona = personaProvider.getIfAvailable();
         if (persona != null) {
             local.setChatReply(text -> personaReply(persona, text));
+        }
+        // Q72：芯片扫描后的「她接话」——固定台词已由 LocalArcadeWebSocket 直接上屏并写记忆；
+        // 只有 humanized_display 的条目才走这里（老 Node POST /nori-chip → {line,emotion}）。
+        var game = gameProvider.getIfAvailable();
+        if (game != null) {
+            local.setChipAnswerer(ask -> {
+                var body = tools.jackson.databind.json.JsonMapper.builder().build().createObjectNode();
+                body.put("kind", ask.kind());
+                body.put("title", ask.title());
+                body.put("summary", ask.summary());
+                body.put("content", ask.content());
+                net.siniplise.noriosbackend.persona.game.PersonaGameTurn.ChipResult out = game.chipDirect(body);
+                if (out == null) {
+                    return new LocalArcadeWebSocket.ChatReply("", "neutral");
+                }
+                String line = out.line() == null ? "" : out.line();
+                String emotion = out.emotion() == null ? "neutral" : out.emotion();
+                return new LocalArcadeWebSocket.ChatReply(line, emotion);
+            });
+        }
+        // Q72：芯片固定台词写记忆（老 Node chipRemember → POST /nori-scriptline {beat,emotion,lines}）。
+        var personaClient = personaClientProvider.getIfAvailable();
+        if (personaClient != null) {
+            local.setChipMemorySink(mem -> personaClient.writeScriptLine(
+                            new net.siniplise.noriosbackend.persona.ScriptLineWrite(
+                                    mem.beat(), mem.emotion(), mem.lines(), null, 0.0, false))
+                    .onErrorResume(err -> {
+                        log.warn("arcade: 芯片记忆写入失败（旁路） beat={}: {}", mem.beat(), err.toString());
+                        return reactor.core.publisher.Mono.empty();
+                    })
+                    .subscribe());
         }
         // 工件通道：把世界包里的原始工件交给本地运行时（邮件/文件/浏览器页...）。
         // 没有世界包也照常挂载：请求会回 `ok:true, artifacts:[]`，不会卡住前端。

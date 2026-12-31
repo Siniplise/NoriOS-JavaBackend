@@ -202,7 +202,7 @@ class CodenamesEngineTest {
         assertEquals("BYSTANDER", game.get("history").get(0).get("endedBy").asString());
         assertEquals(8, game.get("tokensRemaining").asInt());
         assertEquals(List.of("B"), marksOf(game, 10), "旁观标记只记猜的人，两个槽是给两侧各一次");
-        assertEquals("A", game.get("whoseTurnToGive").asString(), "旁观者后换回玩家给词");
+        assertEquals("B", game.get("whoseTurnToGive").asString(), "旁观者后换给词方——她的侧接着给词（上游 qE）");
         assertEventSequence(result, "card_reveal", "guess", "turn_end");
         assertTrue(result.result().get("turnEnded").asBoolean());
     }
@@ -270,10 +270,12 @@ class CodenamesEngineTest {
 
         assertEquals("VOLUNTARY_END", game.get("history").get(0).get("endedBy").asString());
         assertEquals(8, game.get("tokensRemaining").asInt());
-        assertEquals("A", game.get("whoseTurnToGive").asString());
-        // clue.count=3 但只猜中 1 个就收手 ⇒ 先报"提前收手"，再报 turn_end（上游 lr 的顺序）
-        assertEventSequence(result, "turn_passed_prematurely", "turn_end");
-        assertEquals("voluntary", result.events().get(1).get("reason").asString());
+        assertEquals("B", game.get("whoseTurnToGive").asString(), "收手后换给词方——她的侧给新词（上游 qE）");
+        // clue.count=3 但只猜中 1 个就收手 ⇒ 先报 agent_turn（给词权换到她，上游 endTurn 分支），
+        // 再报"提前收手"，最后 turn_end（上游 lr 的顺序）
+        assertEventSequence(result, "agent_turn", "turn_passed_prematurely", "turn_end");
+        assertEquals("clue", result.events().get(0).get("action").asString());
+        assertEquals("voluntary", result.events().get(2).get("reason").asString());
     }
 
     @Test
@@ -354,15 +356,15 @@ class CodenamesEngineTest {
 
         assertEquals("Unknown codenames command: newGame", assertThrows(CommandRejected.class,
                 () -> engine.reduce(idle, "player", cmd("newGame"))).getMessage());
-        assertEquals("Tutorial is not supported in the local arcade",
-                assertThrows(CommandRejected.class,
-                        () -> engine.reduce(idle, "player", cmd("tutorialLoadStage"))).getMessage());
-        assertEquals("Tutorial is not supported in the local arcade",
-                assertThrows(CommandRejected.class,
-                        () -> engine.reduce(idle, "player",
-                                cmd("startGame", c -> c.put("mode", "tutorial")))).getMessage());
+        assertEquals("Game not started", assertThrows(CommandRejected.class,
+                () -> engine.reduce(idle, "player", cmd("tutorialLoadStage"))).getMessage());
         assertEquals("Unknown actor: spectator", assertThrows(CommandRejected.class,
                 () -> engine.reduce(idle, "spectator", cmd("reset"))).getMessage());
+
+        // 教程开局现在是活的：mode=tutorial 成功且从第一步起步（细节见 CodenamesEngineTutorialTest）。
+        ObjectNode tutorial = engine.reduce(idle, "player",
+                cmd("startGame", c -> c.put("mode", "tutorial"))).state();
+        assertEquals("nori_opening_clue", tutorial.get("tutorial").get("step").asString());
     }
 
     // ── 本地驱动 ─────────────────────────────────────────────
@@ -390,6 +392,13 @@ class CodenamesEngineTest {
     void agentCommand_guessesSolvedCellsOnly_once_neverReadsKey() {
         CodenamesEngine engine = engine();
         ObjectNode state = presetGame(engine, 9);
+        // 夹具默认第 24 格是 BYSTANDER；把它改成目标，保证这次猜中、回合不结束，
+        // 才能验证"下一次挑到的还是未解格、且不重复"。
+        ObjectNode preset = (ObjectNode) state.get("gameState").get("key");
+        for (String side : new String[]{"A", "B"}) {
+            var row = (tools.jackson.databind.node.ArrayNode) preset.get(side);
+            row.set(24, row.get(0)); // 0 号格就是 AGENT
+        }
         state = engine.reduce(state, "player", clue("颜色", 3)).state();
 
         JsonNode first = engine.agentCommand(state);
@@ -431,7 +440,7 @@ class CodenamesEngineTest {
         state = engine.reduce(state, "player", clue("颜色", 3)).state();
         assertEquals(1, engine.actingIndex(state), "给词后该她猜");
         state = engine.reduce(state, "agent", cmd("submitGuess", c -> c.put("cell", 10))).state();
-        assertEquals(0, engine.actingIndex(state), "旁观者后换回玩家给词");
+        assertEquals(1, engine.actingIndex(state), "旁观者后换给词方——她的侧；上游 qE");
     }
 
     @Test

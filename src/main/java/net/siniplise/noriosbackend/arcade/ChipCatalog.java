@@ -50,6 +50,16 @@ public final class ChipCatalog {
     public record Scan(String key, String text) {
     }
 
+    /**
+     * 一次查表命中（gate.when 已通过），但**不要求有读数**。
+     *
+     * <p>给芯片路由用：{@code fixed_chat} / {@code humanized_display} 的条目即使没有
+     * {@code display}，Nori 也得照着补丁表说话；而官方读数这一路照旧只看 {@code readout}。
+     * {@code readout} 为空串 = 没有可上屏的官方读数（调用方不接管读数，但可以让她说话）。
+     */
+    public record Hit(String key, JsonNode entry, String readout) {
+    }
+
     private final Map<String, JsonNode> entries;
     /** 以 `*` 结尾的键，按前缀长度降序 —— 长前缀先匹配，避免 `preview:*` 抢走更具体的键。 */
     private final List<String> wildcards;
@@ -135,6 +145,24 @@ public final class ChipCatalog {
      * @return 命中且有可上屏读数的结果；{@code null} = 不接管（没这个键 / 阶段未到 / 只有骨架）
      */
     public Scan resolve(List<String> candidates, Set<String> facts) {
+        Hit hit = hit(candidates, facts);
+        if (hit == null || hit.readout().isEmpty()) {
+            // 89 条里 87 条只有 _title/_note 骨架 —— 键存在但没有读数可给，同样不接管。
+            return null;
+        }
+        return new Scan(hit.key(), hit.readout());
+    }
+
+    /**
+     * 查表命中：精确键优先、gate.when 全满足即返回条目，**不要求有读数**。
+     *
+     * <p>与 {@link #resolve} 的区别只在"有没有可上屏读数"：{@code resolve} 是读数通道
+     * （没有读数就不接管），{@code hit} 是补丁表通道（没有读数仍可能让她说
+     * {@code fixed_chat} / {@code humanized_display}）。
+     *
+     * @return {@code null} = 没这个键 / 阶段未到（与 nori_proxy 的 chipGateOk 一致）
+     */
+    public Hit hit(List<String> candidates, Set<String> facts) {
         if (entries.isEmpty() || candidates == null || candidates.isEmpty()) {
             return null;
         }
@@ -147,15 +175,10 @@ public final class ChipCatalog {
             return null;
         }
         if (!gateOk(entry.get("gate"), facts)) {
-            // gate.when 没全满足：整条不接管（等阶段推进），与 nori_proxy 的 chipGateOk 一致。
+            // gate.when 没全满足：整条不接管（等阶段推进）。
             return null;
         }
-        String text = displayFor(entry, facts);
-        if (text.isEmpty()) {
-            // 89 条里 87 条只有 _title/_note 骨架 —— 键存在但没有读数可给，同样不接管。
-            return null;
-        }
-        return new Scan(hit, text);
+        return new Hit(hit, entry, displayFor(entry, facts));
     }
 
     /** 精确键优先，再按前缀长度降序走通配。 */
@@ -219,6 +242,89 @@ public final class ChipCatalog {
             picked = entry.path("display").asString("").strip();
         }
         return picked;
+    }
+
+    // ── 补丁表里的"她怎么说"（给芯片路由用；字段名与 chip.json / nori_proxy 一致） ──────
+
+    /**
+     * 固定台词：`fixed_chat` 优先，其次 `fixed`（老 Node：`entry.fixed_chat || entry.fixed`）。
+     * 逐项 strip、去空 —— 空串不能上屏。字符串也接受（当成一条）。
+     */
+    public static List<String> fixedChat(JsonNode entry) {
+        if (entry == null) {
+            return List.of();
+        }
+        List<String> fixed = stringList(entry.get("fixed_chat"));
+        if (!fixed.isEmpty()) {
+            return fixed;
+        }
+        return stringList(entry.get("fixed"));
+    }
+
+    /** 逐句情绪：`mood` 是字符串就用它，是数组就按台词下标取；缺省 `neutral`。 */
+    public static String mood(JsonNode entry, int index) {
+        JsonNode mood = entry == null ? null : entry.get("mood");
+        if (mood != null && mood.isArray()) {
+            if (index >= 0 && index < mood.size()) {
+                String s = mood.get(index).asString("").strip();
+                if (!s.isEmpty()) {
+                    return s;
+                }
+            }
+            return "neutral";
+        }
+        String s = mood == null ? "" : mood.asString("").strip();
+        return s.isEmpty() ? "neutral" : s;
+    }
+
+    /** 给 LLM 的转述（**不上屏**）：有它才走 /nori-chip 让 Nori 说一句。 */
+    public static String humanizedDisplay(JsonNode entry) {
+        return entry == null ? "" : entry.path("humanized_display").asString("").strip();
+    }
+
+    /** `memory.working`：芯片写记忆时的工作摘要（缺省由调用方拼「扫了《…》。」）。 */
+    public static String workingMemory(JsonNode entry) {
+        return entry == null ? "" : entry.path("memory").path("working").asString("").strip();
+    }
+
+    /** `gate.once`：同一张芯片卡只触发一次（本地只在内存里记，老 Node 的 CHIP_ONCE 同口径）。 */
+    public static boolean gateOnce(JsonNode entry) {
+        return entry != null && entry.path("gate").path("once").asBoolean(false);
+    }
+
+    /** `gate.once` 的去重键：`id`，否则固定台词首句前 24 字（与 nori_proxy 的 chipOnceKey 一致）。 */
+    public static String onceKey(JsonNode entry) {
+        String id = entry == null ? "" : entry.path("id").asString("").strip();
+        if (!id.isEmpty()) {
+            return id;
+        }
+        List<String> fixed = fixedChat(entry);
+        if (!fixed.isEmpty()) {
+            String first = fixed.get(0);
+            return first.length() <= 24 ? first : first.substring(0, 24);
+        }
+        return "";
+    }
+
+    private static List<String> stringList(JsonNode node) {
+        if (node == null || node.isNull()) {
+            return List.of();
+        }
+        List<String> out = new ArrayList<>();
+        if (node.isArray()) {
+            for (JsonNode item : node) {
+                String s = item.asString("").strip();
+                if (!s.isEmpty()) {
+                    out.add(s);
+                }
+            }
+        } else {
+            String s = node.asString("").strip();
+            if (!s.isEmpty()) {
+                out.add(s);
+            }
+        }
+        return out;
     }
 
     private static int withReadout(Map<String, JsonNode> map) {

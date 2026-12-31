@@ -412,6 +412,44 @@ class PictionaryEngineTest {
                 .hasMessage("Only player can submit strokes");
     }
 
+    // ── Q74：驱动缺口（由 WS 层补） ──────────────────────────
+
+    @Test
+    @DisplayName("Q74：玩家作画轮里她不会自己动 —— 笔画批不进 transition，她的猜词要靠事件通道外部驱动")
+    void playerDrawerRoundWaitsForExternalDriver() {
+        CartridgeRuntime runtime = CartridgeRuntime.of(engine);
+        runtime.dispatch("player", cmd("startSession", T0));
+
+        ObjectNode batch = cmd("submitStrokeBatch", T0 + 1);
+        batch.putArray("batch");
+        assertThat(runtime.dispatch("player", batch).committed()).isFalse();
+
+        JsonNode state = runtime.state();
+        assertThat(roundOf(state).path("roles").path("drawer").asString()).isEqualTo("player");
+        assertThat(roundOf(state).path("roles").path("guesser").asString()).isEqualTo("agent");
+        // 轮还在进行、轮到她猜 —— 但引擎不产出任何动作，等 WS 层把图送进她的回合。
+        assertThat(roundOf(state).path("status").asString()).isEqualTo("active");
+        assertThat(engine.actingIndex(state)).isEqualTo(1);
+        assertThat(engine.agentCommand(state)).isNull();
+        assertThat(engine.recoveryCommand(state)).isNull();
+        assertThat(runtime.headVersion()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("Q74：轮结束后引擎不自动开下一轮 —— actingIndex=-1，startNextRound 得由外部发")
+    void finishedRoundNeedsExternalStartNextRound() {
+        CartridgeRuntime runtime = CartridgeRuntime.of(engine);
+        runtime.dispatch("player", cmd("startSession", T0));
+        assertThat(runtime.dispatch("player", cmd("skipRound", T0 + 2_000)).committed()).isTrue();
+
+        JsonNode state = runtime.state();
+        assertThat(roundOf(state).path("status").asString()).isEqualTo("skipped");
+        assertThat(gameOf(state).path("phase").asString()).isEqualTo("PLAYING");
+        assertThat(engine.actingIndex(state)).isEqualTo(-1);
+        assertThat(engine.agentCommand(state)).isNull();
+        assertThat(engine.recoveryCommand(state)).isNull();
+    }
+
     // ── forceEndSession / 超时 ────────────────────────────────
 
     @Test

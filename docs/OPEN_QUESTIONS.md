@@ -1325,6 +1325,8 @@ admin 页附带坑：
 
 **状态**：仅登记，代码未动（用户 m05430 选「先回终端，两件先登记」；m05640 卡片 chat-vs-terminal 再选 terminal-first「继续终端改造，聊天链先登记」——本次补记了根因①；终端改造已完成，下一步回来修 Q72）。
 
+**状态更新（2026-12-31）**：已实施待真机验证——q72-fix 子 Agent 把 Pharos 钩子（maybePharos：含 pharos/法罗斯 且无 arg.seal_released ⇒ 1200ms 后 acceptFact + pushArtifactSignal(['file','app'])）、芯片回应路由（chipScan → fixed_chat 上屏 + chipRemember 写记忆；否则正文交 /nori-chip 由 LLM 回话）、会话台词 agentMessage 注入 chat 卡带（SessionRuntime.attachChatLine + GatewayWebSocketConfig 装配）写入工作树；新增 LocalArcadeWebSocketChatHooksTest、SessionStoryTest 补用例；全量 922/0/0 通过（build/tmp/full-test-q74.log）。详见文末 Q74 修复节（同一提交）。
+
 **备份**（登记本文时）：backups/docs/OPEN_QUESTIONS.md.before-q72-20261231、backups/docs/HANDOFF.md.before-q72-20261231；**补记根因①时**：backups/docs/OPEN_QUESTIONS.md.before-q72-bubble-20261231、backups/docs/HANDOFF.md.before-q72-bubble-20261231。
 
 ---
@@ -1385,6 +1387,22 @@ admin 页附带坑：
 5. 国际象棋「进入直接 Nori 赢了」：疑似站位/初始局面或终局判定（ChessEngine 初始化与 game/chess/）。
 6. 蛋糕对决缺少质疑翻牌动画。
 
-**状态**：仅登记，尚未开始修；已确认用户认为此前全线跑通，属回归。
+**状态**：已修（2026-12-31）——四卡带修复落地、全量测试 922/0/0、4183 已重启；待用户真机逐项验证。
 
 **备份**（登记本文时）：backups/docs/OPEN_QUESTIONS.md.before-q74-20261231、backups/docs/HANDOFF.md.before-q74-20261231。
+
+### 修复（2026-12-31）
+
+**根因（逐条）**：
+
+1. **国际象棋进局即判 Nori 赢**：`ChessEngine.gameState` 旧形状 `{fen, phase, turn:"w"/"b", moveNumber, lastMove, history}` 与前端 ChessScreen reducer 的 17 键契约（status/winner/turn:"white"|"black"/moveHistory/startFen…）全不一致——前端见 `status` 不是 `"playing"` 就直接落结果页、缺 `winner` 渲染 noriWins。修：`ChessEngine.java` 重写 gameState 为 17 键（fen,pgn,turn,phase,status,fullMoveNumber,halfMoveClock,isCheck,isCheckmate,isStalemate,isDraw,isInsufficientMaterial,isThreefoldRepetition,winner,moveHistory,startFen,openingMatch），moveHistory 元素补齐 {by,move{piece,from,to,promotion?},piece,san,captured?,isCheck,isCheckmate,isStalemate,isCastling,isEnPassant,isPromotion,promotionPiece?}；补三次重复 / 50 回合 / 子力不足 / 和棋，resign/acceptDraw 写 status+winner；ChessEngineTest 334→557 行（+7 用例）。
+2. **AI 推进太快、前端动画跟不上（森林寻宝 / 蛋糕对决）**：12/25 提交 2c5f8b4 删旧 Node 时代 `game/driver/GameDriverService+Pacer` 后，新 `runAgentTurns` 同步循环无任何延迟。修：新增 `arcade/ArcadePacer.java`（STEP_MS=2200、thinkMs chess 2600/cakeduel 1400/codenames 1600/pictionary 1200、REVEAL_TOTAL_MS=11500 下限，均可用 `nori.game.*` 覆盖）；`LocalArcadeWebSocket.runAgentTurns` 每步之间 `pauseQuietly` 按 thinkMs/stepMs 等待。
+3. **蛋糕对决缺质疑翻牌动画**：质疑事件是 `{type:"engine",event:{type:"challenge_made"}}` 包装，旧 `hasEvent` 只看顶层 type 判不出；且没有「质疑后静默 11.5s」闸门。修：`hasEvent`（包可见 static）识别顶层与 engine 包装两种；`revealHoldUntil` + `awaitRevealHold` 在 challenge_made 后静默 `ArcadePacer.AFTER_REVEAL_MS`（11500ms），覆盖 dispatch 提交与 challenged 等待两处；新测试 LocalArcadeWebSocketRevealGateTest。
+4. **森林寻宝「让 Nori 教你玩」无响应**：`CodenamesEngine` 明确不实现教程（tutorial:null、tutorialLoadStage 抛 CommandRejected）；前端 13 步教程脚本（nori_opening_clue→…→player_finale_guess→free_play）。修：`CodenamesEngine` 新增教程常量与 13 步 TUTORIAL_SCRIPT、startTutorial、tutorialLoadStage、enforceTutorialGate、advanceTutorial、tutorialAgentCommand 等（+488 行）；`reduce` 加 case "tutorialLoadStage"；`agentCommand` 教程里按步发固定命令。另修正 `settle` 回合交接方向（对齐前端 qE：whoseTurnToGive = canGive(other(giver)) ? other(giver) : giver）；`LocalArcadeWebSocket` 加 `inCodenamesTutorial`——llm 模式下教程态改走 engine.agentCommand（其余仍 LLM）。新测试 CodenamesEngineTutorialTest（12 用例）。
+5. **你画我猜判负无法游玩**：`LocalArcadeWebSocket` 补 pictionary 驱动——`schedulePictionaryGuess`（submitStrokeBatch 后触发）、`pictionaryNextRoundCommand`（一轮结束后自动下一轮，PIC_TIMER，ArcadePacer.PIC_NEXT_ROUND_MS）、dispatch 后 `notePainting` 清画布；PictionaryEngine 小改（+7 行）；PictionaryEngineTest +38 行。
+
+**验证**：IDEA build_project isSuccess / problems []；`./tools/gtest.sh --offline test` → 922 tests / 0 failures / 0 errors / 47 skipped（build/tmp/full-test-q74.log）；4183 重启（先杀 IDEA 起的旧进程 pid 609429，再 python3 build/tmp/start_play_4183.py → bootRun pid 850559，Started 1.779s，curl / HTTP=200 SIZE=51032）。
+
+**待用户真机验证**：四卡带各自可玩——你画我猜不再判负；森林寻宝教程有响应、AI 节奏正常；国际象棋进局不再直接 Nori 赢；蛋糕对决质疑翻牌动画 + 节奏正常。
+
+**备份**：backups/src/main/java/net/siniplise/noriosbackend/arcade/LocalArcadeWebSocket.java.before-q74-pacing-20261231、.before-q74-reveal-gate-20261231、.before-q74-pic-driver-20261231；backups/src/main/java/net/siniplise/noriosbackend/arcade/cartridge/ChessEngine.java.before-q74-chess-fix-20261231；.../CodenamesEngine.java.before-q74-codenames-tutorial-20261231；backups/src/test/java/.../ChessEngineTest.java.before-q74-chess-fix-20261231；.../CodenamesEngineTest.java.before-q74-codenames-tutorial-20261231、.before-q74-test-fix-20261231；.../CodenamesEngineTutorialTest.java.before-q74-test-fix-20261231；backups/tools/chess_probe.py.before-q74-schema-20261231；backups/docs/OPEN_QUESTIONS.md.before-q74-fix-20261231、HANDOFF.md.before-q74-fix-20261231。

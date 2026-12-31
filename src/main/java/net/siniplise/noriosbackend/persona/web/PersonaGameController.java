@@ -135,6 +135,15 @@ public class PersonaGameController {
         }).subscribeOn(Schedulers.boundedElastic());
     }
 
+    /**
+     * Q72：给进程内的芯片回应路由用（{@code LocalArcadeWebSocket#chipReact} 走
+     * {@code humanized_display} 时调）。与 {@code POST /nori-chip} 同一个入口、同一套截断与记忆写入，
+     * 只是不经过 HTTP。调用方在 arcade 的单线程（nori-arcade-agent）上，LLM 阻塞不卡事件循环。
+     */
+    public PersonaGameTurn.ChipResult chipDirect(JsonNode body) {
+        return engine().chip(body == null ? NODES.objectNode() : body);
+    }
+
     // ── 同局串行 ──────────────────────────────────────────────────────────────
 
     private <T> T serial(String game, Supplier<T> task) {
