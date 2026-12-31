@@ -80,6 +80,7 @@ class ae {
   active = null;
   completer = null;
   completing = !1;
+  cand = null;
   constructor(t) {
     ((this.term = t), (this.disposable = t.onData(this.onData)));
   }
@@ -97,6 +98,7 @@ class ae {
       (this.cursor = 0),
       (this.histIndex = this.history.length),
       (this.draft = ""),
+      (this.cand = null),
       (this.layout = E),
       this.render(),
       new Promise((r) => {
@@ -136,6 +138,7 @@ class ae {
   }
   interrupt() {
     cmdInterrupted = true;
+    this.cand = null;
     this.active &&
       (this.term.write(
         this.cursorToEnd() +
@@ -155,6 +158,34 @@ class ae {
   onData = (t) => {
     if (this.onKey) { this.onKey(t); return; }
     if (!this.active) return;
+    // Q16：Tab 候选切换模式——Tab/→ 下一个、Shift+Tab/← 上一个、Enter/Space 确认、Esc 取消。
+    if (this.cand) {
+      const c = this.cand;
+      const show = () => {
+        this.replaceSpan(c.start, c.end, c.options[c.idx].value);
+        c.end = c.start + c.options[c.idx].value.length;
+        this.render();
+      };
+      if (t === "\t" || t === "\x1B[C" || t === "\x1BOC") { c.idx = (c.idx + 1) % c.options.length; show(); return; }
+      if (t === "\x1B[Z" || t === "\x1B[D" || t === "\x1BOD") { c.idx = (c.idx - 1 + c.options.length) % c.options.length; show(); return; }
+      if (t === "\r" || t === "\n" || t === " ") {
+        const sp = t === " ";
+        const val = c.options[c.idx].value;
+        this.replaceSpan(c.start, c.end, val);
+        this.cand = null;
+        if (sp && !val.endsWith(" ")) this.insert(" ");
+        this.render();
+        return;
+      }
+      if (t === "\x1B") {
+        this.replaceSpan(c.start, c.end, c.orig);
+        this.cand = null;
+        this.render();
+        return;
+      }
+      this.replaceSpan(c.start, c.end, c.options[c.idx].value);
+      this.cand = null;
+    }
     switch (t) {
       case "\r":
       case `
@@ -253,6 +284,10 @@ class ae {
           (this.replaceSpan(n.start, n.end, o), this.render());
           return;
         }
+        // Q16：多候选 → 进入候选切换模式（行内先显示第一个候选，Tab 切换，Enter/Space 确认）。
+        this.cand = { options: n.options, start: n.start, end: n.end, idx: 0, orig: s };
+        this.replaceSpan(n.start, n.end, n.options[0].value);
+        this.cand.end = n.start + n.options[0].value.length;
         this.listCandidates(n.options.map((i) => i.display));
       } finally {
         this.completing = !1;
@@ -320,6 +355,7 @@ ${t.join("  ")}\r
       ));
   }
   submit() {
+    this.cand = null;
     const t = this.chars.join("");
     (this.term.write(
       this.cursorToEnd() +
@@ -452,7 +488,7 @@ const UNIX_SKELETON_DIRS = [
 const HOME_MOUNT_ERROR = "/home 子卷挂载失败（Btrfs）";
 const UNKNOWN_FS_ERROR = "未知文件系统类型";
 const READ_DENIED_MSG = "Permission denied（文件尚未解密，root 也被拒绝）";
-const WRITE_DENIED_MSG = "文件系统拒绝写入请求：只读文件系统（root 也不例外）";
+const WRITE_DENIED_MSG = "文件系统拒绝写入请求：只读文件系统";
 // Q69：终端拟真——故障口吻的固定文案（不提"视觉模拟"）
 const NORI_REJECT_MSG = "** Nori拒绝了你的请求 **";
 const FS_TIMEOUT_MSG = "文件系统响应超时";
@@ -573,6 +609,90 @@ function saveAliases(user, map) {
     return false;
   }
 }
+const FISH_FUNC_DIR = ".config/fish/function";
+function fishFnKey(user) {
+  return "nori:fishfn:" + user;
+}
+function loadFishFns(user) {
+  try {
+    const raw = localStorage.getItem(fishFnKey(user));
+    if (typeof raw === "string" && raw.length > 0) {
+      const obj = JSON.parse(raw);
+      if (obj && typeof obj === "object" && !Array.isArray(obj)) {
+        const out = {};
+        for (const [k, v] of Object.entries(obj))
+          if (v && typeof v.value === "string")
+            out[k] = { value: v.value, description: typeof v.description === "string" ? v.description : "" };
+        return out;
+      }
+    }
+  } catch {}
+  return {};
+}
+function saveFishFns(user, fns) {
+  try {
+    localStorage.setItem(fishFnKey(user), JSON.stringify(fns || {}));
+    return true;
+  } catch {
+    return false;
+  }
+}
+function fishFnPath(user, name) {
+  return "/home/" + user + "/" + FISH_FUNC_DIR + "/" + name + ".fish";
+}
+// Q75/m08587：alias --save 写成 fish function 文件（~/.config/fish/function/<name>.fish）。
+function fishFunctionText(name, value, description) {
+  const desc = String(description == null ? "" : description).replace(/'/g, "\\'");
+  return "function " + name + " --description '" + desc + "'\n        command " + value + "\nend\n";
+}
+function parseFishFunction(text) {
+  const src = String(text || "").replace(/\r\n/g, "\n");
+  const head = /^\s*function\s+([A-Za-z_][\w.-]*)\s*(?:--description\s+'((?:[^'\\]|\\.)*)')?[^\n]*$/m.exec(src);
+  if (!head) return null;
+  const cmd = /^\s*command\s+(.+?)\s*$/m.exec(src);
+  if (!cmd) return null;
+  return {
+    name: head[1],
+    description: (head[2] || "").replace(/\\'/g, "'"),
+    value: cmd[1].replace(/\s+\$argv\s*$/, "").trim(),
+  };
+}
+function hydrateFishFnsOverlay(e) {
+  const { user } = vfsIdent(e);
+  vfsOverlay.dirs.add("/home/" + user + "/.config/fish/function");
+  for (const [name, fn] of Object.entries(loadFishFns(user))) {
+    const abs = fishFnPath(user, name);
+    vfsOverlay.files.set(abs, {
+      mtime: new Date().toISOString(),
+      virtual: fishFunctionText(name, fn.value, fn.description),
+      owner: user,
+      exec: false,
+      file: null,
+    });
+  }
+}
+function persistFishAlias(user, name, value) {
+  vfsOverlay.dirs.add("/home/" + user + "/.config/fish/function");
+  const fns = loadFishFns(user);
+  fns[name] = { value, description: "" };
+  saveFishFns(user, fns);
+  vfsOverlay.files.set(fishFnPath(user, name), {
+    mtime: new Date().toISOString(),
+    virtual: fishFunctionText(name, value, ""),
+    owner: user,
+    exec: false,
+    file: null,
+  });
+}
+function removeFishAlias(user, name) {
+  const fns = loadFishFns(user);
+  if (Object.prototype.hasOwnProperty.call(fns, name)) {
+    delete fns[name];
+    saveFishFns(user, fns);
+  }
+  vfsOverlay.files.delete(fishFnPath(user, name));
+  vfsOverlay.removed.delete(fishFnPath(user, name));
+}
 function unquoteAliasValue(s) {
   const t = String(s).trim();
   if (t.length >= 2 && ((t[0] === "'" && t[t.length - 1] === "'") || (t[0] === '"' && t[t.length - 1] === '"')))
@@ -641,19 +761,29 @@ async function syncBashrcAliases(e, map) {
 async function aliasCommand(e, args) {
   const { user } = vfsIdent(e);
   let map = loadAliases(user);
-  if (!args || args.length === 0) {
+  let list = Array.isArray(args) ? args.slice() : [];
+  let save = false;
+  // Q75/m08587：`alias --save ff fastfetch` 会把别名写成 fish function 文件。
+  list = list.filter((a) => {
+    if (a === "--save" || a === "-s") {
+      save = true;
+      return false;
+    }
+    return true;
+  });
+  if (list.length === 0) {
     const names = Object.keys(map).sort();
     for (const n of names) e.editor.println("alias " + n + "='" + map[n] + "'");
     return;
   }
-  const raw = args.join(" ");
+  const raw = list.join(" ");
   const eq = raw.indexOf("=");
   if (eq < 0) {
     // Q75：兼容 `alias ff fastfetch` 这种空格写法（bash 只认 =，但用户习惯这么写）。
     // 第一个词是合法的别名名、后面还有值 ⇒ 当作定义；否则当作查询。
-    if (args.length >= 2 && /^[A-Za-z_][\w.-]*$/.test(args[0])) {
-      const name = args[0];
-      const value = unquoteAliasValue(args.slice(1).join(" "));
+    if (list.length >= 2 && /^[A-Za-z_][\w.-]*$/.test(list[0])) {
+      const name = list[0];
+      const value = unquoteAliasValue(list.slice(1).join(" "));
       if (!value) {
         l(e, "alias: " + name + ": 缺少别名值");
         return;
@@ -661,7 +791,9 @@ async function aliasCommand(e, args) {
       map[name] = value;
       saveAliases(user, map);
       await syncBashrcAliases(e, map);
+      if (save) persistFishAlias(user, name, value);
       e.editor.println("alias " + name + "='" + value + "'");
+      if (save) e.editor.println("已写入 " + fishFnPath(user, name));
       return;
     }
     const names = raw.split(/\s+/).filter(Boolean);
@@ -684,7 +816,9 @@ async function aliasCommand(e, args) {
   map[name] = value;
   saveAliases(user, map);
   await syncBashrcAliases(e, map);
+  if (save) persistFishAlias(user, name, value);
   e.editor.println("alias " + name + "='" + value + "'");
+  if (save) e.editor.println("已写入 " + fishFnPath(user, name));
 }
 async function unaliasCommand(e, args) {
   const { user } = vfsIdent(e);
@@ -696,11 +830,14 @@ async function unaliasCommand(e, args) {
   if (args.includes("-a")) {
     saveAliases(user, {});
     await syncBashrcAliases(e, {});
+    for (const n of Object.keys(loadFishFns(user))) removeFishAlias(user, n);
     return;
   }
   for (const n of args) {
-    if (Object.prototype.hasOwnProperty.call(map, n)) delete map[n];
-    else l(e, "unalias: " + n + ": 未找到别名");
+    if (Object.prototype.hasOwnProperty.call(map, n)) {
+      delete map[n];
+      removeFishAlias(user, n);
+    } else l(e, "unalias: " + n + ": 未找到别名");
   }
   saveAliases(user, map);
   await syncBashrcAliases(e, map);
@@ -1008,6 +1145,7 @@ function buildUnixTree(artifacts, e) {
   for (const p of vfsOverlay.removed) vfsRemoveNode(root, p);
   const removed = [...vfsOverlay.removed];
   const underRemoved = (p) => removed.some((r) => p === r || p.startsWith(r + "/"));
+  hydrateFishFnsOverlay(e);
   for (const p of vfsOverlay.dirs) {
     if (underRemoved(p)) continue;
     const dn = vfsEnsureDir(root, p);
@@ -1126,6 +1264,20 @@ function M(e, s) {
     }
     const bashrcOwner = /^\/home\/([^/]+)\/\.bashrc$/.exec(abs);
     if (bashrcOwner) saveAliases(bashrcOwner[1], parseAliasLines(text));
+    // Q75/m08587：用 vim/nano 改 ~/.config/fish/function/<name>.fish 时回写别名表（只同步已存在的别名，避免把 app wrapper 当别名）。
+    const fishOwner = /^\/home\/([^/]+)\/\.config\/fish\/function\/([^/]+)\.fish$/.exec(abs);
+    if (fishOwner) {
+      const fuser = fishOwner[1];
+      const parsed = parseFishFunction(text);
+      const existing = loadAliases(fuser);
+      if (parsed && parsed.name === fishOwner[2] && Object.prototype.hasOwnProperty.call(existing, parsed.name)) {
+        existing[parsed.name] = parsed.value;
+        saveAliases(fuser, existing);
+        const fns = loadFishFns(fuser);
+        fns[parsed.name] = { value: parsed.value, description: parsed.description };
+        saveFishFns(fuser, fns);
+      }
+    }
     vfsOverlay.files.set(abs, {
       mtime: new Date().toISOString(),
       virtual: text,
@@ -1227,6 +1379,19 @@ async function ue(e, t, r) {
   for (; s > 0 && n[s - 1] !== " ";) s -= 1;
   const o = n.slice(s, t).join(""),
     i = n.slice(0, s).join("").trim();
+  // Q16：命令位也支持 ./ ../ / 前缀的路径补全（执行 ./xxx 时 Tab 能列出来）。
+  if (o.startsWith("./") || o.startsWith("../") || o.startsWith("/")) {
+    const c0 = o.lastIndexOf("/");
+    const b0 = o.slice(0, c0 + 1);
+    const S0 = o.slice(c0 + 1);
+    const C0 = await r.listDir(r.resolveDir(b0));
+    if (C0) {
+      const u0 = C0.entries
+        .filter((h) => h.name.startsWith(S0))
+        .map((h) => ({ value: b0 + h.name + (h.kind === "dir" ? "/" : " "), display: h.name + (h.kind === "dir" ? "/" : "") }));
+      if (u0.length > 0) return { start: s, end: t, options: u0 };
+    }
+  }
   if (i === "") {
     const names = [...new Set([...r.commands, ...(r.aliases ? r.aliases() : [])])];
     const h = names
@@ -1468,7 +1633,7 @@ function ve(e) {
     ["whoami / hostname / id / uname / date / uptime", "当前身份与系统信息"],
     ["free / ps / lscpu", "资源与进程概览"],
     ["ip [a|r] / ping <host>", "网络信息"],
-    ["alias / unalias", "查看、设置、删除命令别名（保存到 ~/.bashrc，跟随账户）"],
+    ["alias / unalias", "查看、设置、删除命令别名（alias --save 写入 ~/.config/fish/function/<名>.fish，跟随账户）"],
     ["sudo <cmd> / su [options] [-] [user|UID]", "切换用户身份"],
     ["fastfetch", "系统信息与 logo"],
     ["history / env / which / man <cmd>", "Shell 实用命令"],
@@ -1754,19 +1919,35 @@ async function Se(e, t) {
     l(e, e.t("terminal.open.noSuchFile", { path: i }));
   }
 }
-async function downloadBar(r) {
+async function downloadBar(r, bytes) {
   const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
-  const speed = 40 + Math.random() * 45;
-  const seconds = 1.3 + Math.random() * 0.8;
-  const sizeGiB = speed * seconds;
   const width = 28;
   const frames = 26;
+  // Q16：按文件大小决定速度——小文件走 MB/s（别一律 40~85 GiB/s），大文件仍是 GiB/s。
+  const known = Number(bytes) > 0;
+  let unit = "GiB";
+  let sizeVal = 0;
+  let speedVal = 0;
+  let seconds = 0;
+  if (known && bytes < 100 * 1024 * 1024) {
+    unit = "MB";
+    sizeVal = bytes / (1024 * 1024);
+    seconds = Math.min(1.1, Math.max(0.35, 0.25 + Math.random() * 0.5));
+    speedVal = sizeVal / seconds;
+  } else {
+    seconds = 1.3 + Math.random() * 0.8;
+    const speed = 40 + Math.random() * 45;
+    sizeVal = known ? bytes / (1024 * 1024 * 1024) : speed * seconds;
+    speedVal = speed;
+    if (known && Math.abs(sizeVal / seconds - speed) > 1e-6) seconds = Math.min(2.6, Math.max(0.8, sizeVal / speed));
+    speedVal = sizeVal / seconds;
+  }
   const step = (seconds * 1000) / frames;
   for (let f = 0; f <= frames; f += 1) {
     const pct = f / frames;
     const filled = Math.max(0, Math.min(width, Math.round(width * pct)));
     const bar = "#".repeat(filled) + "-".repeat(width - filled);
-    const line = "  [" + bar + "] " + String(Math.round(pct * 100)).padStart(3) + "%  " + (sizeGiB * pct).toFixed(1) + "/" + sizeGiB.toFixed(1) + " GiB  " + (pct > 0 ? speed.toFixed(1) : "0.0") + " GiB/s";
+    const line = "  [" + bar + "] " + String(Math.round(pct * 100)).padStart(3) + "%  " + (sizeVal * pct).toFixed(1) + "/" + sizeVal.toFixed(1) + " " + unit + "  " + (pct > 0 ? speedVal.toFixed(1) : "0.0") + " " + unit + "/s";
     r.print(String.fromCharCode(13) + line);
     await sleep(step);
   }
@@ -1790,7 +1971,12 @@ async function Ae(e, t) {
   }
   const i = B(n.cwd, s);
   r.println(e.t("terminal.download.downloading", { path: i }));
-  await downloadBar(r);
+  let fileBytes = 0;
+  try {
+    const st = await M(D(o), e).stat(i);
+    if (st && st.ok && st.node) fileBytes = vfsNodeBytes(st.node);
+  } catch {}
+  await downloadBar(r, fileBytes);
   try {
     const a = await de(T(o), i);
     if (!a.ok) {
@@ -2531,10 +2717,16 @@ async function suCommand(e, a) {
     r.println("您已经以 " + acct.name + " 身份运行。");
     return;
   }
+  // G16（用户卡片答复）：su 只用于切换用户，不是提权工具——切到 root 一律认证失败，提权走 sudo。
+  if (acct.name === "root") {
+    if (!(await fakeWait(700))) return;
+    r.println("su: 认证失败");
+    return;
+  }
   const prev = { elevated: e.elevated, elevatedUser: e.elevatedUser, localCwd: e.localCwd };
   const apply = () => {
-    e.elevated = acct.name === "root";
-    e.elevatedUser = acct.name;
+    e.elevated = false;
+    e.elevatedUser = null;
     if (login) e.localCwd = acct.home;
   };
   if (cmdStr) {
@@ -3320,6 +3512,7 @@ async function fileCommand(e, cmd, args) {
     case "mount": return mountCommand(e, args);
     case "umount": return umountCommand(e, args);
     case "blkid": return blkidCommand(e, args);
+    case "wine": await wineCommand(e, args); return true;
     default: return false;
   }
 }
@@ -3387,6 +3580,27 @@ async function argComplete(e, cmd, args, cur, ctx, depth) {
   if (["cat", "cd", "open", "bat", "less", "more", "head", "tail", "wc", "grep", "stat", "file", "rm", "rmdir", "mkdir", "touch", "cp", "mv", "chmod", "chown", "nano", "nvim", "vim", "vi", "tree", "du", "find", "wine"].includes(cmd)) return completePath(ctx, cur);
   return [];
 }
+/** Q16：按 shell 词法切词——支持单/双引号与反斜杠转义（引号内空格保留在同一个参数里）。 */
+function tokenizeLine(line) {
+  const out = [];
+  let cur = "";
+  let inWord = false;
+  let quote = null;
+  const s = String(line || "");
+  for (let i = 0; i < s.length; i += 1) {
+    const ch = s[i];
+    if (quote) {
+      if (ch === quote) quote = null;
+      else if (quote === '"' && ch === "\\" && i + 1 < s.length) { cur += s[i + 1]; i += 1; }
+      else cur += ch;
+    } else if (ch === '"' || ch === "'") { quote = ch; inWord = true; }
+    else if (ch === "\\" && i + 1 < s.length) { cur += s[i + 1]; inWord = true; i += 1; }
+    else if (/\s/.test(ch)) { if (inWord) { out.push(cur); cur = ""; inWord = false; } }
+    else { cur += ch; inWord = true; }
+  }
+  if (inWord) out.push(cur);
+  return out;
+}
 async function Fe(e, t) {
   const { editor: r, terminal: n, session: s } = e;
   let o = t.trim();
@@ -3397,7 +3611,8 @@ async function Fe(e, t) {
     return;
   }
   o = expanded.line;
-  const [i, ...a] = o.split(/\s+/);
+  const [i, ...a] = tokenizeLine(o);
+  if (!i) return;
   switch (i.toLowerCase()) {
     case "help":
       ve(e);
@@ -3455,10 +3670,6 @@ async function Fe(e, t) {
     default:
       if (i.startsWith("./") || i.startsWith("../") || (i.startsWith("/") && i.length > 1)) {
         await execPathCommand(e, i, a);
-        break;
-      }
-      if (i.toLowerCase() === "pacman") {
-        r.println("pacman: 命令未找到。pacman 已改名为 npkm（NoriOS PacKage Manager），请改用 npkm。");
         break;
       }
       if (await toyCommand(e, i.toLowerCase(), a)) break;

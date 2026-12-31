@@ -1496,3 +1496,29 @@ admin 页附带坑：
 **备份**：backups/（各源码 `.before-g19-g20-20261231`，含 NoriConfig/TtsRouter/PcmNormalizer/AdminAiConfigService/AdminAuthService/admin.html/默认 config/相关测试）；backups/docs/OPEN_QUESTIONS.md.before-g19-g20-20261231、HANDOFF.md.before-g19-g20-20261231。
 
 **状态**：已实施并提交；待用户真机验证（管理页免登录、TTS 卡「音量增益 %」设 300 保存后语音变响、400 上限生效）。
+
+
+---
+
+## Q77 · 终端第四批：G16 第二批 11 条 + alias --save 写成 fish function 文件（m06339 / m08580 / m08587 / m08600）
+
+**G16（终端第二批 11 条，用户 m06339）已修（2027-01-01）**：
+1. 新号归档区预解锁 10 文件：未单改，疑由算力二次修（d0115a8，maxComputeThisRun 跨账号持久化）解决，待新号真机确认。
+2. wine 报没有命令：fileCommand 补 case "wine" → wineCommand。
+3. 小文件下载过快：downloadBar(r, bytes) 已知字节且 <100MiB 改用 MB/s 小文件模型（0.35–1.1s）；大文件仍 40–85 GiB/s。
+4. pacman 不再提示改名：删掉 pacman 特判，直接走 commandNotFound。
+5. su 语义：按用户卡片 g16-su「switchonly」——su 只切换用户（e.elevated=false、elevatedUser=null），su root 报「su: 认证失败」；提权走 sudo。
+6. nano 写失败文案：WRITE_DENIED_MSG = "文件系统拒绝写入请求：只读文件系统"（去掉「root 也不例外」）。
+7. 引号内带空格路径：Fe 改用新增 tokenizeLine(line)（单/双引号 + 反斜杠转义切词）。
+8. Tab 补全候选切换：ae 新增 cand 模式（Tab/→ 下一个、Shift+Tab/← 上一个、Enter/Space 确认、Esc 还原、其它键退出），多候选不再只列清单。
+9. rm -rf 四剧情文件夹报「磁盘驱动器响应超时或无效请求」：全仓无此串、未复现；现所有非 /tmp /var 的删除都报「文件系统响应超时」。
+10. umount 归档区故障掩盖：Q69 已做（umount ARCHIVE_MOUNT 等 0.9s 超时）。
+11. Tab 补全保留 ./：ue 命令位补全支持 ./、../、/ 开头路径。
+
+**alias --save → fish function 文件（用户 m08580 / m08587 / m08600）**：
+- 用户要求：`alias --save ff fastfetch` → 写 `~/.config/fish/function/ff.fish`，内容 `function ff --description ''` / `        command fastfetch` / `end`（m08600 澄清函数名是 ff 不是 kitty）。
+- 实现（TerminalWindow.js）：FISH_FUNC_DIR=".config/fish/function"；fishFnKey/loadFishFns/saveFishFns（localStorage `nori:fishfn:<user>`，跟随账户）；fishFnPath；fishFunctionText；parseFishFunction；hydrateFishFnsOverlay（buildUnixTree 时把已存 fish function 注入 VFS overlay）；persistFishAlias / removeFishAlias。aliasCommand 解析 --save/-s：定义时额外写 VFS 文件 + localStorage 并打印「已写入 <路径>」；unalias / unalias -a 一并删除。可 cat/vim 编辑该文件（writeText 钩子回写，仅同步已存在的别名，避免 app wrapper 被当别名）。help alias 文案同步。
+- 验证：node --check OK；build/tmp/test_fish_alias.mjs 抽取单测通过（生成内容与解析往返一致）；IDEA build_project isSuccess / problems []；全量 ./tools/gtest.sh --offline test 928 tests / 0 failures / 0 errors / 47 skipped（build/tmp/full-test-q76.log）；4183 重启（bootRun pid 1078479），/assets/TerminalWindow-Hb4yqnNK.js 137255 字节含 fishFunctionText / persistFishAlias / hydrateFishFnsOverlay。
+- 备份：backups/src/main/resources/static/terminal/TerminalWindow.js.before-g16-20270101、.before-fish-alias-20270101；backups/docs/OPEN_QUESTIONS.md.before-q77-20270101、HANDOFF.md.before-q77-20270101。
+
+**状态**：已实施，待用户真机验证（wine、下载速度、su、引号路径、Tab 候选切换、alias --save 生成 ff.fish 等）。

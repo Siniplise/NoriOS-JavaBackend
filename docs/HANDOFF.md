@@ -1303,3 +1303,11 @@ node tools/cdp-net-fail.js 4183 15
 - 用户反馈 alias 加不上：实际输入是 fish 风格 `alias ff fastfetch`（空格、不带 =），旧 aliasCommand 把 ff 和 fastfetch 当查询名，回「未找到别名」。
 - 修：aliasCommand 的 eq<0 分支里 args.length>=2 且 args[0] 合法 ⇒ 视为定义（value=args.slice(1).join(" ")）；= 写法与单名查询不变。
 - 验证：node --check、IDEA build isSuccess、全量 928/0/0 47 skipped（build/tmp/full-test-q75-alias.log）、4183 重启且覆盖脚本命中新分支。
+
+
+## 2027-01-01 · G16 终端第二批 11 条 + alias --save 写 fish function 文件
+
+- G16：wine 命令；小文件下载 MB/s 模型；pacman 走 commandNotFound；su 只切用户（卡片 g16-su switchonly）；写失败文案去「root 也不例外」；tokenizeLine 支持引号内空格路径；Tab 候选切换模式（Tab/←→/Enter/Space/Esc）；命令位 ./ 补全；非 /tmp /var 删除统一「文件系统响应超时」；新号预解锁 10 文件疑由 d0115a8 解决待真机确认。
+- alias --save：`alias --save ff fastfetch` 生成 VFS 文件 `/home/<user>/.config/fish/function/ff.fish`（fish function 语法，localStorage nori:fishfn:<user> 跟随账户），unalias 删除，vim/nano 编辑回写。
+- 验证：node --check、抽出单测、IDEA build isSuccess、全量 928/0/0 47 skipped（build/tmp/full-test-q76.log）、4183 重启且覆盖脚本含新代码。
+- 备份：backups/src/main/resources/static/terminal/TerminalWindow.js.before-g16-20270101、.before-fish-alias-20270101；backups/docs/*.before-q77-20270101。
