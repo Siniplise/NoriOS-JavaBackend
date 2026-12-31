@@ -58,6 +58,30 @@ export NORI_PERSONA_DIR=/path/to/NoriOSNew/Cleaned_Space_Current/01_runtime/pers
 ./tools/gtest.sh test    # 只跑测试（带 flock，多个 agent 并发时不抢 build/）
 ```
 
+### 启动脚本（不想手动敲 Gradle 命令时用）
+
+仓库自带 TUI 启动脚本，不需要 Node，也没有额外依赖：
+
+| 系统 | 怎么启动 | 依赖 |
+|---|---|---|
+| Linux / macOS | `./start.sh`（丢了执行位就 `bash start.sh`） | bash、python3（Arch 包名 `python`） |
+| Windows | 双击 `start.bat`，或 `powershell -ExecutionPolicy Bypass -File start.ps1` | Windows PowerShell 5.1（系统自带）；PowerShell 7 也行 |
+
+脚本能做的事：
+
+- 读写 `config/nori-backend.json`：LLM 的 baseUrl / 模型、Inworld TTS、阿里云百炼 TTS、端口、切换 `tts.provider`
+- 写 `.env`：`DEEPSEEK_API_KEY` / `INWORLD_API_KEY` / `DASHSCOPE_API_KEY`（输入不回显；界面里 Key 只显示「已设置 / 未设置」）
+- 检查 Java：没有 Java 或版本低于 21 时给出 Temurin / Microsoft OpenJDK 下载页和按发行版的安装命令；开发版需要 JDK 25（脚本会去找 `~/.jdks/jdk-25*`、`/usr/lib/jvm/*25*`、Windows 的 `%USERPROFILE%\.jdks\jdk-25*`、`C:\Program Files\Eclipse Adoptium\jdk-25*` 等）
+- 启动开发版（Linux/macOS：`./tools/gtest.sh --offline bootRun`；Windows：`gradlew.bat --offline bootRun`），或启动 release jar（放项目根目录 / `release/` / `build/libs/nori-backend-*.jar`，或设 `NORI_JAR`）
+
+要注意的：
+
+- 脚本会改文件，但改前自动备份：`backups/config/nori-backend.json.before-launcher-<时间>`、`backups/.env.before-launcher-<时间>`。
+- **Linux 执行位**：从 git 检出或解压后的文件可能没有 `+x`，`./start.sh` 报 Permission denied 时直接 `bash start.sh`，或 `chmod +x start.sh tools/gtest.sh gradlew`。启动时 `tools/gtest.sh` / `gradlew` 丢执行位，脚本会自动 `chmod +x`；失败会提示你手动改。在 NTFS/FAT 挂载盘上权限位不生效，请先搬到 Linux 分区。
+- Linux 脚本按发行版识别包管理器（Debian / Ubuntu / Mint 用 `apt`，Arch / Manjaro 用 `pacman`，Fedora / RHEL 用 `dnf`，openSUSE 用 `zypper`）给出安装提示；需要 `sudo` 时会明说，不会自己提权。
+- Windows 的 `start.bat` 只是薄壳：`chcp 65001` 后调用 `start.ps1`（优先 `pwsh`，否则 `powershell`）。
+- **未验证项**：`start.ps1` / `start.bat` 没有在真 Windows 上跑过（开发机是 Linux，没有 PowerShell），第一次用请留意报错。
+
 > **`NORI_PERSONA_DIR` 必填**：人格状态（`nori_llm_state.json`）、性格提示词、`chip.json`
 > 都在那个目录里。不设的话进程会新建一份空档——记忆、关系值、台词全部从零开始，
 > 看起来就像"她把以前的事都忘了"。启动日志里 `persona: 共享 PersonaStore -> …`

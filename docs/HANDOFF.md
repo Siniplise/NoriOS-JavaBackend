@@ -1128,3 +1128,15 @@ node tools/cdp-net-fail.js 4183 15
 - 许可证（用户 m04355 卡片选 GPL-3.0-or-later）：上游 package.json 为 GPL-3.0-or-later（GitHub 元数据 GPL-3.0），根 README 两处「MIT」改 GPL-3.0-or-later（来源段 + 版权表），并加注「前端不随本仓库分发，再分发须守其 GPL 许可」；备份 backups/README.md.before-license-gpl-20261231、backups/docs/HANDOFF.md.before-license-gpl-20261231。
 - 备份：backups/README.md.before-frontend-fetch-20261231、backups/frontend/README.md.before-frontend-fetch-20261231、backups/docs/HANDOFF.md.before-frontend-fetch-20261231。
 
+
+## 2026-12-31 · 启动脚本：start.sh / start.ps1 / start.bat（TUI 配置 + Java 检测）
+
+- 需求（用户 m04378 / m04408 / m04432）：写跨平台 TUI 启动脚本（bat/sh/ps1），引导配置 BaseURL、API Key、Inworld TTS、阿里云百炼，检查 Java 缺失时引导下载，sh 要兼容 Debian/Ubuntu/Arch/Mint（提权、chmod +x）。
+- 新增文件（本地提交并推送，见下）：
+  - `start.sh`（bash TUI）：python3 内嵌 heredoc 做 JSON 深合并 / 原子写（改前备份 `backups/config/nori-backend.json.before-launcher-<stamp>`）、`.env` 读写（0600，备份 `backups/.env.before-launcher-<stamp>`）；菜单 1 LLM / 2 Inworld / 3 百炼 / 4 切 provider / 5 端口 / 6 脱敏查看 / 7 开发版 / 8 release jar / 9 JDK 引导；发行版识别（apt/pacman/dnf/zypper）+ sudo 提示 + `chmod +x` 自动修复（tools/gtest.sh、gradlew）。
+  - `start.ps1`（UTF-8 BOM，PS 5.1/7 通用）：同功能 PowerShell 版；UTF-8 无 BOM 写 JSON/.env；`Read-Host -AsSecureString` 输入 Key；Windows 开发版走 `gradlew.bat --offline bootRun`；JDK 25 搜索 `%USERPROFILE%\.jdks`、Program Files 下的 Eclipse Adoptium / Microsoft / Zulu 等。
+  - `start.bat`（ASCII 薄壳）：`chcp 65001` → 优先 `pwsh`，否则 `powershell` → 调 `start.ps1`。
+- 验证：
+  - `start.sh`：`bash -n` 通过；在 /tmp 沙盒（stub gtest.sh/gradlew）交互测试：字段保存、备份、.env 0600、脱敏视图、端口校验、开发版启动（JAVA_HOME=JDK 25，args=`--offline bootRun`）、release 无 jar 提示、执行位丢失自动 `chmod +x`、无 java 的 PATH 下走 JDK25 优先；本机 CachyOS 菜单与 JDK 引导正常。
+  - `start.ps1`：本机无 pwsh / powershell，仅静态检查（括号/引号配对 0 errors、UTF-8 BOM 已确认），**未实机运行**。
+- 备份：`backups/README.md.before-start-scripts-20261231`、`backups/docs/HANDOFF.md.before-start-scripts-20261231`。
