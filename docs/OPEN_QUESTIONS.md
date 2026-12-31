@@ -1159,6 +1159,22 @@ admin 页附带坑：
 5. 故障命令是否要加延迟（几百毫秒到数秒）来制造「超时/未回应」的体感；是否要允许中断（Ctrl+C）。
 6. 现有三处「视觉模拟」字样是否一并替换成系统口吻（属于本次范围还是单独做）。
 
+**状态**：已实现（2026-12-31）——故障口吻等待感、Nori 拦截与发言、去「视觉模拟」措辞已落地；待用户真机验证。
+
+### 实现（2026-12-31）
+
+- **去「视觉模拟」**：Q71 重写时已清掉全部残留（grep 全文件/全后端零命中）；`help` 提权行改为系统口吻，`su` 不再提「视觉模拟」，`reboot/shutdown/poweroff` 不再提「不会真的重启」。
+- **等待感**：新增 `fakeWait(ms)`（150ms 步进，`cmdInterrupted` 由 Ctrl+C 置位，每条命令开始时重置），故障响应先等再报错，期间可 Ctrl+C 打断。
+- **reboot / shutdown / poweroff（有提权时）**：先打 `<cmd>: 正在通知 systemd 切换目标...`，等 1.5s，再报 `<cmd>: 系统未回应（systemd 总线无响应）`；无提权时保持原 `Failed to reboot: Interactive authentication required.`。
+- **Nori 拦截**：`rm` 的递归删根（`/`、`/*`、`/.`、`/..`，含 `sudo rm -rf /*`）在 `rmCommand` 最前被 `isRootWipe` 识破 → 终端输出 `** Nori拒绝了你的请求 **`，并调 `noriSpeak`：终端里打一行青色 `Nori: …`，同时发 WS 命令 `nori.say` 让这句进 chat 卡带气泡 + 语音队列（`** Nori拒绝了你的请求 **` 为逐字文案）。
+- **后端 `nori.say`**（`LocalArcadeWebSocket`）：`commandResponse` 新增分支 `nori.say` → `noriSay(payload)`：空串忽略、>200 字截断、`observer.enqueue(SpeechQueue.Line("nori_say_"+n,0,1,t,"neutral"))` + `pushGameLine(t)`，回 `{ok:true,result:{spoken:bool}}`。
+- **rm 真实文件故障**：普通 `rm` 命中由工件构建的节点（非 virtual），或目标是 `/home/<用户>`、`/home`、`/mnt/RSRCH-COLD-VOL` 及家目录四个剧情文件夹（桌面/下载/文稿/图片）时，等 0.9s 后报 `文件系统响应超时`，不删；virtual 文件仍正常删。
+- **umount**：`/mnt/RSRCH-COLD-VOL` 先打「正在卸载...」等 0.9s 后报 `umount: /mnt/RSRCH-COLD-VOL: 文件系统响应超时`；`/`、`/home`、`/boot` 等 0.5s 后 `target is busy.`；其余 `not mounted.`。
+- **改动文件**：`src/main/resources/static/terminal/TerminalWindow.js`（常量 `NORI_REJECT_MSG`/`FS_TIMEOUT_MSG`/`SYS_NO_RESPONSE_MSG`、`cmdInterrupted`、`fakeWait`、`noriSpeak`、`isRootWipe`、`noriReject`；`ae.interrupt()` 置位；REPL 重置；`reboot/shutdown/poweroff`、`rmCommand`、`umountCommand` 改造）；`src/main/java/net/siniplise/noriosbackend/arcade/LocalArcadeWebSocket.java`（`nori.say` 分支 + `noriSay` + `noriSaySeq`）；`LocalArcadeWebSocketChatHooksTest` 加 `noriSayPushesAgentBubble`。
+- **验证**：`node --check` 通过；IDEA build_project isSuccess/problems []；全量 `./tools/gtest.sh --offline test` → 923 tests / 0 failures / 0 errors / 47 skipped（build/tmp/full-test-q69.log）；4183 重启（bootRun pid 903056，HTTP 200），覆盖脚本含 `Nori拒绝了你的请求`。
+- **待用户真机验证**：`sudo rm -rf /*` 出 `** Nori拒绝了你的请求 **` + Nori 台词（终端 + 聊天气泡）；`rm` 家目录剧情文件夹报文件系统响应超时且不删；`sudo reboot` 等 1.5s 报系统未回应；`umount /mnt/RSRCH-COLD-VOL` 报超时；`sudo rm -rf /home/<用户>/下载` 不删。
+- **备份**：backups/src/main/resources/static/terminal/TerminalWindow.js.before-q69-fake-fault-20261231、backups/src/main/java/net/siniplise/noriosbackend/arcade/LocalArcadeWebSocket.java.before-q69-nori-say-20261231、backups/src/test/java/net/siniplise/noriosbackend/arcade/LocalArcadeWebSocketChatHooksTest.java.before-q69-nori-say-20261231、backups/docs/OPEN_QUESTIONS.md.before-q69-fix-20261231、backups/docs/HANDOFF.md.before-q69-fix-20261231。
+
 **备份**（登记本文时）：backups/docs/OPEN_QUESTIONS.md.before-q69-20261231、backups/docs/HANDOFF.md.before-q69-20261231。
 
 ## Q70 · 终端拟真偏差：su 语义、文件树 Unix 化、归档卷挂载与权限（RSRCH-COLD-VOL）

@@ -1149,6 +1149,9 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
             root.putObject("result").put("queued", true);
             return root;
         }
+        if ("nori.say".equals(command)) {
+            return noriSay(payload);
+        }
         if ("signal.recover".equals(command)) {
             return signalRecover(payload);
         }
@@ -2446,6 +2449,41 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
             }
             requestFactsRefresh();
         });
+    }
+
+    /** Q69：终端里 Nori 主动说一句（破坏性命令被拦下时的台词）的序号。 */
+    private final java.util.concurrent.atomic.AtomicLong noriSaySeq =
+            new java.util.concurrent.atomic.AtomicLong();
+
+    /**
+     * Q69：终端 {@code nori.say} —— 让 Nori 在自己的渠道（chat 卡带气泡 + 语音队列）说一句。
+     *
+     * <p>台词由终端脚本给（{@code payload.text}），空串忽略、超过 200 字截断；情绪固定 neutral。
+     * 返回 {@code {ok:true, result:{spoken: true|false}}}，{@code spoken=false} 表示 chat 卡带
+     * 没挂载（台词仍会进语音队列）。
+     */
+    private ObjectNode noriSay(JsonNode payload) {
+        String text = payload == null ? "" : payload.path("payload").path("text").asString("");
+        String t = text == null ? "" : text.strip();
+        if (t.length() > 200) {
+            t = t.substring(0, 200);
+        }
+        boolean spoken = false;
+        if (!t.isEmpty()) {
+            if (observer != null) {
+                try {
+                    observer.enqueue(new SpeechQueue.Line(
+                            "nori_say_" + noriSaySeq.incrementAndGet(), 0, 1, t, "neutral"));
+                } catch (RuntimeException e) {
+                    log.warn("nori.say: 语音入队失败（旁路）: {}", e.toString());
+                }
+            }
+            spoken = pushGameLine(t);
+        }
+        ObjectNode root = MAPPER.createObjectNode();
+        root.put("ok", true);
+        root.putObject("result").put("spoken", spoken);
+        return root;
     }
 
     /**

@@ -135,6 +135,7 @@ class ae {
     r && (this.insert(r), this.render());
   }
   interrupt() {
+    cmdInterrupted = true;
     this.active &&
       (this.term.write(
         this.cursorToEnd() +
@@ -452,6 +453,34 @@ const HOME_MOUNT_ERROR = "/home 子卷挂载失败（Btrfs）";
 const UNKNOWN_FS_ERROR = "未知文件系统类型";
 const READ_DENIED_MSG = "Permission denied（文件尚未解密，root 也被拒绝）";
 const WRITE_DENIED_MSG = "文件系统拒绝写入请求：只读文件系统（root 也不例外）";
+// Q69：终端拟真——故障口吻的固定文案（不提"视觉模拟"）
+const NORI_REJECT_MSG = "** Nori拒绝了你的请求 **";
+const FS_TIMEOUT_MSG = "文件系统响应超时";
+const SYS_NO_RESPONSE_MSG = "系统未回应";
+/** Q69：Ctrl+C 中断标记（故障命令的等待感期间有效；每条命令开始时重置）。 */
+let cmdInterrupted = false;
+/** 等待 ms 毫秒；被 Ctrl+C 中断时提前返回 false。 */
+async function fakeWait(ms) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (cmdInterrupted) return false;
+    await new Promise((res) => setTimeout(res, Math.min(150, Math.max(1, end - Date.now()))));
+  }
+  return !cmdInterrupted;
+}
+/** Q69：Nori 开口——终端里显示一行她的台词，并在 chat 卡带/语音队列说同一句（后端 nori.say）。 */
+async function noriSpeak(e, text) {
+  e.editor.println(ANSI.cyan + "Nori: " + text + ANSI.reset);
+  try {
+    const b = e.getBinding && e.getBinding();
+    if (b) await F(T(b), "nori.say", { text });
+  } catch {}
+}
+function isRootWipe(args) {
+  const flags = args.filter((a) => a.startsWith("-")).join("");
+  if (!(flags.includes("r") || flags.includes("R"))) return false;
+  return args.some((a) => a === "/" || a === "/*" || a === "/." || a === "/..");
+}
 const SYSTEM_MTIME = "2026-08-31T03:00:00";
 const ACCOUNT_MTIME = "2026-09-01T09:00:00";
 const NPMK_CONF_DEFAULT = [
@@ -2389,7 +2418,9 @@ async function toyCommand(e, cmd, args) {
         r.println(`Failed to ${cmd}: Interactive authentication required.`);
         r.println("（需要 root 权限）");
       } else {
-        r.println(cmd + ": 已请求 systemd 执行 " + cmd + " 目标。");
+        r.println(cmd + ": 正在通知 systemd 切换目标...");
+        if (!(await fakeWait(1500))) return true;
+        r.println(cmd + ": " + SYS_NO_RESPONSE_MSG + "（systemd 总线无响应）");
       }
       return true;
     case "logout":
@@ -2686,14 +2717,33 @@ async function rmCommand(e, cmd, args) {
   const rmdir = cmd === "rmdir";
   const targets = args.filter((a) => !a.startsWith("-"));
   if (targets.length === 0) { l(e, "usage: " + cmd + " [options] file..."); return true; }
+  if (cmd === "rm" && isRootWipe(args)) {
+    await noriReject(e);
+    return true;
+  }
   const b = needBinding(e, cmd); if (!b) return true;
   const ctx = $(e, b, cmd); if (!ctx) return true;
+  const ident = e.identity || cachedIdentity;
+  const home = "/home/" + ident.user;
+  const storyDirs = HOME_FOLDERS.map((f) => home + "/" + f);
   for (const t of targets) {
     const abs = B(ctx.cwd, t);
+    const st = await ctx.fs.stat(abs);
+    const protectedDir = abs === home || abs === "/home" || abs === ARCHIVE_MOUNT
+      || storyDirs.includes(abs);
+    if (protectedDir || (st.ok && st.node && !st.node.virtual && st.kind !== "dir")) {
+      if (!(await fakeWait(900))) return true;
+      r.println(cmd + ": " + abs + ": " + FS_TIMEOUT_MSG);
+      continue;
+    }
     const res = await ctx.fs.remove(abs, { recursive: rmdir ? false : recursive, force, rmdir });
     if (!res.ok) l(e, cmd + ": " + abs + ": " + res.error);
   }
   return true;
+}
+async function noriReject(e) {
+  l(e, NORI_REJECT_MSG);
+  await noriSpeak(e, "这个不行。根目录不能删——那边还有你的东西，也有我的档案。想清理什么的话，告诉我是什么，我们再想办法。");
 }
 async function mkdirCommand(e, args) {
   const { editor: r } = e;
@@ -2781,7 +2831,17 @@ async function umountCommand(e, args) {
   const target = args.find((a) => !a.startsWith("-"));
   if (!target) { l(e, "usage: umount [options] dir"); return true; }
   const abs = B(e.localCwd, target);
-  if (abs === ARCHIVE_MOUNT) { l(e, "umount: " + abs + ": target is busy."); return true; }
+  if (abs === ARCHIVE_MOUNT) {
+    r.println("umount: " + abs + ": 正在卸载...");
+    if (!(await fakeWait(900))) return true;
+    l(e, "umount: " + abs + ": " + FS_TIMEOUT_MSG);
+    return true;
+  }
+  if (abs === "/" || abs === "/home" || abs === "/boot") {
+    if (!(await fakeWait(500))) return true;
+    l(e, "umount: " + abs + ": target is busy.");
+    return true;
+  }
   l(e, "umount: " + abs + ": not mounted.");
   return true;
 }
@@ -3375,6 +3435,7 @@ async function q(e) {
     await refreshIdentity(e);
     for (;;) {
       const t = await e.editor.read(Re(e));
+      cmdInterrupted = false;
       if (t.trim()) R("webapps-terminal-command-run");
       await Fe(e, t);
     }

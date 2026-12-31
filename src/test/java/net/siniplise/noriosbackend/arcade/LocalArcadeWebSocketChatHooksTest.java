@@ -14,6 +14,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 /**
  * Q72 的旁路钩子回归钉子：聊天 Pharos 口令、芯片回应路由、台词上屏气泡。
@@ -238,5 +239,43 @@ class LocalArcadeWebSocketChatHooksTest {
         List<JsonNode> lines = agentLines(ws);
         assertThat(lines).hasSize(1);
         assertThat(lines.get(0).path("content").asString()).isEqualTo("嗯，我看到了。");
+    }
+
+    // ---------- Q69：终端 nori.say ----------
+
+    private static JsonNode noriSay(LocalArcadeWebSocket ws, String text) throws Exception {
+        ObjectNode inner = MAPPER.createObjectNode();
+        inner.put("text", text);
+        ObjectNode payload = MAPPER.createObjectNode();
+        payload.put("command", "nori.say");
+        payload.set("payload", inner);
+        ObjectNode frame = MAPPER.createObjectNode();
+        frame.put("type", "event");
+        frame.put("channel", "manifold.command.request");
+        frame.put("cartridgeId", "manifold.web");
+        frame.put("requestId", "req-nori-say");
+        frame.set("payload", payload);
+        List<String> out = new ArrayList<>();
+        ws.handleEvent(frame, out::add);
+        assertThat(out).hasSize(1);
+        return MAPPER.readTree(out.get(0)).path("payload");
+    }
+
+    @Test
+    @DisplayName("nori.say ⇒ 台词进 chat 气泡，返回 spoken:true；空文本不发音")
+    void noriSayPushesAgentBubble() throws Exception {
+        LocalArcadeWebSocket ws = new LocalArcadeWebSocket();
+
+        JsonNode ok = noriSay(ws, "这个不行。根目录不能删。");
+        assertThat(ok.path("ok").asBoolean()).isTrue();
+        assertThat(ok.path("result").path("spoken").asBoolean()).isTrue();
+        List<JsonNode> lines = agentLines(ws);
+        assertThat(lines).hasSize(1);
+        assertThat(lines.get(0).path("content").asString()).isEqualTo("这个不行。根目录不能删。");
+
+        JsonNode blank = noriSay(ws, "   ");
+        assertThat(blank.path("ok").asBoolean()).isTrue();
+        assertThat(blank.path("result").path("spoken").asBoolean()).isFalse();
+        assertThat(agentLines(ws)).hasSize(1);
     }
 }

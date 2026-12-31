@@ -1261,3 +1261,12 @@ node tools/cdp-net-fail.js 4183 15
 - 验证：node --check 通过；node 抽出辅助块逻辑测试通过；IDEA build_project isSuccess/problems []；全量 ./tools/gtest.sh --offline test → 922 tests / 0 failures / 0 errors / 47 skipped（build/tmp/full-test-q73.log）；4183 重启（bootRun pid 878053/878546），`/assets/TerminalWindow-Hb4yqnNK.js` 含 DEFAULT_ALIASES。
 - 待用户真机验证（见 docs/OPEN_QUESTIONS.md Q73 待用户真机验证项）。
 - 备份：backups/src/main/resources/static/terminal/TerminalWindow.js.before-q73-alias-20261231、backups/docs/OPEN_QUESTIONS.md.before-q73-fix-20261231、backups/docs/HANDOFF.md.before-q73-fix-20261231。
+
+## 2026-12-31 · Q69 终端伪造故障与 Nori 彩蛋（G15）
+
+- 终端 `TerminalWindow.js`：`normalize/sudo rm -rf /*` 被 `isRootWipe` 拦下输出 `** Nori拒绝了你的请求 **` 并由 `noriSpeak` 在终端青字 + 聊天气泡 + 语音队列说一句；`rm` 真实（工件/剧情目录）文件与 `umount /mnt/RSRCH-COLD-VOL`、`sudo reboot/shutdown/poweroff` 改为等待感后报「文件系统响应超时」/「系统未回应」，Ctrl+C 可打断（`cmdInterrupted`/`fakeWait`）。
+- 后端 `LocalArcadeWebSocket`：`commandResponse` 新增 `nori.say`（`noriSay`：入语音队列 + `pushGameLine` 上 chat 气泡，空串忽略、>200 字截断，回 `{ok,result:{spoken}}`）。
+- 「视觉模拟」措辞已零残留（Q71 重写时清理）。
+- 验证：node --check；IDEA build_project isSuccess/problems []；全量 923 tests / 0 failures / 47 skipped（build/tmp/full-test-q69.log）；4183 重启（bootRun pid 903056，HTTP 200），覆盖脚本含 `Nori拒绝了你的请求`。
+- 待用户真机验证：`sudo rm -rf /*`、`rm` 剧情文件夹、`sudo reboot`、`umount /mnt/RSRCH-COLD-VOL`。
+- 备份：backups/src/main/resources/static/terminal/TerminalWindow.js.before-q69-fake-fault-20261231、backups/src/main/java/net/siniplise/noriosbackend/arcade/LocalArcadeWebSocket.java.before-q69-nori-say-20261231、backups/src/test/java/net/siniplise/noriosbackend/arcade/LocalArcadeWebSocketChatHooksTest.java.before-q69-nori-say-20261231、backups/docs/OPEN_QUESTIONS.md.before-q69-fix-20261231、backups/docs/HANDOFF.md.before-q69-fix-20261231。
