@@ -5,7 +5,7 @@
 > **前端一行不改。** MF-Dust 的 Nori.Web 前端包 + 注入脚本是唯一不可变契约——
 > 它们怎么调接口、怎么读帧、怎么发命令，本项目就必须怎么实现。
 > 注入脚本在 `frontend/nori-*.js`（不入库）与 `src/main/resources/static/nori-render-fix.js`。
-> 前端目录不入库，从上游拉取的版本与步骤见下文「获取前端（Nori.Web）」。
+> 前端目录不入库（仓库只跟踪 `frontend/README.md` 与 `frontend/.gitkeep`），从上游拉取的版本与步骤见下文「获取前端（Nori.Web）」。
 
 ---
 
@@ -208,7 +208,7 @@ src/main/java/net/siniplise/noriosbackend/
 
 ### 获取前端（Nori.Web）
 
-`frontend/` 不入库，需要按版本从上游手动拉取。上游仓库（`MF-Dust/Nori.Web`）没有发布
+`frontend/` 不入库（仓库只跟踪 `frontend/README.md` 与 `frontend/.gitkeep`），需要按版本从上游手动拉取。上游仓库（`MF-Dust/Nori.Web`）没有发布
 release / tag，前端静态素材在仓库的 `public/` 目录里。本仓库对应的版本是
 **`3867a8e5fd73ab92909eb529115b30e324dbba37`**（2026-10-11，`package.json` 版本 2.0.0）：
 
