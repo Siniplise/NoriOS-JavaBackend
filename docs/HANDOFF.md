@@ -1211,3 +1211,11 @@ node tools/cdp-net-fail.js 4183 15
 - 验证：node --check SYNTAX_OK；IDEA build_project isSuccess / problems []；./tools/gtest.sh --offline test → BUILD SUCCESSFUL 53s，883 tests / 0 failures / 0 errors / 47 skipped（build/tmp/full-test-q70-final.log，EXIT=0）；4183 重启（bootRun pid 439704），/ 200 SIZE=49222、/assets/TerminalWindow-Hb4yqnNK.js 200 SIZE=116950。
 - 备份：backups/src/main/resources/static/terminal/TerminalWindow.js.before-nvim-fullscreen-20261231、.before-skeleton-files-20261231；backups/docs/OPEN_QUESTIONS.md.before-terminal-revisions-20261231、HANDOFF.md.before-terminal-revisions-20261231。
 - 待办：用户真机验证（brief A10）。
+
+## 2026-12-31 · 终端：wine 与 ./ 执行、家目录隐藏配置、ls 日期按剧情同步（Q70/Q71 修订）
+
+- 用户 m06027：加 `wine` 与 `./` 执行；家目录桌面/图片不要假文件（改为隐藏配置 .bashrc/.profile/.viminfo/.config/.local/.ssh/.cache 等）；`ls` 默认隐藏 dot 文件（`-a` 显示）。
+- 用户 m06136/m06189：`ls` 日期列改用真实 modifiedAt（世界包 `modified_at`，缺省 `surfacedAt`），如「想法 0615-0915.txt」终端显示 `25 10月 05:46`，与游戏内 10 月 25 日一致；虚拟文件/目录/新建文件各用合理时间。
+- 改动：src/main/resources/static/terminal/TerminalWindow.js（wineCommand、execPathCommand、~ 隐藏文件、ls -a、vfsNodeMtime/lsDate、vfsEntry mtime）；备份 backups/src/main/resources/static/terminal/TerminalWindow.js.before-wine-dotfiles-20261231、.before-mtime-20261231。
+- 验证：IDEA build_project isSuccess / problems []；全量测试 108 suites / 883 tests / 0 failures / 0 errors / 47 skipped（build/tmp/full-test-wine-mtime.log）；4183 重启（bootRun pid 478551），/assets/TerminalWindow-Hb4yqnNK.js 200 122747 字节。
+- 待用户真机验证：wine /mnt/RSRCH-COLD-VOL/接入控制台.exe（装 QFR、解密后）、./ 执行、ls -a、ls 日期与游戏内一致。

@@ -452,6 +452,8 @@ const HOME_MOUNT_ERROR = "/home 子卷挂载失败（Btrfs）";
 const UNKNOWN_FS_ERROR = "未知文件系统类型";
 const READ_DENIED_MSG = "Permission denied（文件尚未解密，root 也被拒绝）";
 const WRITE_DENIED_MSG = "文件系统拒绝写入请求：只读文件系统（root 也不例外）";
+const SYSTEM_MTIME = "2026-08-31T03:00:00";
+const ACCOUNT_MTIME = "2026-09-01T09:00:00";
 const NPMK_CONF_DEFAULT = [
   "#",
   "# /etc/npkm.conf",
@@ -664,7 +666,7 @@ function unixSkeletonFiles(e) {
     ["curl", 720000], ["fastfetch", 480000], ["htree", 0], ["bat", 2400000], ["file", 130000], ["man", 200000],
     ["less", 130000], ["tree", 90000], ["which", 31000], ["id", 31000], ["hostname", 31000], ["date", 43000],
     ["df", 43000], ["ps", 90000], ["free", 43000], ["lsblk", 90000], ["lscpu", 90000], ["ping", 90000],
-    ["ip", 400000], ["sudo", 260000], ["su", 51000], ["env", 31000]]) {
+    ["ip", 400000], ["sudo", 260000], ["su", 51000], ["env", 31000], ["wine", 920000]]) {
     if (sz > 0) add("/usr/bin/" + n, bin(sz));
   }
   add("/usr/lib/libc.so.6", bin(2200000));
@@ -701,8 +703,24 @@ function unixSkeletonFiles(e) {
   add("/etc/ssh/ssh_host_ed25519_key.pub", ro("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINoriosHostKeyPlaceholder0000000000000000000 root@norios\n"));
   add("/root/.bashrc", ro("# root shell config\nexport PS1='\\u@\\h:\\w# '\n"));
   add("/root/.profile", ro("export PATH=/usr/local/bin:/usr/bin:/bin\n"));
-  add(home + "/桌面/欢迎.txt", ro("欢迎使用 NoriOS。\n"));
-  add(home + "/图片/wallpaper.png", bin(1843200));
+  // 家目录隐藏配置（桌面 / 下载 / 文稿 / 图片 是剧情目录，这里绝不放任何假文件）
+  const homeFile = (t, exec) => ({ virtual: String(t).replace(/\n$/, ""), owner: user, exec: !!exec, file: null, mtime: ACCOUNT_MTIME });
+  add(home + "/.bashrc", homeFile([
+    "# ~/.bashrc",
+    "alias ll='ls -la'",
+    "alias la='ls -a'",
+    "export PS1='\\u@\\h:\\w\\$ '",
+  ].join("\n") + "\n"));
+  add(home + "/.profile", homeFile("export PATH=/usr/local/bin:/usr/bin:/bin\n"));
+  add(home + "/.bash_history", homeFile(""));
+  add(home + "/.viminfo", homeFile(""));
+  add(home + "/.config/norios/terminal.conf", homeFile("[terminal]\nfont = IBM Plex Mono\nfontSize = 14\n"));
+  add(home + "/.config/npkm/npkm.conf", homeFile(NPMK_CONF_DEFAULT + "\n"));
+  add(home + '/.local/bin/nori-run', homeFile('#!/bin/sh\nexec "$@"\n', true));
+  add(home + "/.local/share/norios/history", homeFile(""));
+  add(home + "/.ssh/config", homeFile("Host *\n    ServerAliveInterval 60\n    HashKnownHosts yes\n"));
+  add(home + "/.ssh/known_hosts", homeFile("nas.hanyue.tech ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINoriosNasHostKeyPlaceholder00000000000000000\n"));
+  add(home + "/.cache/norios/tts/cache.idx", homeFile(""));
   add("/media/cdrom/README.txt", ro("NoriOS 1.2 LTS 安装镜像\n"));
   add("/mnt/data/README.txt", ro("本地数据分区\n"));
   return out;
@@ -803,16 +821,38 @@ function buildUnixTree(artifacts, e) {
   for (const p of vfsOverlay.removed) vfsRemoveNode(root, p);
   const removed = [...vfsOverlay.removed];
   const underRemoved = (p) => removed.some((r) => p === r || p.startsWith(r + "/"));
-  for (const p of vfsOverlay.dirs) if (!underRemoved(p)) vfsEnsureDir(root, p);
+  for (const p of vfsOverlay.dirs) {
+    if (underRemoved(p)) continue;
+    const dn = vfsEnsureDir(root, p);
+    if (dn) dn.mtime = new Date().toISOString();
+  }
   for (const [p, val] of vfsOverlay.files) {
     if (underRemoved(p)) continue;
     vfsPutFile(root, p, { ...val, file: val.file || null, exec: !!val.exec });
   }
   return root;
 }
+function vfsParseMtime(v) {
+  if (v == null || v === "") return null;
+  const d = typeof v === "number" ? new Date(v) : new Date(v);
+  return isNaN(d.getTime()) ? null : d;
+}
+function vfsNodeMtime(node) {
+  if (!node) return null;
+  if (node.kind === "dir") {
+    let best = null;
+    for (const c of node.children.values()) {
+      const m = vfsNodeMtime(c);
+      if (m && (!best || m > best)) best = m;
+    }
+    return best;
+  }
+  if (node.file) return vfsParseMtime(node.file.modifiedAt);
+  return vfsParseMtime(node.mtime || SYSTEM_MTIME);
+}
 function vfsEntry(node, parentAbs) {
   if (node.kind === "dir")
-    return { name: node.name, kind: "dir", owner: node.owner || "root", perms: "drwxr-xr-x", size: "-", bytes: 0 };
+    return { name: node.name, kind: "dir", owner: node.owner || "root", perms: "drwxr-xr-x", size: "-", bytes: 0, mtime: vfsNodeMtime(node) };
   const bytes = vfsNodeBytes(node);
   return {
     name: node.name,
@@ -823,6 +863,7 @@ function vfsEntry(node, parentAbs) {
     bytes,
     exec: !!node.exec,
     locked: !!node.file && fileLocked(node.file),
+    mtime: vfsNodeMtime(node),
   };
 }
 function vfsWritePerm(e, abs, node) {
@@ -897,6 +938,7 @@ function M(e, s) {
       return { ok: true };
     }
     vfsOverlay.files.set(abs, {
+      mtime: new Date().toISOString(),
       virtual: text,
       owner: n?.owner || (abs.startsWith("/etc") ? "root" : vfsWho(s)),
       exec: !!n?.exec,
@@ -1132,10 +1174,11 @@ const T = (e) => (t, r) => te(e, t, r),
     "mount",
     "umount",
     "blkid",
+    "wine",
   ],
   me = [...H, "open", "exit"],
   pe = [...H, "download", "exit"],
-  we = new Set(["ls", "cd", "cat", "open", "download", "bat", "less", "more", "head", "tail", "wc", "grep", "stat", "file", "rm", "rmdir", "mkdir", "touch", "cp", "mv", "chmod", "chown", "nano", "nvim", "vim", "vi", "umount", "blkid", "find", "tree", "du"]),
+  we = new Set(["ls", "cd", "cat", "open", "download", "bat", "less", "more", "head", "tail", "wc", "grep", "stat", "file", "rm", "rmdir", "mkdir", "touch", "cp", "mv", "chmod", "chown", "nano", "nvim", "vim", "vi", "umount", "blkid", "find", "tree", "du", "wine"]),
   ge = new Set(["cd"]);
 function $(e, t, r) {
   vfsTildeHome = "/home/" + (e.identity || cachedIdentity).user;
@@ -1223,6 +1266,7 @@ function ve(e) {
     ["rm / rmdir / mkdir / touch / cp / mv / chmod / chown", "文件操作"],
     ["nano / vim / nvim / vi", "文本编辑器"],
     ["mount / umount / blkid / df / lsblk", "文件系统与磁盘"],
+    ["wine <程序.exe>", "运行 Windows 可执行文件（NoriOS 兼容子系统）"],
     ["whoami / hostname / id / uname / date / uptime", "当前身份与系统信息"],
     ["free / ps / lscpu", "资源与进程概览"],
     ["ip [a|r] / ping <host>", "网络信息"],
@@ -1316,7 +1360,18 @@ function colorPerms(p) {
   }
   return out;
 }
-function lsDate(h) {
+function lsDate(entry, h) {
+  const mt = entry && entry.mtime;
+  if (mt) {
+    const d = mt instanceof Date ? mt : new Date(mt);
+    if (!isNaN(d.getTime())) {
+      const day = String(d.getDate()).padStart(2, "0");
+      const month = (d.getMonth() + 1) + "月";
+      const hh = String(d.getHours()).padStart(2, "0");
+      const mm = String(d.getMinutes()).padStart(2, "0");
+      return day + " " + month + " " + hh + ":" + mm;
+    }
+  }
   const now = new Date();
   const daysAgo = h % 30;
   const dd = new Date(now.getTime() - daysAgo * 86400000);
@@ -1342,7 +1397,7 @@ function lsLine(entry, owner) {
   }
   const name = isDir ? `${entry.name}/` : entry.name;
   const who = entry.owner || owner;
-  return `${colorPerms(perms)} ${size.padStart(5)} \x1B[1;33m${who}\x1B[0m \x1B[34m${lsDate(h)}\x1B[0m ${nameCol}${name}\x1B[0m`;
+  return `${colorPerms(perms)} ${size.padStart(5)} \x1B[1;33m${who}\x1B[0m \x1B[34m${lsDate(entry, h)}\x1B[0m ${nameCol}${name}\x1B[0m`;
 }
 async function Be(e, t) {
   const { editor: r } = e,
@@ -1369,7 +1424,8 @@ async function Be(e, t) {
     }
     if (i.entries.length === 0) return;
     const owner = e.elevated ? "root" : e.session?.user || (e.identity || cachedIdentity).user;
-    const sorted = [...i.entries].sort((a, b) =>
+    const showAll = t.some((a) => /^-[a-zA-Z]*a/.test(a));
+    const sorted = [...i.entries].filter((a) => showAll || !a.name.startsWith(".")).sort((a, b) =>
       a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === "dir" ? -1 : 1,
     );
     for (const a of sorted) r.println(lsLine(a, owner));
@@ -1782,6 +1838,7 @@ function runJournalctl(e, args) {
 }
 const MANPAGES = {
   su: { name: "切换用户身份或以其身份执行命令", synopsis: ["su [options] [-] [user|UID [argument...]]"], desc: ["若未指定 user，默认切换为 root。", "- / -l / --login   以登录 shell 启动", "-c / --command    以目标用户执行一条命令", "-s / --shell      指定 shell", "-m / -p           保留环境变量"] },
+  wine: { name: "运行 Windows 可执行文件（NoriOS 兼容子系统）", synopsis: ["wine [options] program.exe [arguments...]"], desc: ["兼容子系统把 .exe 当作本地程序运行：wine /mnt/RSRCH-COLD-VOL/接入控制台.exe", "--version 显示版本；.exe 需要可执行许可"] },
   npkm: { name: "NoriOS PacKage Manager", synopsis: ["npkm <operation> [...targets...]"], desc: ["-Syu 同步数据库并升级；-S <pkg> 安装；-Ss 搜索；-Si 信息；-Q 查询；-R 卸载", "配置文件 /etc/npkm.conf，仓库配置 /etc/npkm.d/"] },
   vim: { name: "Vi IMproved，程序文本编辑器", synopsis: ["vim [options] [file...]"], desc: [":w 写入；:wq 保存并退出；:q! 强制退出；:wq! 强制写入", "i 进入插入模式，Esc 返回普通模式"] },
   nvim: { name: "Neovim，Vim 的现代重构版", synopsis: ["nvim [options] [file...]"], desc: ["与 vim 用法一致"] },
@@ -2890,6 +2947,110 @@ async function runNano(e, r, abs, lines, fs) {
     r.println("已取消。");
   }
 }
+async function wineCommand(e, args) {
+  const { editor: r } = e;
+  if (args.includes("--version") || args.includes("-v")) {
+    r.println("wine-10.0 (NoriOS 兼容子系统)");
+    return;
+  }
+  if (args.includes("--help") || args.includes("-h") || args.length === 0) {
+    r.println("用法: wine <程序.exe> [参数...]");
+    r.println("  wine --version   显示版本");
+    return;
+  }
+  const binding = e.getBinding();
+  if (!binding) {
+    l(e, e.t("terminal.notReady", { cmd: "wine" }));
+    return;
+  }
+  const target = args.find((a) => !a.startsWith("-"));
+  if (!target) {
+    l(e, "wine: 缺少可执行文件名");
+    return;
+  }
+  const fs = M(D(binding), e);
+  const abs = B(e.localCwd, target);
+  let st;
+  try {
+    st = await fs.stat(abs);
+  } catch {
+    st = null;
+  }
+  if (!st || !st.ok) {
+    l(e, "wine: " + abs + ": " + ((st && st.error) || "没有那个文件或目录"));
+    return;
+  }
+  if (st.kind !== "file") {
+    l(e, "wine: " + abs + ": 不是可执行文件");
+    return;
+  }
+  if (st.locked) {
+    l(e, "wine: " + abs + ": " + READ_DENIED_MSG);
+    return;
+  }
+  if (!/\.exe$/i.test(abs)) {
+    l(e, "wine: " + abs + ": 不是有效的 Win32 可执行文件（Bad EXE format）");
+    return;
+  }
+  const node = st.node;
+  if (!node.exec) {
+    l(e, "wine: " + abs + ": 权限不够");
+    return;
+  }
+  const file = node.file;
+  r.println("wine: 兼容子系统正在加载 " + node.name + " ...");
+  if (file && file.openEmitsFact) {
+    try {
+      await F(T(binding), "client.emitFact", { factId: file.openEmitsFact });
+    } catch (err) {
+      l(e, "wine: " + node.name + " 启动失败: " + (err instanceof Error ? err.message : String(err)));
+      return;
+    }
+  }
+  r.println("wine: " + node.name + " 已启动");
+}
+async function execPathCommand(e, token, args) {
+  const { editor: r } = e;
+  const binding = e.getBinding();
+  if (!binding) {
+    l(e, e.t("terminal.notReady", { cmd: token }));
+    return;
+  }
+  const fs = M(D(binding), e);
+  const abs = B(e.localCwd, token);
+  let st;
+  try {
+    st = await fs.stat(abs);
+  } catch {
+    st = null;
+  }
+  if (!st || !st.ok) {
+    l(e, token + ": " + ((st && st.error) || "没有那个文件或目录"));
+    return;
+  }
+  if (st.kind !== "file") {
+    l(e, token + ": 是一个目录");
+    return;
+  }
+  if (st.locked) {
+    l(e, token + ": " + READ_DENIED_MSG);
+    return;
+  }
+  if (!st.node.exec) {
+    l(e, token + ": 权限不够");
+    return;
+  }
+  if (/\.exe$/i.test(abs)) {
+    await wineCommand(e, [abs, ...args]);
+    return;
+  }
+  const txt = st.node.virtual;
+  if (typeof txt === "string" && txt.startsWith("#!")) {
+    r.println("已执行 " + st.node.name);
+    return;
+  }
+  l(e, token + ": 无法执行二进制文件");
+}
 async function fileCommand(e, cmd, args) {
   switch (cmd) {
     case "bat": case "less": case "more": case "head": case "tail": return viewCommand(e, cmd, args);
@@ -2964,7 +3125,7 @@ async function argComplete(e, cmd, args, cur, ctx) {
   if (cmd === "uname") return has(["-a", "-r", "-m", "-s", "-n", "-v", "-p", "-o"]);
   if (cmd === "systemd-analyze") return has(["time", "blame", "critical-chain"]);
   if (cmd === "ls") return has(["-a", "-l", "-la", "-lh", "-R", "-h"]);
-  if (["cat", "cd", "open", "bat", "less", "more", "head", "tail", "wc", "grep", "stat", "file", "rm", "rmdir", "mkdir", "touch", "cp", "mv", "chmod", "chown", "nano", "nvim", "vim", "vi", "tree", "du", "find"].includes(cmd)) return completePath(ctx, cur);
+  if (["cat", "cd", "open", "bat", "less", "more", "head", "tail", "wc", "grep", "stat", "file", "rm", "rmdir", "mkdir", "touch", "cp", "mv", "chmod", "chown", "nano", "nvim", "vim", "vi", "tree", "du", "find", "wine"].includes(cmd)) return completePath(ctx, cur);
   return [];
 }
 async function Fe(e, t) {
@@ -3021,6 +3182,10 @@ async function Fe(e, t) {
       }
       break;
     default:
+      if (i.startsWith("./") || i.startsWith("../") || (i.startsWith("/") && i.length > 1)) {
+        await execPathCommand(e, i, a);
+        break;
+      }
       if (i.toLowerCase() === "pacman") {
         r.println("pacman: 命令未找到。pacman 已改名为 npkm（NoriOS PacKage Manager），请改用 npkm。");
         break;
