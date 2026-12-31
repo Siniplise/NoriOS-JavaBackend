@@ -1296,3 +1296,10 @@ node tools/cdp-net-fail.js 4183 15
 - alias 无法添加：命令与展开逻辑经 node 模拟验证正常，真因待用户反馈具体现象。
 - 验证：IDEA build isSuccess；node --check OK；全量 928/0/0 47 skipped（build/tmp/full-test-q75.log）；4183 重启（bootRun pid 1019239），覆盖脚本含 Q75。
 - 备份：backups/src/main/resources/static/terminal/TerminalWindow.js.before-q75-20270101、.before-q75-rm-protect-20270101、backups/src/main/java/net/siniplise/noriosbackend/app/SessionRuntime.java.before-q75-chat-lines-20270101、backups/src/test/java/net/siniplise/noriosbackend/app/SessionStoryTest.java.before-q75-chat-lines-20270101、backups/docs/OPEN_QUESTIONS.md.before-q75-fix-20270101、HANDOFF.md.before-q75-fix-20270101。
+
+
+### Q75 补：alias 空格写法（fish 风格）
+
+- 用户反馈 alias 加不上：实际输入是 fish 风格 `alias ff fastfetch`（空格、不带 =），旧 aliasCommand 把 ff 和 fastfetch 当查询名，回「未找到别名」。
+- 修：aliasCommand 的 eq<0 分支里 args.length>=2 且 args[0] 合法 ⇒ 视为定义（value=args.slice(1).join(" ")）；= 写法与单名查询不变。
+- 验证：node --check、IDEA build isSuccess、全量 928/0/0 47 skipped（build/tmp/full-test-q75-alias.log）、4183 重启且覆盖脚本命中新分支。

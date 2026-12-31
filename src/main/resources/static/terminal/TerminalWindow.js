@@ -649,6 +649,21 @@ async function aliasCommand(e, args) {
   const raw = args.join(" ");
   const eq = raw.indexOf("=");
   if (eq < 0) {
+    // Q75：兼容 `alias ff fastfetch` 这种空格写法（bash 只认 =，但用户习惯这么写）。
+    // 第一个词是合法的别名名、后面还有值 ⇒ 当作定义；否则当作查询。
+    if (args.length >= 2 && /^[A-Za-z_][\w.-]*$/.test(args[0])) {
+      const name = args[0];
+      const value = unquoteAliasValue(args.slice(1).join(" "));
+      if (!value) {
+        l(e, "alias: " + name + ": 缺少别名值");
+        return;
+      }
+      map[name] = value;
+      saveAliases(user, map);
+      await syncBashrcAliases(e, map);
+      e.editor.println("alias " + name + "='" + value + "'");
+      return;
+    }
     const names = raw.split(/\s+/).filter(Boolean);
     for (const n of names) {
       if (Object.prototype.hasOwnProperty.call(map, n)) e.editor.println("alias " + n + "='" + map[n] + "'");

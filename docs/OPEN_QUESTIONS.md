@@ -1470,9 +1470,11 @@ admin 页附带坑：
 2. **~ 家目录缩写与提示符**：新增 homeDirOf(user)（root→/root，其他→/home/<user>）与 tildeCwd(cwd, user)；promptOf 的 cwd 用 tildeCwd 显示（只有精确家目录或其子路径才缩写），格式改为 root@host: ~ # / user@host: ~ >（冒号后有空格）。
 3. **sudo 免密**：sudoCommand 删掉 [sudo] password for <user>: ******** 打印，直接提权。
 4. **删除保护（用户 m08313、m08344）**：任何时候只有 /tmp 与 /var 下的路径可以删（rmCommand 与 VFS remove 两层都拦），其余路径一律 fakeWait(900) + 「文件系统响应超时」阻止；sudo rm -rf / 仍走 Nori 拒绝。用户此前把 /usr、/etc 等删掉了（overlay 只在内存里，刷新/重开终端即恢复）。
-5. **alias 无法添加**：逻辑层排查——aliasCommand / loadAliases / expandAliasLine 经 node 模拟测试正常（alias foo='ls -l' → 保存 → 展开为 ls -l）；根因待用户反馈具体现象（见「待明确」）。
+5. **alias 无法添加（根因已明，2027-01-01 第二次修）**：用户用 fish 风格空格写法 `alias ff fastfetch`（游戏内终端是 fish，alias 定义带空格不带 `=`）。旧 aliasCommand 在 `=` 缺失时把每个词当查询名 → 输出「alias: ff: 未找到别名」「alias: fastfetch: 未找到别名」。修：`eq < 0` 分支里若 args.length >= 2 且 args[0] 是合法别名名（/^[A-Za-z_][\w.-]*$/）⇒ 当作定义（name=args[0]，value=args.slice(1).join(" ")，去掉外层引号），saveAliases + syncBashrcAliases + 打印 `alias name='value'`；否则仍按查询。`=` 写法与单名查询保持原样。
 
-**待明确**：alias 不能添加时的具体输入与提示。
+**待明确**：无（用户已给出具体输入与报错：`alias ff fastfetch` → 没找到别名 ff / 没找到别名 fastfetch）。
+
+**第二次修验证**：node --check 通过；IDEA build_project isSuccess / problems []；全量 928 tests / 0 failures / 47 skipped（build/tmp/full-test-q75-alias.log）；4183 重启，`/assets/TerminalWindow-Hb4yqnNK.js` 含新分支（命中「空格写法」「缺少别名值」）。备份：backups/src/main/resources/static/terminal/TerminalWindow.js.before-q75-alias-20270101、backups/docs/OPEN_QUESTIONS.md.before-q75-alias-fish-20270101。
 
 **已验**：IDEA build_project isSuccess / problems []；node --check 通过；全量 ./tools/gtest.sh --offline test 928 tests / 0 failures / 47 skipped（build/tmp/full-test-q75.log）；4183 重启（bootRun pid 1019239），/assets/TerminalWindow-Hb4yqnNK.js 覆盖脚本已含 Q75。
 **备份**：backups/src/main/resources/static/terminal/TerminalWindow.js.before-q75-20270101、TerminalWindow.js.before-q75-rm-protect-20270101、backups/src/main/java/net/siniplise/noriosbackend/app/SessionRuntime.java.before-q75-chat-lines-20270101、backups/src/test/java/net/siniplise/noriosbackend/app/SessionStoryTest.java.before-q75-chat-lines-20270101、backups/docs/OPEN_QUESTIONS.md.before-q75-fix-20270101、HANDOFF.md.before-q75-fix-20270101。
