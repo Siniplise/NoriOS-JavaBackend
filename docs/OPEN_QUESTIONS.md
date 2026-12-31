@@ -1176,6 +1176,10 @@ admin 页附带坑：
 **备份**（登记本文时）：backups/docs/OPEN_QUESTIONS.md.before-q70-20261231、backups/docs/HANDOFF.md.before-q70-20261231。
 
 
+**补记（2026-12-31，用户 m05728）**：`lscpu` 三级缓存数值太小——现为 L1d 8 MiB / L2 128 MiB / L3 512 MiB，应为 **L1 16GiB、L2 128GiB、L3 512GiB**（随 Q71 终端改造一起改，2026-12-31 已改）。
+
+**状态**：已实施（2026-12-31，Q70 的 su / 文件树 / 挂载 / 权限 / 编辑器与 Q71 定稿一起落地，见 Q71「状态」段；待用户真机验证）。
+
 ## Q71 · 终端拟真设计定稿（Linux 目录树 / 子卷挂载 / 写入拒绝 / 权限 / 编辑器）+ npkm 与下载进度条
 
 **发现（用户 m05076、m05111、m05132）**：用户给出一版终端拟真定稿要求，并要求先登记、暂不动代码（m05097「等我在整理一点」）。
@@ -1220,7 +1224,17 @@ admin 页附带坑：
 
 **关联**：Q70（终端拟真偏差）、Q69（伪造故障 / Nori 彩蛋，去「视觉模拟」字样）。
 
-**状态**：仅登记，代码未动（m05097 用户仍在整理更多要求）。
+**状态**：已实施（2026-12-31，改 `src/main/resources/static/terminal/TerminalWindow.js`，本地提交，未 push；待用户真机验证）。落地内容：
+
+- VFS（`M(e,s)` 替换旧适配层）：根按 Linux 1:1（/bin /boot /dev /etc /home /lib /lib64 /media /mnt /opt /proc /root /run /sbin /srv /sys /tmp /usr /var）；桌面/下载/文稿/图片挪到 /home/<用户名>/；`/mnt/RSRCH-COLD-VOL` 在未 `qfr.installed` 前访问（ls/cd/cat/stat/mount）报「未知文件系统类型」，装了报 qsfs（`/proc/filesystems`、`/etc/fstab`、lsblk -f、mount、df 同步）；归档区 owner 统一为账户用户名，`接入控制台.exe` 带 x 权限（`-rwxr-xr-x`）。
+- `system.repaired` 门控：未修复时文件相关命令（ls/cd/cat/open/download/bat/vim…）统一报 `/home 子卷挂载失败（Btrfs）`；修复后恢复。
+- 权限：归档区/未解密文件（cipher 且无正文）读、cat、open、编辑器一律 `Permission denied（文件尚未解密，root 也被拒绝）`；写：归档区、/proc、/sys、/dev、/boot 报 `文件系统拒绝写入请求：只读文件系统（root 也不例外）`；/etc、/root root-only；他人 /home 目录只读。
+- 新命令：bat、less、more、head、tail、wc、grep、find、tree、du、stat、file、rm、rmdir、mkdir、touch、cp、mv、chmod、chown、mount、umount、blkid、nano、nvim、vim、vi（`rm/mkdir/touch/cp/mv` 真改虚拟文件层，保存在会话内）。
+- 编辑器：vim/nvim/vi 支持 i/a 插入（逐行输入，单独一行 `.` 结束）、:w / :q / :wq / :q! / :x / :e；nano 逐行输入 + 「保存并退出? (y/n)」。写归档区失败按文件系统拒绝：vim 报 `E212: 无法打开或写入文件 '<abs>': 文件系统拒绝写入请求：只读文件系统（root 也不例外）`，不退出；nano 报 `[ Error writing <abs>: 文件系统拒绝写入请求：只读文件系统（root 也不例外） ]` 并留在编辑器。Ctrl+S 触发保存、Ctrl+X 退出。
+- su 按 man 语义：`su [选项] [-] [用户|UID [参数...]]`（-l/--login、-c/--command、-s、-m/-p、--help、--version），无效选项/未知用户报错；无参或 - 切 root；`exit` 恢复切换前身份与 cwd；sudo 去「视觉模拟」措辞；reboot/shutdown/poweroff 文案去「视觉模拟」。
+- npkm：pacman 改名 npkm（NoriOS PacKage Manager）；`/etc/npkm.conf`（[options] HoldPkg/Architecture/CheckSpace/ParallelDownloads/Color/#ILoveCandy、[core]/[extra] Include）与 `/etc/npkm.d/core.conf`、`/etc/npkm.d/extra.conf` 进虚拟文件系统，可用 vim/nano 改并保存在 localStorage（key `nori:npkm.conf:<用户>`，跟随账户世界）；`#ILoveCandy` 行注释/取消即开关吃豆人进度动画；`npkm -S <包>` 列出包并 `:: Proceed with installation? [Y/n]` 等 y/n（空回车=Y，n 取消，--noconfirm 跳过），其余 -Syu/-Ss/-Si/-Q/-R/用法均改 npkm 文案；输入 pacman 会提示「pacman 已改名为 npkm」。
+- 下载：终端 `download` 加进度条动画，随机 26 帧走到 100%，速度显示 40~85 GiB/s，完成后再真正发起下载。
+- lscpu 三级缓存（m05728）：L1d 16 GiB (256 instances) / L2 128 GiB (256 instances) / L3 512 GiB (16 instances)。
 
 **备份**（登记本文时）：backups/docs/OPEN_QUESTIONS.md.before-q71-20261231、backups/docs/HANDOFF.md.before-q71-20261231。
 
@@ -1281,6 +1295,35 @@ admin 页附带坑：
 
 **关联**：Q70/Q71（终端拟真）、Q65（facts 同步 cmd.type）。
 
-**状态**：仅登记，代码未动（用户 m05430 选「先回终端，两件先登记」；m05640 卡片 chat-vs-terminal 再选 terminal-first「继续终端改造，聊天链先登记」——本次补记了根因①，待终端改造完成后回来修）。
+**状态**：仅登记，代码未动（用户 m05430 选「先回终端，两件先登记」；m05640 卡片 chat-vs-terminal 再选 terminal-first「继续终端改造，聊天链先登记」——本次补记了根因①；终端改造已完成，下一步回来修 Q72）。
 
 **备份**（登记本文时）：backups/docs/OPEN_QUESTIONS.md.before-q72-20261231、backups/docs/HANDOFF.md.before-q72-20261231；**补记根因①时**：backups/docs/OPEN_QUESTIONS.md.before-q72-bubble-20261231、backups/docs/HANDOFF.md.before-q72-bubble-20261231。
+
+---
+
+## Q73 · 终端 alias 别名功能（跟随账户世界）
+
+**发现（用户 m05895）**：登记——终端需要 alias 别名功能，并且别名要跟随账户世界。
+
+**诉求**：
+
+1. 终端支持 `alias`（设置别名）、`unalias`（删除别名）、直接输入 `alias` 列出全部别名。
+2. 别名要**跟随账户世界**（每个账户/世界各自一套，与 Q71 的 `/etc/npkm.conf` 一样按账户/世界隔离；可持久化，重开后还在）。
+3. 别名展开发生在命令解析阶段：`别名 [参数]` 展开成实际命令再走现有分发（`Fe`），补全（argComplete）也按别名给出候选。
+4. 与 shell 习惯一致：别名值可带参数（`alias ll='ls -l'`）、支持引号；避免别名递归/循环展开。
+5. 别名可落在一个虚拟配置文件里（如 `/home/<用户名>/.bashrc` 或专用别名文件），能像普通文件一样 cat/vim 编辑并持久化；`alias` 命令改配置要同步（两处一致）。
+
+**现状机制（代码位置）**：`TerminalWindow.js` 命令分发 `Fe(e,t)`（原 :1625 起）；输入读入 `q(e)` REPL；当前无 alias/unalias 命令、无别名配置文件、无别名展开。
+
+**待明确**：
+
+- 别名配置存在哪（`~/.bashrc` 还是专用文件），是否要同时进虚拟文件树可见/可编辑。
+- 隔离粒度：按账户 `terminal.user` 还是按「账户 × 世界」（`config/nori-backend.json` 的 `terminal` 段；世界=facts 集合）。
+- 是否要求别名跨浏览器标签/跨重启持久（`localStorage` 还是写入后端配置）。
+- 别名是否影响 sudo 后、su - 后等身份切换，以及补全。
+
+**关联**：Q70/Q71（终端拟真、npkm.conf 跟随账户世界）、Q69（终端拟真进一步开发）。
+
+**状态**：仅登记，代码未动；Q70/Q71 终端改造刚落地（待推送）。
+
+**备份**（登记本文时）：backups/docs/OPEN_QUESTIONS.md.before-q73-20261231、backups/docs/HANDOFF.md.before-q73-20261231。

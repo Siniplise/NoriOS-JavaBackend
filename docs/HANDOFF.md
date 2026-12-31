@@ -1186,3 +1186,19 @@ node tools/cdp-net-fail.js 4183 15
 - 用户 m05535 线索 + m05610 贴日志（`script: fact=arg.honeypot_access 命中 1 条 beat` → `/nori-scriptline` → `tts: 百炼合成完成 chars=41` → `tts: 推送 32 帧`），台词与 TTS 正常、聊天窗口无气泡。
 - 老 Node：`nori_proxy.js:108-122 pushGameLineRaw` 落账后调 `AGENT_CHAT_PUSH`（`:88` 声明、`:3411-3424 pushAgentChatRaw`）→ 发 `dispatch` `{cartridgeId:'chat', actor:'agent', cmd:{type:'agentMessage', text}}` 走原版气泡。Java `SessionRuntime.deliver` 只 enqueue SpeechQueue 给 `/nori-line`（TTS），没有向 chat 卡带提交 `agentMessage`；`ChatEngine.java:98-111` 的 `agentMessage` 已实现但无调用方。
 - 用户 m05640 卡片选 terminal-first：聊天链先登记，终端改造完成后回来修。备份：backups/docs/OPEN_QUESTIONS.md.before-q72-bubble-20261231、backups/docs/HANDOFF.md.before-q72-bubble-20261231。
+
+## 2026-12-31 · 终端拟真改造落地（Q70 + Q71：Linux 目录树 / 挂载 / 权限 / 编辑器 / npkm / 下载进度条）
+
+- 用户 m05076 定稿、m05111 npkm、m05132+m05140 下载进度条、m05728 lscpu 缓存，全部改在 `src/main/resources/static/terminal/TerminalWindow.js`（经 `LocalStaticHandler.OVERRIDES` 覆盖 `/assets/TerminalWindow-Hb4yqnNK.js`）。
+- VFS：根按 Linux 1:1；桌面/下载/文稿/图片挪到 `/home/<用户名>/`；`/mnt/RSRCH-COLD-VOL` 未 `qfr.installed` 前报「未知文件系统类型」、装了报 qsfs；`system.repaired` 前文件命令统一报 `/home 子卷挂载失败（Btrfs）`；未解密文件读报 permission denied（root 也 denied）；归档区只读，保存报「文件系统拒绝写入请求：只读文件系统（root 也不例外）」；归档 owner 为账户用户名，`接入控制台.exe` 带 x 权限。
+- 新命令：bat/less/more/head/tail/wc/grep/find/tree/du/stat/file/rm/rmdir/mkdir/touch/cp/mv/chmod/chown/mount/umount/blkid/nano/nvim/vim/vi（可改会话内虚拟文件）；nano/vim 编辑器（vim 支持 :w/:q/:wq/:q!/:x/:e 与 i/a 插入，Ctrl+S 保存、Ctrl+X 退出）。
+- npkm：pacman→npkm（NoriOS PacKage Manager），`/etc/npkm.conf` 与 `/etc/npkm.d/*.conf` 进虚拟文件系统并存 localStorage（`nori:npkm.conf:<用户>`，跟随账户世界），`#ILoveCandy` 控制吃豆人动画；`npkm -S <包>` 列出包并 y/n 确认（--noconfirm 跳过）。输入 pacman 给改名提示。
+- su 按 man 语义重写（-l/-c/-s/-m/-p/--help/--version、root|0 与 用户名|1000、`exit` 返回），sudo/reboot 等去「视觉模拟」；lscpu L1d 16 GiB / L2 128 GiB / L3 512 GiB。
+- download 加进度条（26 帧到 100%，40~85 GiB/s）。
+- 验证：IDEA `build_project` isSuccess true / problems []；`./tools/gtest.sh --offline test` → BUILD SUCCESSFUL，883 tests / 0 failures / 0 errors / 47 skipped（build/tmp/full-test-q70.log，EXIT=0）；4183 重启（`python3 build/tmp/start_play_4183.py`，pid 410210），`/` 200 SIZE=49222、`/api/terminal/config` ok、`/assets/TerminalWindow-Hb4yqnNK.js` 200 SIZE=100817 含新代码。
+- 备份：backups/src/main/resources/static/terminal/TerminalWindow.js.before-q70-20261231 / .before-q70-patch1-20261231 / .before-q70-patch2a-20261231 / .before-q70-patch2b-20261231 / .before-q70-patch3-20261231；docs 备份 backups/docs/OPEN_QUESTIONS.md.before-q73-20261231、HANDOFF.md.before-q73-20261231。
+- 待办：用户真机验证（brief A10）；Q72（Pharos 钩子 + 芯片回应 + agentMessage 气泡）待回来修。
+
+## 2026-12-31 · 登记 Q73：终端 alias 别名功能（跟随账户世界）
+
+- 用户 m05895「登记 : 添加alias别名功能(跟随账户世界)」→ 写入 docs/OPEN_QUESTIONS.md Q73（alias/unalias/列出别名、按账户世界隔离持久化、解析阶段展开与补全、虚拟配置文件同步；待明确 4 条）。仅登记，代码未动。备份：backups/docs/OPEN_QUESTIONS.md.before-q73-20261231、backups/docs/HANDOFF.md.before-q73-20261231。
