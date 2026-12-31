@@ -197,7 +197,7 @@ src/main/java/net/siniplise/noriosbackend/
 ## 来源与免责
 
 **前端不是本项目的产物。** 它来自**第三方**项目
-[`MF-Dust/Nori.Web`](https://github.com/MF-Dust/Nori.Web)（**MIT** 许可）——
+[`MF-Dust/Nori.Web`](https://github.com/MF-Dust/Nori.Web)（**GPL-3.0-or-later** 许可）——
 一个对 Nori 官方网页端的仿制/重建。
 
 本项目只重写**服务端**，与前端通过 HTTP / WebSocket 对接：
@@ -245,12 +245,15 @@ rsync -a /path/to/Nori.Web/public/ frontend/
 
 | 部分 | 归属 | 许可 |
 |---|---|---|
-| 前端（MF-Dust 发行包 + 注入脚本） | [`MF-Dust/Nori.Web`](https://github.com/MF-Dust/Nori.Web) | **MIT** |
+| 前端（MF-Dust 发行包 + 注入脚本） | [`MF-Dust/Nori.Web`](https://github.com/MF-Dust/Nori.Web) | **GPL-3.0-or-later**（上游 `package.json`；GitHub 元数据标 GPL-3.0） |
 | 上游游戏 exe / 卡带引擎 | 同上（第三方构建） | 见上游仓库 |
 | **本仓库（Java 后端源码）** | 本仓库作者 | **MIT**（见根目录 [`LICENSE`](LICENSE)） |
 
 本仓库以 **MIT** 许可发布：可以自由使用、修改、分发，**包括闭源商用**。
 唯一要求是**保留版权声明与许可声明**。
+
+> 前端**不随本仓库分发**（`frontend/` 不入库）；上游 `MF-Dust/Nori.Web` 的许可是 **GPL-3.0-or-later**（其 `package.json` 的 `license` 字段；GitHub 仓库元数据标为 GPL-3.0）。
+> 使用、修改或再分发前端时，请遵守其许可。
 
 **Nori 的角色形象、语音、剧情文本、商标**归各自权利人所有，**不随本仓库分发**。
 本仓库仅包含与它们交互的**协议实现代码**，不包含任何原始素材。
