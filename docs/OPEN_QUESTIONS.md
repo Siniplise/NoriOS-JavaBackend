@@ -1106,3 +1106,38 @@ admin 页附带坑：
 **备份**（登记本文时）：backups/docs/OPEN_QUESTIONS.md.before-q68-20261231、backups/docs/HANDOFF.md.before-q68-20261231。
 
 
+
+## Q69 · 终端拟真需要进一步开发：伪造故障 / Nori 彩蛋（不要明说「视觉效果」）
+
+**发现（用户 m04954「登记,终端拟真需要进一步开发」）**：游戏内终端现在的拟真只到「命令有输出」这一层，下一步要往「伪造故障」和「Nori 彩蛋」方向做，并且**不要明说是视觉效果**，而是把结果包装成真实的系统故障或 Nori 的反应。用户举例：
+
+- `rm` 或 `reboot` → 提示「文件系统响应超时」或「系统未回应」；
+- `umount /XXX` → 失败提示；
+- `sudo rm -rf /*` → 终端返回 `** Nori拒绝了你的请求 **`，同时让 Nori 说点什么。
+
+**诉求要点**：
+1. 文案口吻是「机器真的出了问题 / Nori 真的出手了」，禁止出现「视觉模拟」「不会真的重启」这类破坏沉浸的说明；
+2. 故障类命令要有等待感（超时、未回应），不是瞬间报错；
+3. 破坏性命令（如 `sudo rm -rf /*`）由 Nori 拦截，终端输出 `** Nori拒绝了你的请求 **`，并让 Nori 通过自己的渠道说一句话；
+4. 真实存在的命令语义（`ls`/`cat`/`systemctl`/`ssh`/`ping` 等）保持现状，不动。
+
+**现状机制（代码位置）**：
+- 终端模块：`src/main/resources/static/terminal/TerminalWindow.js`（1833 行），经 `src/main/java/net/siniplise/noriosbackend/gateway/LocalStaticHandler.java:84-85` 的 `OVERRIDES`（`/assets/TerminalWindow-Hb4yqnNK.js` → `static/terminal/TerminalWindow.js`）同 URL 覆盖上游模块；配置走 `TerminalConfigController`（`/api/terminal/config`、`/api/admin/terminal/config`）。
+- 命令分发：`async function Fe(e, t)`（`TerminalWindow.js:1625` 起，`switch (i.toLowerCase())` 按首词分发）；`default: return false` 交给外层兜底。
+- 目前**没有** `rm`、`umount` 的专门处理，也**没有**「Nori 拒绝」这类机制。
+- 已带「视觉模拟」字样、需要一并改口的地方：
+  - `toyCommand` 的 `reboot` / `shutdown` / `poweroff`（`TerminalWindow.js:1526-1535`）：「（需要 sudo 提权；视觉模拟，不会真的重启）」「视觉模拟：已向系统发送 … 指令（不会真的重启）。」；无 sudo 时回 `Failed to reboot: Interactive authentication required.`
+  - `suCommand`（`TerminalWindow.js:1568-1573`）：「切换到 X（视觉模拟）。输入 exit 返回。」
+  - `help` 文案（`TerminalWindow.js:648`）：`["sudo <cmd> / su", "提权（视觉模拟，提示符变金色）"]`
+- `sudoCommand`（`TerminalWindow.js:1543-1567`）：临时置 `e.elevated = true`，再走 `toyCommand` 或 `Fe(e, a.join(" "))`。
+- `toyCommand` 之前的 `help`/`clear`/`ssh`/`ls`/`cd`/`cat`/`open`/`download` 等均为真实逻辑（文件树来自后端，NAS 走 `nas.*` 指令）。
+
+**待明确（定稿前要问用户或看真机）**：
+1. 要做的命令清单与触发条件：是否全部做，还是只做用户举例的 `rm` / `reboot` / `umount` / `sudo rm -rf`；是否与剧情进度（facts）挂钩、是否要随机化（同一命令有时正常有时故障）。
+2. 「让 Nori 说点什么」走哪条渠道：终端内文本 / Nori 聊天 / 语音（TTS）/ 系统通知 toast，还是组合。
+3. `rm` 的目标是终端文件树里真实存在的文件（`/work`、`/personal`、NAS 文件）时，是拒绝、报超时，还是真的删（若删，是否影响剧情/文件系统状态）。
+4. `umount` 的参数如何判定（只认 `/XXX` 形式，还是任意挂载点）；报错文本用 Linux 原味（如 `umount: /xxx: target is busy.`）还是自定义。
+5. 故障命令是否要加延迟（几百毫秒到数秒）来制造「超时/未回应」的体感；是否要允许中断（Ctrl+C）。
+6. 现有三处「视觉模拟」字样是否一并替换成系统口吻（属于本次范围还是单独做）。
+
+**备份**（登记本文时）：backups/docs/OPEN_QUESTIONS.md.before-q69-20261231、backups/docs/HANDOFF.md.before-q69-20261231。

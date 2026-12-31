@@ -1153,3 +1153,9 @@ node tools/cdp-net-fail.js 4183 15
 - 测试：新增 `LocalArcadeWebSocketComputeCapTest`（4 用例：∞ / 1e10 / 1e15 / 1e20 / 1e35 / ∞ / 0）；`StoryBeatsTest` 加 2 用例并改 tableIsSane（22 条/21 fact）；`ArtifactHooksTest` 加 `capHintNotWithAct2Hinge` 并改 2 处断言。IDEA `build_project` 通过（problems []）；全量 `./tools/gtest.sh --offline test` → `build/tmp/full-test-q67.log`：BUILD SUCCESSFUL，883 tests / 0 failures / 0 errors / 47 skipped；4183 已重启（/ 200 SIZE=49222）。
 - 待验证（真机）：新账号跑到算力第一次顶到当前上限 ⇒ 约 3 秒后收到《一些发现，关于算力上限》；读《你还好吗？》不再提前带出它；上限提前被抬到 1e15/1e20 时等算力真到那个值才发。
 - 备份：`backups/src/main/java/net/siniplise/noriosbackend/arcade/LocalArcadeWebSocket.java.before-q67-fix-20261231`、`backups/src/main/java/net/siniplise/noriosbackend/content/ArtifactHooks.java.before-q67-fix-20261231`、`backups/src/main/java/net/siniplise/noriosbackend/story/StoryBeats.java.before-q67-fix-20261231`、`backups/src/test/java/net/siniplise/noriosbackend/content/ArtifactHooksTest.java.before-q67-fix-20261231`、`backups/src/test/java/net/siniplise/noriosbackend/story/StoryBeatsTest.java.before-q67-fix-20261231`、`backups/docs/OPEN_QUESTIONS.md.before-q67-fix-20261231`、`backups/docs/HANDOFF.md.before-q67-fix-20261231`。
+
+## 2026-12-31 · 登记 Q69：终端拟真进一步开发（伪造故障 / Nori 彩蛋）
+
+- 用户 m04954：终端拟真还要继续做，方向是「伪造故障 / Nori 彩蛋」，**不要明说「视觉模拟」**。举例：`rm` / `reboot` 报文件系统响应超时或系统未回应；`umount /XXX` 失败；`sudo rm -rf /*` 终端返回 `** Nori拒绝了你的请求 **` 并让 Nori 说点什么。
+- 已登记 docs/OPEN_QUESTIONS.md Q69（现状机制与代码位置、待明确项）。现成需改口的位置：`TerminalWindow.js:1526-1535`（reboot/shutdown/poweroff 文案）、`:1568-1573`（su）、`:648`（help）；`rm` / `umount` 尚无专项处理，也无「Nori 拒绝」机制。
+- 本次只做登记，未改代码。
