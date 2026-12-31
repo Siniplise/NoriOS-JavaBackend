@@ -1226,3 +1226,20 @@ node tools/cdp-net-fail.js 4183 15
 - 用户 m06273「现在继续登记测里面的Q」→ 卡片 what-to-register 选「把待验证/待测的 Q 汇总成一张测试清单」。
 - 新建 docs/PENDING_TESTS.md：A 已实现待真机验证（Q68 启动脚本 5 项；Q70+Q71 终端拟真按目录树/挂载、权限与写入、命令与编辑器、npkm、下载与外观、wine/执行/隐藏文件/日期分组），B 仅登记未实现非测试项（Q69 伪造故障/Nori 彩蛋、Q72 Pharos+芯片+气泡、Q73 alias）；文末「结论回写约定」（验完回写 Q 状态；新问题开 Q74）。
 - 备份：backups/docs/HANDOFF.md.before-pending-tests-20261231。
+
+## 2026-12-31 · Q67 二次修：算力信误弹 / 归档区误解锁（算力只有 2 却触发）
+
+- 用户 m06341「算力的信弹出仍然不正常，这次我没有加算力，直接推的剧情」、m06381/m06403「现在算力只有 2」、m06339 第 1 条「新用户安装后归档区就已解锁 10 个文件，正常是 0 个，算力还没加」。
+- 根因：一次修用 `maxComputeThisRun`（本局历史最高，持久化在浏览器 localStorage、跨账号共用），旧账号残留 1e25 被新账号沿用 ⇒ 10 条 `recover.*` 误解锁 + `compute.at_cap`；`resetFacts` 换账号时没清算力。
+- 修：`src/main/resources/static/nori-render-fix.js` 常驻块包 `WebSocket.prototype.send`，在 `manifold.command.request / idle.sync` 帧的 payload 里补 `compute = window.idle.state().state.compute`（当前算力）；`LocalArcadeWebSocket` 新增 `currentCompute` / `activeCompute()`（只认当前算力，不拿 maxCompute 兜底，理由：maxComputeThisRun 同样是 localStorage 旧值），`recovered` / `runRecovery` / `noteComputeCapReached` 全部改用它；`resetFacts` 清 `maxCompute/currentCompute/recoverLast`。新测试 `LocalArcadeWebSocketComputeLiveTest`（3 用例）。
+- 验证：IDEA build isSuccess / problems []；全量 `./tools/gtest.sh --offline test` → 886 tests / 0 failures / 0 errors / 47 skipped（build/tmp/full-test-compute-live2.log，EXIT=0）；4183 由 IDEA 启动进程（pid 609429）在跑，入口页含 `__noriIdlePatch`。
+- 备份：backups/src/main/resources/static/nori-render-fix.js.before-q67-compute-live-20261231、backups/src/main/java/net/siniplise/noriosbackend/arcade/LocalArcadeWebSocket.java.before-q67-compute-live-20261231、backups/docs/OPEN_QUESTIONS.md.before-q67-compute-live-20261231、backups/docs/HANDOFF.md.before-q67-compute-live-20261231。
+- 本地提交 d0115a8（未 push）。
+- 待用户真机验证：算力只有 2 不再弹《一些发现，关于算力上限》、新号归档区 0 解锁；算力真到当前上限才弹。docs/PENDING_TESTS.md 里用户自己勾的复选框未提交（保留用户编辑）。
+
+## 2026-12-31 · 登记 Q74 小游戏全线回归（你画我猜 / 森林寻宝 / 国际象棋 / 蛋糕对决）
+
+- 用户 m06707 报五条现象，m06732 补充「我记得游戏全线之前打通了,现在又不行了」⇒ 回归类问题。
+- 已写入 docs/OPEN_QUESTIONS.md 的 Q74（原文照录、对应引擎与 turn planner 位置、待验证 6 条）；备份 backups/docs/OPEN_QUESTIONS.md.before-q74-20261231、HANDOFF.md.before-q74-20261231。
+- 此前 HANDOFF 追加（Q67 二次修节）因 fish 不支持 heredoc 实际未写入，本次用 node 追加补上。
+- 下一步：定位回归提交（git log 近期对 LocalArcadeWebSocket / ChipCatalog / nori-render-fix.js 的改动），核对 Q72 subagent 正在改的 ChipCatalog/LocalArcadeWebSocket 是否相关。

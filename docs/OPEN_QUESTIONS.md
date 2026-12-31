@@ -1355,3 +1355,36 @@ admin 页附带坑：
 **状态**：仅登记，代码未动；Q70/Q71 终端改造刚落地（待推送）。
 
 **备份**（登记本文时）：backups/docs/OPEN_QUESTIONS.md.before-q73-20261231、backups/docs/HANDOFF.md.before-q73-20261231。
+
+---
+
+## Q74 · 小游戏全线回归：你画我猜 / 森林寻宝 / 国际象棋 / 蛋糕对决（用户 m06707 报，m06732 补充「之前打通了，现在又不行了」）
+
+**发现（用户 m06707，原文照录）**：
+
+- 你画我猜 Fail 无法游玩
+- 森林寻宝 让Nori教你玩 Fail 无响应
+- 森林寻宝 游玩过程混乱,AI响应太快,前端动画响应不过来
+- 国际象棋 进入直接Nori赢了,貌似是站位代码
+- 蛋糕对决 AI节奏太快,前端响应混乱,且没有质疑翻牌动画
+
+**用户补充（m06732）**：「我记得游戏全线之前打通了,现在又不行了」——提示这是回归（regression），需查明从哪个提交开始坏。
+
+**对应实现（代码位置）**：
+
+- 四个卡带引擎在 `src/main/java/net/siniplise/noriosbackend/arcade/cartridge/`：`PictionaryEngine.java`（你画我猜）、`CodenamesEngine.java`（森林寻宝）、`ChessEngine.java`（国际象棋）、`CakeduelEngine.java`（蛋糕对决）；注册表 `CartridgeRegistry.java`，统一状态机 `CartridgeEngine.java`。
+- 回合推进/节奏：`arcade/turn/`（PictionaryTurnPlanner、CodenamesTurnPlanner 等）与 `persona/game/`；对战消息经 `LocalArcadeWebSocket.java` 分发。
+- 前端：`frontend/assets/GameScreen-*.js`、`QfrDock-*.js`、`HelpOverlay-*.js`（前端包不手改，R2）。
+
+**待明确 / 待验证**：
+
+1. 回归定位：哪个提交引入（候选：近期对 LocalArcadeWebSocket / ChipCatalog / 前端注入脚本 nori-render-fix.js 的改动；可用 git log + 逐提交回放/核对）。
+2. 「你画我猜 Fail 无法游玩」：在哪个阶段失败（进游戏/教程/第 1 回合）？报错原文；后端日志有无 Pictionary 相关 ERROR。
+3. 「森林寻宝 让 Nori 教你玩」无响应：按钮/入口无响应还是对话无回应。
+4. 森林寻宝与蛋糕对决「AI 响应太快、前端动画跟不上」：回合间隔太短（后端推进过快）还是前端动画队列。
+5. 国际象棋「进入直接 Nori 赢了」：疑似站位/初始局面或终局判定（ChessEngine 初始化与 game/chess/）。
+6. 蛋糕对决缺少质疑翻牌动画。
+
+**状态**：仅登记，尚未开始修；已确认用户认为此前全线跑通，属回归。
+
+**备份**（登记本文时）：backups/docs/OPEN_QUESTIONS.md.before-q74-20261231、backups/docs/HANDOFF.md.before-q74-20261231。
