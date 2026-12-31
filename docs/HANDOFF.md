@@ -1319,3 +1319,11 @@ node tools/cdp-net-fail.js 4183 15
 - 实现：TerminalWindow.js 新增常量 `SSH_USAGE_LINES`，`ke` 的 `if (!i)` 分支改为逐行 println；i18n 的 terminal.ssh.usage 键不再引用（保留未删）。
 - 验证：node --check、IDEA build_project isSuccess / problems []；全量 ./tools/gtest.sh --offline test 见 build/tmp/full-test-ssh-usage.log。
 - 备份：backups/src/main/resources/static/terminal/TerminalWindow.js.before-ssh-usage-20270101；backups/docs/OPEN_QUESTIONS.md.before-q78-20270101、HANDOFF.md.before-q78-20270101。
+
+
+## 2027-01-01 · Q79 npkm 需要 root 权限
+
+- 用户 m08745：npkm 权限改为 root，非 root 报「非 root (根用户) 无法执行指定操作。」。
+- 实现：TerminalWindow.js `runNpkm` 开头检查 `e.elevated`，非 root 打印该文案并 return；`sudo npkm` 仍可用（sudoCommand 临时提权）；man npkm 描述补一句。
+- 验证：node --check、IDEA build_project isSuccess；全量 ./tools/gtest.sh --offline test 见 build/tmp/full-test-npkm-root.log；4183 重启。
+- 备份：backups/src/main/resources/static/terminal/TerminalWindow.js.before-npkm-root-20270101；backups/docs/OPEN_QUESTIONS.md.before-q79-20270101、HANDOFF.md.before-q79-20270101。

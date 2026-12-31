@@ -2249,7 +2249,7 @@ function runJournalctl(e, args) {
 const MANPAGES = {
   su: { name: "切换用户身份或以其身份执行命令", synopsis: ["su [options] [-] [user|UID [argument...]]"], desc: ["若未指定 user，默认切换为 root。", "- / -l / --login   以登录 shell 启动", "-c / --command    以目标用户执行一条命令", "-s / --shell      指定 shell", "-m / -p           保留环境变量"] },
   wine: { name: "运行 Windows 可执行文件（NoriOS 兼容子系统）", synopsis: ["wine [options] program.exe [arguments...]"], desc: ["兼容子系统把 .exe 当作本地程序运行：wine /mnt/RSRCH-COLD-VOL/接入控制台.exe", "--version 显示版本；.exe 需要可执行许可"] },
-  npkm: { name: "NoriOS PacKage Manager", synopsis: ["npkm <operation> [...targets...]"], desc: ["-Syu 同步数据库并升级；-S <pkg> 安装；-Ss 搜索；-Si 信息；-Q 查询；-R 卸载", "配置文件 /etc/npkm.conf，仓库配置 /etc/npkm.d/"] },
+  npkm: { name: "NoriOS PacKage Manager", synopsis: ["npkm <operation> [...targets...]"], desc: ["-Syu 同步数据库并升级；-S <pkg> 安装；-Ss 搜索；-Si 信息；-Q 查询；-R 卸载", "配置文件 /etc/npkm.conf，仓库配置 /etc/npkm.d/", "需要 root 权限：非 root 执行会报「非 root (根用户) 无法执行指定操作。」，用 sudo npkm ..."] },
   vim: { name: "Vi IMproved，程序文本编辑器", synopsis: ["vim [options] [file...]"], desc: [":w 写入；:wq 保存并退出；:q! 强制退出；:wq! 强制写入", "i 进入插入模式，Esc 返回普通模式"] },
   nvim: { name: "Neovim，Vim 的现代重构版", synopsis: ["nvim [options] [file...]"], desc: ["与 vim 用法一致"] },
   nano: { name: "Nano 小型文本编辑器", synopsis: ["nano [options] [file...]"], desc: ["Ctrl+O 写入，Ctrl+X 退出"] },
@@ -2284,6 +2284,11 @@ async function npkmCandy(r, width) {
 }
 async function runNpkm(e, args) {
   const r = e.editor;
+  // 用户 m08745：npkm 需要 root 权限，非 root 直接报错（sudo npkm ... 走 sudoCommand 临时提权）。
+  if (!e.elevated) {
+    r.println("非 root (根用户) 无法执行指定操作。");
+    return;
+  }
   const flag = args.find((a) => a.startsWith("-")) || "";
   const target = args.filter((a) => !a.startsWith("-"))[0];
   const noconfirm = args.includes("--noconfirm");
