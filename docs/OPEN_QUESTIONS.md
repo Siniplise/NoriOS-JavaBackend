@@ -1174,3 +1174,52 @@ admin 页附带坑：
 **关联**：与 Q69（终端拟真进一步开发：伪造故障 / Nori 彩蛋、禁「视觉模拟」字样）同属终端拟真；Q69 的三处「视觉模拟」文案（`:648`、`:1531-1533`、`:1570`）在 su 语义改动时会一并涉及。
 
 **备份**（登记本文时）：backups/docs/OPEN_QUESTIONS.md.before-q70-20261231、backups/docs/HANDOFF.md.before-q70-20261231。
+
+
+## Q71 · 终端拟真设计定稿（Linux 目录树 / 子卷挂载 / 写入拒绝 / 权限 / 编辑器）+ npkm 与下载进度条
+
+**发现（用户 m05076、m05111、m05132）**：用户给出一版终端拟真定稿要求，并要求先登记、暂不动代码（m05097「等我在整理一点」）。
+
+### 一、定稿设计（m05076）
+
+> 目录树就按照现在Linux的文件1:1,旧的桌面,下载,文稿,图片放/home/用户名/,systemrepair之前命令行所有跟文件挂钩的命令返回故障,提示/home子卷挂载失败(Btrfs),system repair之后其他正常,归档区挂载点初始/mnt/RSRCH-COLD-VOL,没安装QFR9000之前提示未知文件系统,安装QFR9000之后提示qsfs(Quantum Secure File System量子安全文件系统,对应QFR9000量子文件恢复仪),已破解的文件cat/bat/vim正常,当:wq或者CTRL+S的时候提示文件系统拒绝写入请求(包括root,是文件系统层面的问题,跟权限没关系,归档区的文件所有者统一researcher001不变,接入控制台.exe有x执行权限)
+
+逐条：
+
+1. **目录树**：按现在的 Linux 文件树 1:1 做（含 `/dev`、`/bin`、`/lib`、`/home`、`/etc`、`/mnt` 等，不再把四个文件夹直接放在 `/` 下）。
+2. **旧四个文件夹**（桌面、下载、文稿、图片）放到 `/home/<用户名>/` 下；用户名取 `terminal.user`（当前 `researcher001`）。
+3. **system.repaired 之前**：所有与文件挂钩的命令都返回故障，提示 `/home` 子卷挂载失败（Btrfs）；system repair 之后恢复正常。
+4. **归档区挂载点**：初始 `/mnt/RSRCH-COLD-VOL`；未安装 QFR9000 前访问提示「未知文件系统」；安装 QFR9000 后提示 `qsfs`（Quantum Secure File System，量子安全文件系统，对应 QFR9000 量子文件恢复仪）。
+5. **已破解的文件**：`cat`/`bat`/`vim` 正常；编辑保存（`:wq` 或 Ctrl+S）时提示「文件系统拒绝写入请求」——包括 root，属文件系统层面，与权限无关。
+6. **所有权/权限**：归档区文件所有者统一 `researcher001`；`接入控制台.exe` 带 x 执行权限。
+
+### 二、npkm（m05111）
+
+> pacman改名npkm(NoriOS PacKage Manager),添加虚拟文件/etc/npkm.conf和/etc/npkm.d/,按照pacman的样子,并且让npkm.conf实际可用(跟随账户世界)如在Misc添加ILoveCandy可开启吃豆人动画,并且加入真正交互的安装流程,如npkm -S example之后安装软件包可输入y/n确认
+
+逐条：
+
+1. `pacman` 改名为 `npkm`（NoriOS PacKage Manager）。
+2. 新增虚拟文件 `/etc/npkm.conf` 与 `/etc/npkm.d/`（按 pacman 的配置样式组织）。
+3. `/etc/npkm.conf` 要真正生效，并且**跟随账户世界**（每个账户/世界各自的配置）；例如 Misc 段加 `ILoveCandy` 可开启吃豆人动画。
+4. `npkm -S <包名>` 走真正交互的安装流程：列出将要安装的包后等待 `y/n` 确认。
+
+### 三、下载动画（m05132）
+
+> 以及下载动画,让进度条跑到头,而不是现在固定的样子
+
+终端 `download` 的进度动画要真正走到 100% 收尾，而不是固定形态。
+
+网速按 **40~85 GiB/s** 计（m05140）。
+
+### 现状机制（代码位置）
+
+- `src/main/resources/static/terminal/TerminalWindow.js` 经 `LocalStaticHandler.java:84-85` 的 `OVERRIDES` 覆盖 `/assets/TerminalWindow-Hb4yqnNK.js`；文件树适配层 `M(e)`（:422-446）、`suCommand`（:1568-1573）、pacman 在 `runPacman`（:1200）与 `toyCommand` 的 `pacman` 分支（:1371）、命令表（:530-559）。
+- 文件树来源 `se(e)`（:18）取自 artifactType:"file" 的 tree（根下固定四文件夹），详见 Q70。
+- 已有事实名：`system.repaired`、`qfr.installed`（QFR9000 安装）、`file_artifacts` 的 `unlockedFact`。
+
+**关联**：Q70（终端拟真偏差）、Q69（伪造故障 / Nori 彩蛋，去「视觉模拟」字样）。
+
+**状态**：仅登记，代码未动（m05097 用户仍在整理更多要求）。
+
+**备份**（登记本文时）：backups/docs/OPEN_QUESTIONS.md.before-q71-20261231、backups/docs/HANDOFF.md.before-q71-20261231。
