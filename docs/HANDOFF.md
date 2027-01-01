@@ -1452,3 +1452,11 @@ node tools/cdp-net-fail.js 4183 15
 - 审计世界包页面脚本的所有 `window.arcade.invoke(...)`：只有 `concord.login.submit` 无 Java 实现（`podcast.*` 前端本地、`client.emitFact`/`bounty.installExtension` 已有路径）。
 - 现象：concord 登录页永远「密码不正确」。机制：LocalArcadeWebSocket.commandResponse 无该分支 → ok:false；官方密码 xiaoyu1123（106 文档考古），成功应写 `jack.backend_access`；世界包也没有 `/admin` 页面，旧 Node/Java 都无 concord 实现。
 - 已登记 docs/OPEN_QUESTIONS.md Q95；备份 backups/docs/OPEN_QUESTIONS.md.before-q95-20270101、HANDOFF.md 同。待用户选择：只补登录 / 补全 /admin 页面（107 文档考古内容）/ 先放着。
+
+
+## 2027-01-01 · Q95 修复：补 concord 后台登录命令
+
+- `LocalArcadeWebSocket.commandResponse` 新增 `concord.login.submit` → `concordLogin()`（`CONCORD_ADMIN_PASSWORD = "xiaoyu1123"`，来自 106 文档考古）：成功写 `jack.backend_access` 并回 `result {ok:true, redirect:"/admin"}`；失败 `result.ok=false`。新测试 `LocalArcadeWebSocketConcordTest` 3 用例。
+- 验证：全量 965 tests / 0 failures / 0 errors / 48 skipped（build/tmp/full-test-q95.log，BUILD SUCCESSFUL）；4183 重启 bootRun pid 802576、HTTP 200。
+- `/admin` 页面仍缺（世界包无该 browser_page），是否按 106 文档补全待用户定。
+- 备份：backups/src/main/java/net/siniplise/noriosbackend/arcade/LocalArcadeWebSocket.java.before-q95-concord-login-20270101、backups/docs/*.before-q95-20270101、*.before-q95-fix-20270101。

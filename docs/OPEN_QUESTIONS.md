@@ -1897,3 +1897,8 @@ ssh 主机
 **待验证**：官方 exe 对 `concord.login.submit` 的完整响应；`/admin` 12 篇文章内容（106 文档有转录）；`jack.backend_access` 在官方侧还解锁什么。
 
 **下一步候选**：A) 只补登录命令（校验 xiaoyu1123 → `observer.acceptServerFact("jack.backend_access")` → `{ok:true,redirect:"/admin"}`）；B) 按 106 文档补 `/admin` 页面（14 页 WordPress 风 + 12 篇文章，内容是录像转录）；C) 先放着。待用户定。
+
+
+**已实现 A 方案（2027-01-01）**：`LocalArcadeWebSocket.commandResponse` 新增 `concord.login.submit` 分支（`concordLogin(JsonNode)`，常量 `CONCORD_ADMIN_PASSWORD = "xiaoyu1123"`）：密码对 → `observer.acceptServerFact("jack.backend_access")` + `result {ok:true, redirect:"/admin"}`；密码错/缺 password 字段 → `result.ok=false`（页面显示「密码不正确」）。新测试 `src/test/java/net/siniplise/noriosbackend/arcade/LocalArcadeWebSocketConcordTest.java` 3 用例。全量 965 tests / 0 failures / 0 errors / 48 skipped（build/tmp/full-test-q95.log），4183 重启 HTTP 200（bootRun pid 802576）。
+
+**仍缺**：`/admin` 页面（B 方案未做）——输对密码会跳到不存在的页面；是否按 `_arch/106` 文档补全待用户定。

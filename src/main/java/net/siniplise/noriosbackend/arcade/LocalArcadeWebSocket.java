@@ -1152,6 +1152,9 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
             root.putObject("result").put("queued", true);
             return root;
         }
+        if ("concord.login.submit".equals(command)) {
+            return concordLogin(payload);
+        }
         if ("nori.say".equals(command)) {
             return noriSay(payload);
         }
@@ -1185,6 +1188,36 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
         log.debug("arcade: 未实现的本地命令 {}（回 ok:false）", command);
         root.put("ok", false);
         root.put("error", "local backend does not implement command: " + command);
+        return root;
+    }
+
+    // ── concord 后台登录（Q95）─────────────────────────────────────────────────
+
+    /** concord 登录页要求的密码（来源：NoriOSNew/_arch/106 文档的录像考古，Day 77 日记）。 */
+    static final String CONCORD_ADMIN_PASSWORD = "xiaoyu1123";
+
+    /**
+     * 处理 {@code concord.login.submit}（浏览器页面 `https://concord-clinic.med/login` 的登录表单）。
+     *
+     * <p>密码对：写 {@code jack.backend_access}（登录页自己也订阅这个 fact），
+     * 回 {@code result {ok:true, redirect:"/admin"}} —— 页面据此 `window.arcade.navigate('/admin')`。
+     * 密码错：与 nas.* 一样把业务失败放在 {@code result.ok=false}，页面显示「密码不正确」。
+     *
+     * <p>注意：世界包里没有 concord 的 /admin 页面（Q95），登录成功也只会跳到不存在的页面。
+     */
+    private ObjectNode concordLogin(JsonNode payload) {
+        ObjectNode root = MAPPER.createObjectNode();
+        String password = payload == null ? "" : payload.path("payload").path("password").asString("");
+        if (!CONCORD_ADMIN_PASSWORD.equals(password)) {
+            root.put("ok", true);
+            root.putObject("result").put("ok", false);
+            return root;
+        }
+        if (observer != null) {
+            observer.acceptServerFact("jack.backend_access");
+        }
+        root.put("ok", true);
+        root.putObject("result").put("ok", true).put("redirect", "/admin");
         return root;
     }
 
