@@ -3549,11 +3549,25 @@ async function wineCommand(e, args) {
     return;
   }
   const node = st.node;
-  if (!node.exec) {
-    l(e, "wine: " + abs + ": 权限不够");
+  // Q84：wine 直接跑 .exe 不需要 +x（真实 wine 如此）；与双击一致，只做存在/锁定校验。
+  const file = node.file;
+  // Q84：QFR-9000.exe 双击走 launch==="qfr" 的安装流程（前端监听 qfr.installing 播启动动画，动画结束自动发 qfr.installed）。
+  // 终端 wine / ./ 执行要与双击一致：未安装就发 qfr.installing；已安装提示归档区已挂载。
+  if (file && file.launch === "qfr") {
+    if (e.getQfrInstalled && e.getQfrInstalled()) {
+      r.println("wine: QFR-9000 已安装（归档区挂载于 " + ARCHIVE_MOUNT + "）");
+      return;
+    }
+    r.println("wine: 兼容子系统正在加载 " + node.name + " ...");
+    try {
+      await F(T(binding), "client.emitFact", { factId: "qfr.installing" });
+    } catch (err) {
+      l(e, "wine: " + node.name + " 启动失败: " + (err instanceof Error ? err.message : String(err)));
+      return;
+    }
+    r.println("wine: " + node.name + " 已启动");
     return;
   }
-  const file = node.file;
   r.println("wine: 兼容子系统正在加载 " + node.name + " ...");
   if (file && file.openEmitsFact) {
     try {
@@ -3592,12 +3606,13 @@ async function execPathCommand(e, token, args) {
     l(e, token + ": " + READ_DENIED_MSG);
     return;
   }
-  if (!st.node.exec) {
-    l(e, token + ": 权限不够");
-    return;
-  }
+  // Q84：./xxx.exe 与双击一致——走 wine 运行时，不要求 x 位（普通脚本/二进制仍要求）。
   if (/\.exe$/i.test(abs)) {
     await wineCommand(e, [abs, ...args]);
+    return;
+  }
+  if (!st.node.exec) {
+    l(e, token + ": 权限不够");
     return;
   }
   const txt = st.node.virtual;

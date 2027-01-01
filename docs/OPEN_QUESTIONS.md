@@ -1651,3 +1651,28 @@ ssh 主机
 - 注意：`vfsOverlay` 是内存态，刷新/重开终端后权限改动会丢。
 
 **备份**：backups/src/main/resources/static/terminal/TerminalWindow.js.before-chmod-exec-20270101、backups/docs/OPEN_QUESTIONS.md.before-q83-20270101、backups/docs/HANDOFF.md.before-q83-20270101。
+
+
+## Q84 · 终端 wine / ./ 执行 QFR-9000.exe「没有真正执行」——应与双击一致（播 QFR-9000 启动动画并发 fact）（用户 m09501，已修 2027-01-01）
+
+**现象**（用户 m09501 原话）：「没有真正执行,实际上wine 或者./应该和双击是一样的,放QFR9000启动动画发fact」。
+
+**根因**
+- 双击链路（`frontend/assets/FilesScreen-BmorLrPA.js` onOpen B）：`n.file.launch === "qfr"` 时未安装就 `client.emitFact { factId: "qfr.installing" }`（已安装则跳到归档区目录）；`openEmitsFact` 文件则发该 fact。
+- `qfr.installing` 触发前端 `Nje` 组件（`NormalApp-Cn6agT0F.js @2456462`）：`const t = fr("qfr.installing"), e = fr("qfr.installed"), r = t && !e` → 渲染全屏 QFR-9000 splash 启动动画；动画结束后前端自动 `client.emitFact { factId: "qfr.installed" }`（失败每 2000ms 重试）。
+- 终端 `wineCommand`（`src/main/resources/static/terminal/TerminalWindow.js`）原来只认 `file.openEmitsFact`，没有 `launch === "qfr"` 分支，因此 `wine QFR-9000.exe` 只打印「已启动」不发任何 fact，前端动画也不出现。此外 wineCommand / execPathCommand 还要求 `node.exec`（x 位），而 QFR-9000.exe 在 `/home/<user>/下载/` 本来没有 x 位，双击却能运行。
+
+**修复**（`src/main/resources/static/terminal/TerminalWindow.js`）
+- `wineCommand` 新增 `launch === "qfr"` 分支：`e.getQfrInstalled()` 已装 → 打印「wine: QFR-9000 已安装（归档区挂载于 /mnt/RSRCH-COLD-VOL）」返回；未装 → 打印「wine: 兼容子系统正在加载 QFR-9000.exe ...」并 `client.emitFact { factId: "qfr.installing" }`（前端 Nje 播启动动画，动画结束自动发 qfr.installed 完成安装）。
+- `wineCommand` 去掉 `node.exec` 要求（真实 wine 跑 .exe 不需要 +x）；`execPathCommand` 把 `.exe` 分支移到 x 位检查之前，`./QFR-9000.exe` 与双击一致走 wine 运行时；非 .exe 的脚本/二进制仍要求 x 位。
+
+**验证**
+- `node --check src/main/resources/static/terminal/TerminalWindow.js` 通过。
+- 全量 `./tools/gtest.sh --offline test` → tests 935 / failures 0 / errors 0 / skipped 48，BUILD SUCCESSFUL（build/tmp/full-test-qfr.log，EXIT=0）。
+- 4183 重启（bootRun pid 126596，`/ 200`），覆盖脚本 `/assets/TerminalWindow-Hb4yqnNK.js`（142420 字符）含 `launch === "qfr"` 分支与「QFR-9000 已安装」提示。
+
+**待真机验证**
+- 新账户 `wine ~/下载/QFR-9000.exe` 或 `./QFR-9000.exe` → 出现 QFR-9000 全屏启动动画，动画结束归档区可读（qfr.installed）；已装后再次执行提示「QFR-9000 已安装」。
+- 归档区 `/mnt/RSRCH-COLD-VOL` 安装前仍是未知文件系统、安装后 qsfs。
+
+**备份**：backups/src/main/resources/static/terminal/TerminalWindow.js.before-qfr-launch-20270101、backups/docs/OPEN_QUESTIONS.md.before-q84-20270101、backups/docs/HANDOFF.md.before-q84-20270101。

@@ -1361,3 +1361,11 @@ node tools/cdp-net-fail.js 4183 15
 - 修复（`src/main/resources/static/terminal/TerminalWindow.js`）：`M()` 新增 `chmod(abs, executable)` 写 `vfsOverlay.files`；新增 `chmodParseExec` 解析八进制与符号模式；重写 `chmodCommand`（`chmod: 无效模式: <mode>`、归档区只读、`chown` usage 修正）。
 - 验证：`node --check` 通过；`chmodParseExec` 19 用例单测通过；全量 `./tools/gtest.sh --offline test` → tests 935 / failures 0 / errors 0 / skipped 48；4183 重启（bootRun pid 108451，`/ 200`），覆盖脚本含新实现。
 - 备份：backups/src/main/resources/static/terminal/TerminalWindow.js.before-chmod-exec-20270101、backups/docs/*.before-q83-20270101。
+
+
+## 2027-01-01 · Q84 终端 wine / ./ 执行 QFR-9000.exe 与双击一致（发 qfr.installing，前端播启动动画自动发 qfr.installed）
+
+- 根因：终端 wineCommand 只认 openEmitsFact，没有 launch === "qfr" 分支；且 wine / ./ 要求 x 位而 QFR-9000.exe 在下载目录默认没有 x。
+- 修复（TerminalWindow.js）：wineCommand 加 launch==="qfr" 分支（已装提示已安装，未装 emit qfr.installing）；wine 去掉 node.exec 要求；execPathCommand 的 .exe 分支提前到 x 位检查之前。
+- 验证：node --check；全量 ./tools/gtest.sh --offline test → 935/0/0/48 skipped（build/tmp/full-test-qfr.log）；4183 重启 bootRun pid 126596，覆盖脚本已含新分支。
+- 备份：backups/src/main/resources/static/terminal/TerminalWindow.js.before-qfr-launch-20270101、backups/docs/*.before-q84-20270101。
