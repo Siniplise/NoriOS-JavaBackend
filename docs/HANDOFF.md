@@ -1383,3 +1383,9 @@ node tools/cdp-net-fail.js 4183 15
 - 修复：CodenamesPosition.suddenDeathLegalOptions() + CodenamesTurnPlanner PHASE_SUDDEN_DEATH 分支 / planSuddenDeath / suddenDeathTargets / suddenDeathObservation；新测试 CodenamesTurnPlannerSuddenDeathTest（4 用例）。
 - 验证：聚焦 19 tests BUILD SUCCESSFUL；全量 939/0/0/48 skipped（build/tmp/full-test-q86.log）；4183 重启 pid 312856，/ 200；待真机验证。
 - 备份：backups/.../CodenamesTurnPlanner.java.before-q86-sd-20270101、CodenamesPosition.java.before-q86-sd-20270101、backups/docs/*.before-q86-20270101。
+
+## 2027-01-01 · Q87 国际象棋终局后 llm 模式下她仍被派活（前端报错）
+- 根因：ChessTurnPlanner.plan 不看 game.status；认输/和棋后轮到她时仍发 /game-turn，引擎拒她的 move（ChessEngine.java:157-159 `Game is not in progress`）→ ArcadeAgentException → 前端报错。
+- 修复：ChessTurnPlanner 加 `static boolean isGameOver(JsonNode game)`（status 非 playing；无 status 回退 phase），plan() 提前 empty；ChessTurnPlannerTest 加 emptyAfterResign / emptyWhenGameNotPlaying / legacyPhaseGameOver。
+- 验证：全量 942 tests / 0 failures / 48 skipped（build/tmp/full-test-q87.log）；4183 重启 pid 330637，/ 200；待真机验证。
+- 备份：backups/src/main/java/net/siniplise/noriosbackend/arcade/turn/ChessTurnPlanner.java.before-q87-status-20270101、backups/src/test/java/net/siniplise/noriosbackend/arcade/turn/ChessTurnPlannerTest.java.before-q87-status-20270101、backups/docs/*.before-q87-20270101。

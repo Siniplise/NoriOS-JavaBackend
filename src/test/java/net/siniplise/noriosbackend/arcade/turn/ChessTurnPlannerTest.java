@@ -96,6 +96,40 @@ class ChessTurnPlannerTest {
     }
 
     @Test
+    @DisplayName("玩家认输后（status=resigned）轮到她也不出手——否则引擎会拒她的 move 并弹报错")
+    void emptyAfterResign() {
+        ObjectNode resigned = state(AFTER_E4, "white");
+        resigned.put("status", "resigned");
+        assertThat(planner.plan(TurnContext.of(resigned))).isEmpty();
+    }
+
+    @Test
+    @DisplayName("和棋/将死等非 playing 状态同样不出手")
+    void emptyWhenGameNotPlaying() {
+        for (String status : new String[] {"draw", "checkmate", "stalemate", "RESIGNED"}) {
+            ObjectNode done = state(AFTER_E4, "white");
+            done.put("status", status);
+            assertThat(planner.plan(TurnContext.of(done))).as(status).isEmpty();
+        }
+    }
+
+    @Test
+    @DisplayName("旧存档没有 status、phase 写的是终局状态 ⇒ 按终局处理")
+    void legacyPhaseGameOver() {
+        ObjectNode legacy = MAPPER.createObjectNode();
+        legacy.put("fen", AFTER_E4);
+        legacy.put("phase", "resigned");
+        legacy.putObject("settings").put("playerSide", "white");
+        assertThat(planner.plan(TurnContext.of(legacy))).isEmpty();
+
+        ObjectNode opening = MAPPER.createObjectNode();
+        opening.put("fen", AFTER_E4);
+        opening.put("phase", "opening");
+        opening.putObject("settings").put("playerSide", "white");
+        assertThat(planner.plan(TurnContext.of(opening))).isPresent();
+    }
+
+    @Test
     @DisplayName("无 state / 无 fen / 坏 fen ⇒ 空（一条脏局面不该触发推理）")
     void toleratesMissingOrBadState() {
         assertThat(planner.plan(null)).isEmpty();

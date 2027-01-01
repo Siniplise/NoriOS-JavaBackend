@@ -67,6 +67,11 @@ public class ChessTurnPlanner implements TurnPlanner {
         if (game == null) {
             return Optional.empty();
         }
+        // Q87：对局已结束（认输/和棋/将死等）就别再问——否则她给一条 move，
+        // 引擎按 "Game is not in progress" 拒掉，llm 模式下会变成前端报错。
+        if (isGameOver(game)) {
+            return Optional.empty();
+        }
 
         String fen = TurnContext.text(game, "fen");
         if (LOG.isDebugEnabled()) {
@@ -96,6 +101,27 @@ public class ChessTurnPlanner implements TurnPlanner {
             recent = recentFromHistory(game);
         }
         return Optional.of(pos.toRequest(recent, ctx.directive()));
+    }
+
+    /**
+     * 对局是否已结束（status 非 playing；旧存档没有 status 时回退 phase，与 ChessEngine#statusOf 同口径）。
+     */
+    static boolean isGameOver(JsonNode game) {
+        if (game == null || game.isNull()) {
+            return false;
+        }
+        String status = TurnContext.text(game, "status");
+        if (status == null || status.isEmpty()) {
+            String phase = TurnContext.text(game, "phase");
+            if (phase == null || phase.isEmpty()) {
+                return false;
+            }
+            status = switch (phase.toLowerCase(Locale.ROOT)) {
+                case "opening", "middlegame", "endgame", "playing" -> "playing";
+                default -> phase.toLowerCase(Locale.ROOT);
+            };
+        }
+        return !"playing".equalsIgnoreCase(status);
     }
 
     /**

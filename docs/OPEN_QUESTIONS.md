@@ -1718,3 +1718,13 @@ ssh 主机
 **待真机验证**：森林寻宝打到突然死亡，Nori 会自己猜格子（她侧还剩目标时），不再卡住。
 
 **备份**：backups/src/main/java/net/siniplise/noriosbackend/arcade/turn/CodenamesTurnPlanner.java.before-q86-sd-20270101、backups/src/main/java/net/siniplise/noriosbackend/game/codenames/CodenamesPosition.java.before-q86-sd-20270101、backups/docs/OPEN_QUESTIONS.md.before-q86-20270101、backups/docs/HANDOFF.md.before-q86-20270101。
+
+## Q87 · 国际象棋终局后（认输/和棋/将死）llm 模式下她仍被派活 → 引擎拒她的 move → 前端报错
+
+- 现象（审计发现，尚未真机触发）：国际象棋里玩家认输 / 和棋 / 被将死后，若此刻正好轮到「她」，LocalArcadeWebSocket.runAgentTurns 仍走 ChessTurnPlanner.plan → 发 /game-turn → 她给一条 move → runtime.dispatch("agent", move) 被 ChessEngine.move 拒：`Game is not in progress: <status>`（ChessEngine.java:157-159）→ llm 模式抛 ArcadeAgentException → broadcast(agentErrorFrame)，前端弹错误提示。
+- 根因：ChessTurnPlanner.plan 只看 turnIsWhite() 与 hasMoves()，不看对局 status；ChessEngine.statusOf(game) 是 private（先读 status，空则回退旧 phase：opening/middlegame/endgame/playing → playing，其他原样）。旧 Node 的 buildChess / afterChessState 也没有 status 检查（旧版无 status 字段），所以不是回归，是新架构漏掉的终局判据。
+- 修复：ChessTurnPlanner.java 新增 `static boolean isGameOver(JsonNode game)`（先读 status；空则回退 phase 归一；返回 `!"playing".equalsIgnoreCase(status)`），plan() 在 gameOf(state) 之后、取 fen 之前 `if (isGameOver(game)) return Optional.empty();`。
+- 测试：ChessTurnPlannerTest.java 新增 3 用例——emptyAfterResign（AFTER_E4 + status=resigned）、emptyWhenGameNotPlaying（draw/checkmate/stalemate/RESIGNED）、legacyPhaseGameOver（无 status、phase=resigned → empty；phase=opening → present）。
+- 验证：./tools/gtest.sh --offline test 全量 942 tests / 0 failures / 0 errors / 48 skipped（build/tmp/full-test-q87.log）；4183 重启 pid 330637，/ 200。
+- 待真机验证：认输 / 和棋 / 将死后不再弹 agent 错误；正常对局不受影响。
+- 备份：backups/src/main/java/net/siniplise/noriosbackend/arcade/turn/ChessTurnPlanner.java.before-q87-status-20270101、backups/src/test/java/net/siniplise/noriosbackend/arcade/turn/ChessTurnPlannerTest.java.before-q87-status-20270101、backups/docs/OPEN_QUESTIONS.md.before-q87-20270101、backups/docs/HANDOFF.md.before-q87-20270101。
