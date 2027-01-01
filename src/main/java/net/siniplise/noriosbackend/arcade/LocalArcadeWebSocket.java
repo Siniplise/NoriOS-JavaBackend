@@ -359,13 +359,13 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
         // 出站用 Sinks 而不是多次调 send()：send() 只能调用一次（第二次抛 "already sent"），
         // 而一个连接上要发很多条响应（含广播）。
         final Sinks.Many<WebSocketMessage> out = Sinks.many().unicast().onBackpressureBuffer();
-        final Consumer<String> outbox = text -> {
+        final Consumer<String> outbox = text -> deliver(text, t -> {
             try {
-                out.tryEmitNext(session.textMessage(text));
+                out.tryEmitNext(session.textMessage(t));
             } catch (RuntimeException e) {
                 log.debug("arcade: 向 {} 写出失败（连接可能已关）: {}", session.getId(), e.toString());
             }
-        };
+        });
         outboxes.add(outbox);
 
         final Mono<Void> send = session.send(out.asFlux());
@@ -3427,6 +3427,27 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
     /** 可见性护栏归属；保留给测试与外部调用（运行时内部用的是同一个映射）。 */
     static String fenceIdFor(String cartridgeId) {
         return CartridgeRuntime.fenceFor(cartridgeId);
+    }
+
+    /**
+     * 出站帧的唯一出口：先喂会话观察者（生命周期 + 超限手势），再写进连接。
+     *
+     * <p>Q91：退役旧 Node 代理后，原来由 {@code ArcadeWebSocketProxy} 调的下行旁路
+     * {@code SessionRuntime.observeFrame} 断了链——{@code world_joined} / {@code cartridge_mounted} /
+     * {@code runtime_transition} / {@code cartridge_unmounted} 都不再被会话层看见，
+     * 四枚超限手势剩三枚永不触发、换局也不收尾。这里把每个出站帧接回观察者，
+     * 覆盖 {@link #broadcast} 和逐连接回执两条路径；多连接重复观察由手势去重与生命周期幂等吸收。
+     */
+    void deliver(String text, Consumer<String> sink) {
+        if (observer != null && text != null) {
+            try {
+                observer.observeFrame(text);
+            } catch (RuntimeException e) {
+                // 观察失败绝不能影响发送（观察是旁路）
+                log.warn("arcade: 下行帧观察失败（不影响发送）: {}", e.toString());
+            }
+        }
+        sink.accept(text);
     }
 
     private void broadcast(ObjectNode message) {

@@ -1409,3 +1409,11 @@ node tools/cdp-net-fail.js 4183 15
 - 测试：PictionaryEngineTest 新增 3 用例（记录/去重追加/换轮清空）；新测试 LocalArcadeWebSocketPictionaryGuessTest（重复词拦截、新词与非 pictionary 放行）。
 - 验证：聚焦 38+1 全过（build/tmp/q90-focus.log）；全量 949 tests / 0 failures / 0 errors / 48 skipped（build/tmp/full-test-q90.log）；4183 重启 START_EXIT=0、GET / HTTP 200；待真机验证。
 - 备份：backups/.../PictionaryEngine.java.before-q90-guesses-20270101、backups/.../LocalArcadeWebSocket.java.before-q90-guesses-20270101、backups/.../PictionaryEngineTest.java.before-q90-guesses-20270101、backups/docs/*.before-q90-20270101。
+
+## 2027-01-01 · Q91 下行帧观察入口断链（旧 Node 退役后 observeFrame 无调用者）
+- 根因：`SessionRuntime.observeFrame`（SessionRuntime.java:1263）是手势 onTransition / lifecycle / dispatchGame 的总入口，但生产代码无调用者——2c5f8b4 删 ArcadeWebSocketProxy.java:175 的 `session.observeFrame(text.text())` 时断链；LocalArcadeWebSocket 只 tryEmitNext 不回头看会话。
+- 影响：除「水母」（Q88 直连）外的三枚超限手势（chess 吃子 / codenames 踩浆果 / cakeduel wolfy_taunt 与 game_ended）永不触发，gestures_complete 集不齐；换局时 autosave("离开卡带") / speech.softReset() / persona.gameNote 不执行；lifecycle phase/cartridge 不更新。
+- 修复：LocalArcadeWebSocket 的 outbox 改为调 `deliver(text, sink)`；新增包可见 `void deliver(String text, Consumer<String> sink)`，observer 存在时先 `observer.observeFrame(text)`（异常 log.warn 不阻断）再 sink.accept。broadcast / dispatch reply 都经 outbox → 覆盖 world_joined、cartridge_mounted(_ack)、runtime_transition、cartridge_unmounted、web_world_reset_ack。
+- 测试：新测试 LocalArcadeWebSocketDownstreamTest（2 用例：deliver 喂 observer 且仍写出、吃子 runtime_transition 注入 gesture.chess；无 observer 时仍写出）。
+- 验证：聚焦 2 tests 过（build/tmp/q91-focus.log）；全量 951 tests / 0 failures / 0 errors / 48 skipped（build/tmp/full-test-q91.log）；4183 重启后 GET / HTTP 200；待真机验证吃子手势与换局收尾。
+- 备份：backups/.../LocalArcadeWebSocket.java.before-q91-downstream-observe-20270101、backups/docs/*.before-q91-20270101。

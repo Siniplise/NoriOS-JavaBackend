@@ -1789,3 +1789,30 @@ ssh 主机
 **待真机验证**：你画我猜 llm 模式下她猜错后，下一步不会原样重复同一个错词（会换别的词或等她/下一笔）；她的提示中若她多次猜错，应能看到「已经猜错过」列表。日志 debug「arcade: pictionary 她又要猜「X」（本轮已猜过）→ 跳过」可作证据。
 
 **备份**：backups/src/main/java/net/siniplise/noriosbackend/arcade/cartridge/PictionaryEngine.java.before-q90-guesses-20270101、backups/src/main/java/net/siniplise/noriosbackend/arcade/LocalArcadeWebSocket.java.before-q90-guesses-20270101、backups/src/test/java/net/siniplise/noriosbackend/arcade/cartridge/PictionaryEngineTest.java.before-q90-guesses-20270101、backups/docs/OPEN_QUESTIONS.md.before-q90-20270101、backups/docs/HANDOFF.md.before-q90-20270101。
+
+## Q91 · 下行帧观察入口 SessionRuntime.observeFrame 在生产代码里没有调用者 → 其余三枚超限手势永不触发、换局收尾失效（m09895 审计，已修 2027-01-01）
+
+**现象**：四枚超限手势里只有你画我猜的「水母」能触发（Q88 直连）；国际象棋她吃子、森林寻宝踩浆果、蛋糕对决的 wolfy 台词与 game_ended 三枚永不触发，gestures_complete 永远集不齐（Q67 的 computeCap bumps 里 gestures_complete +5 阶也就永不生效）。换局时也没有「离开卡带」的自动存档 / 台词软重置 / 人格游戏注记。
+
+**机制（含代码位置）**：
+- `SessionRuntime.observeFrame(String rawText)`（src/main/java/net/siniplise/noriosbackend/app/SessionRuntime.java:1263）是下行帧的总入口：它先跑 lifecycle.observeFrame，再跑 dispatchGame → gesture.onTransition / gesture.setCartridge。全仓 `rg 'observeFrame'` 只找到这一处与 LifecycleMachine.observeFrame，加上测试里的调用，生产代码没有任何调用者。
+- 断链点：旧 `ArcadeWebSocketProxy.java:175`（提交 2c5f8b4 退役旧 Node 栈时删掉）原本 `session.observeFrame(text.text())`。删后 LocalArcadeWebSocket 只做 `out.tryEmitNext(...)`，下行帧不再回头看会话状态。
+- 后果一：GestureRuntime.onTransition（src/main/java/net/siniplise/noriosbackend/persona/gesture/GestureRuntime.java:264）的 chess capture / codenames 踩浆果 / cakeduel wolfy_taunt 与 game_ended 分支收不到 transition；fire 的三道闸门（facts.has(qfr.installed)、RETRY_CAP/COOLDOWN、injector.inject）里，「四枚集齐」的那条 gestures_complete 也就不可能发生。
+- 后果二：LifecycleMachine.observeFrame（LifecycleMachine.java:59-119）里的 world_joined → phase joined、cartridge_mounted → cartridge、cartridge_unmounted → ended、runtime_transition → phase 全不跑；dispatchGame 里 cartridge_unmounted 分支（autosave("离开卡带", true) + speech.softReset() + persona.gameNote）不跑。
+- 旧 Node 侧证据：旧 nori_game.js:1324/1339/1361（cakeduel wolfy_taunt/card_discarded/game_ended）、:1392（chess capture 她吃子）、:1453/1463（codenames 浆果连击）、:2222（pictionary 水母）——Java 的 GestureRuntime switch 早已覆盖同样事件，只是入口断了。
+
+**修复**：
+- **LocalArcadeWebSocket.java**：handle() 的 outbox 改为 `deliver(text, t -> { try { out.tryEmitNext(session.textMessage(t)); } catch (RuntimeException e) { log.debug("arcade: 向 {} 写出失败（连接可能已关）: {}", session.getId(), e.toString()); } })`；在 broadcast 之前新增包可见方法
+  `void deliver(String text, Consumer<String> sink)`：observer 非空且 text 非空时先 `observer.observeFrame(text)`（异常只 log.warn「arcade: 下行帧观察失败（不影响发送）」，不阻断写出），再 `sink.accept(text)`。
+- 选择这个口的原因：broadcast 遍历 outboxes 调 accept，dispatch 的 reply 也走 outbox，所以 world_joined / cartridge_mounted(_ack) / runtime_transition / cartridge_unmounted / web_world_reset_ack 全都会经过 deliver。多连接重复观察由 GestureRuntime 的 dedupeKey 去重与 lifecycle 幂等吸收。
+
+**测试**：
+- 新测试 src/test/java/net/siniplise/noriosbackend/arcade/LocalArcadeWebSocketDownstreamTest.java（2 用例）：
+  - `deliverFeedsObserverAndStillWrites`：runtime.acceptServerFact("qfr.installed") 后 deliver world_joined 与 cartridge_mounted(chess) 帧 → 写出 2 帧且 runtime.snapshot().cartridge()=="chess"；再 deliver 含 game_start(playerSide white) 与 capture(by black, r h8 × q h1) 的 runtime_transition → 轮询断言注入里有 "gesture.chess"。
+  - `deliverWithoutObserverStillWrites`：observer 为 null 时 deliver 仍原样写出。
+
+**验证**：聚焦 LocalArcadeWebSocketDownstreamTest 2 tests / 0 failures（build/tmp/q91-focus.log）；全量 ./tools/gtest.sh --offline test → 951 tests / 0 failures / 0 errors / 48 skipped，BUILD SUCCESSFUL in 52s（build/tmp/full-test-q91.log）；4183 重启后 GET / → HTTP 200。
+
+**待真机验证**：国际象棋她吃子时出现超限手势提示（以及森林寻宝踩浆果、蛋糕对决 wolfy 台词/game_ended）；四枚集齐后 gestures_complete 生效；换局时存档与台词重置正常、无重复注入/重复存档（观察日志与事实列表）。
+
+**备份**：backups/src/main/java/net/siniplise/noriosbackend/arcade/LocalArcadeWebSocket.java.before-q91-downstream-observe-20270101、backups/docs/OPEN_QUESTIONS.md.before-q91-20270101、backups/docs/HANDOFF.md.before-q91-20270101。
