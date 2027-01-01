@@ -66,12 +66,12 @@ data/
   "schemaVersion": 1,
   "updatedAt": "2026-11-07T08:30:00Z",
   "accounts": {
-    "siniplise_tst@163.com": {
+    "user@example.com": {
       "uuid": "8f3c2b1a9d4e4f7a8b6c5d4e3f2a1b0c",
       "createdAt": "2026-10-31T20:19:49Z",
       "lastSeenAt": "2026-11-07T08:29:59Z",
       "status": "active",
-      "legacySlug": "siniplise-tst-163-com"
+      "legacySlug": "user-example-com"
     }
   }
 }

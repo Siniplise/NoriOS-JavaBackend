@@ -220,12 +220,12 @@ links 1500 → 75（涉及被删卡 1425 条）
 
 ## 9 · `--apply` 执行命令清单（待批准后执行）
 
-全程在 `/home/siniplise/WorkBuddy/NoriOS-JavaBackend` 下跑。`P` / `NORI` 先设好：
+全程在 `~/WorkBuddy/NoriOS-JavaBackend` 下跑。`P` / `NORI` 先设好：
 
 ```sh
-NORI=/home/siniplise/WorkBuddy/NoriOSNew/Cleaned_Space_Current/02_scripts/linux/nori.sh
-P=/home/siniplise/WorkBuddy/NoriOSNew/Cleaned_Space_Current/01_runtime/persona
-cd /home/siniplise/WorkBuddy/NoriOS-JavaBackend
+NORI=~/WorkBuddy/NoriOSNew/Cleaned_Space_Current/02_scripts/linux/nori.sh
+P=~/WorkBuddy/NoriOSNew/Cleaned_Space_Current/01_runtime/persona
+cd ~/WorkBuddy/NoriOS-JavaBackend
 ```
 
 ### 1) 基线（只读，不花 token）

@@ -295,6 +295,6 @@ POST 给我们，读档时再回灌。**这是独立一块，没做。**
 
 - 已删除旧登录接口 `auth/AuthController`（`/api/auth/login`、`/api/auth/logout`、`/api/auth/me`）与 `nori_account` cookie 兼容分支；`AccountAuth.who()` 现在只认官方 `better-auth.session_token`。
 - 已删除旧槽位存档链：`save/SaveController`（`/api/admin/saves*`）、`save/FileSaveStore` 及管理页对应面板；现存唯一存档链是 `/api/saves`（`AccountSaveController`）+ `/api/admin/accounts`（`AdminAccountController`）。
-- 旧数据（`data/accounts` 10 个测试账号、`data/saves/slot-1.json`、`data/_bak`）已移入回收站 `/home/siniplise/.dsh/omni/trash/legacy-account-20261225/`；`data/manifest.json` 只剩空 `accounts`。
+- 旧数据（`data/accounts` 10 个测试账号、`data/saves/slot-1.json`、`data/_bak`）已移入回收站 `~/.dsh/omni/trash/legacy-account-20261225/`；`data/manifest.json` 只剩空 `accounts`。
 - 隔离口径：cookie 机制不变；不同账号必须隔离 **profile / 人格 / 世界 / 剧情 fact 进度 / uuid / 名称**。当前 `openWorld` / `restoreInLoop` 已能按账号恢复世界、facts 与台词闸门；剩余审计项记在 `docs/OPEN_QUESTIONS.md`。
 

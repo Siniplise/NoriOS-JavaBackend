@@ -267,7 +267,7 @@ ctx.registerTurnPolicy("cakeduel", gs -> ...);   // 覆盖"该谁动"
 ## 8 · 工具速查
 
 ```sh
-cd /home/siniplise/WorkBuddy/NoriOS-JavaBackend
+cd ~/WorkBuddy/NoriOS-JavaBackend
 
 # 卡住/不动时先跑这个（会直接给结论）
 node tools/cake-doctor.js
@@ -372,7 +372,7 @@ mod 加载失败、某卡带未实现、某个通道不支持 —— 都记日�
 ## 11.1 你接手时的状态（已提交，可直接跑）
 
 ```sh
-cd /home/siniplise/WorkBuddy/NoriOS-JavaBackend
+cd ~/WorkBuddy/NoriOS-JavaBackend
 # IDEA 里直接启动 NoriBackendApplication 即可（不需要任何 -D 参数）
 ```
 
@@ -445,7 +445,7 @@ pick     → 行动者 = pickPhaseEffects[0].player
 ## 11.4 调试工具（都在 tools/，**必须带路径**）
 
 ```sh
-node /home/siniplise/WorkBuddy/NoriOS-JavaBackend/tools/cake-doctor.js      # 卡住时先跑这个
+node ~/WorkBuddy/NoriOS-JavaBackend/tools/cake-doctor.js      # 卡住时先跑这个
 node .../tools/cdp-net-fail.js 4183 15      # 抓 4xx/5xx —— 开机卡住时最直接
 node .../tools/watch-console.js 4183 20     # 抓 console（Zod 拒收之类都在这）
 node .../tools/probe-cake-fiber.js 4183     # 读前端真实局面
@@ -671,7 +671,7 @@ node tools/cdp-net-fail.js 4183 15
 
 用户决定（2026-12-25）：direction=delete（新系统为准）、legacy_data=trash_all（旧测试数据移回收站）；隔离口径 = cookie 不动，按账户隔离 profile / 人格 / 世界 / 剧情 fact 进度 / uuid / 名称。
 
-- 删除并移入回收站 `/home/siniplise/.dsh/omni/trash/legacy-account-20261225/`：`auth/AuthController.java`、`save/SaveController.java`、`save/FileSaveStore.java`、`src/test/.../save/FileSaveStoreTest.java`。
+- 删除并移入回收站 `~/.dsh/omni/trash/legacy-account-20261225/`：`auth/AuthController.java`、`save/SaveController.java`、`save/FileSaveStore.java`、`src/test/.../save/FileSaveStoreTest.java`。
 - `auth/AccountAuth.java`：删除 `nori_account` 旧 cookie 兼容分支与 `cookie()` / `clearCookie()`；`who()` 只认 `better-auth.session_token`。
 - `src/main/resources/static/admin.html`：删除「存档（旧槽位接口，排障用）」面板、`loadSaves()` 及 `refreshAll()` 里的调用。
 - 数据：`data/accounts`（10 个测试账号）、`data/saves/slot-1.json`、`data/_bak` 全部移到上述回收站；`data/manifest.json` 的 `accounts` 清空（保留 schemaVersion / updatedAt）。
@@ -722,7 +722,7 @@ node tools/cdp-net-fail.js 4183 15
 
 ## 2026-12-25 · 前端替换为 Nori.Web（public 构建产物）
 
-- 新前端来源：`/home/siniplise/文档/Nori/Nori.Web-master/Nori.Web-master/public`；旧 `frontend/` 整体移至 `frontend.before-new-web-20261225/`（189M，可整体改回），新目录 207M / 3004 文件。未手改发行 bundle。
+- 新前端来源：`~/文档/Nori/Nori.Web-master/Nori.Web-master/public`；旧 `frontend/` 整体移至 `frontend.before-new-web-20261225/`（189M，可整体改回），新目录 207M / 3004 文件。未手改发行 bundle。
 - 入口 `frontend/index.html` 合并：保留原始 Vite 入口与 `/nori-legal.css`、`/legal/`；继续加载本地 `/nori-fresh-start.js`、`/nori-runtime-shims.js`、`/nori-chat-fix.js`、`/nori-game-voice.js`；登录补丁 `/nori-alephpro-login.js` 仍由后端对入口页注入（`LocalStaticHandler.serve`）。
 - 不加载新前端的设置扩展：`nori-ai-settings.js`、`nori-ai-provider-switch.js`、`nori-tts-settings.js`、`nori-ui-settings.js`、`nori-wallpaper-mode.js`、`nori-settings-glass.css`（文件仍在新 `frontend/` 根，但 index 无引用）。按用户要求：设置面板保留声音/网络/显示/系统，AI、TTS 等由管理页面或配置文件处理（管理页接入待做）。
 - 关键差异：Vite 应用同一版（`i18n-DtIC1LRi.js`、两套 CSS 归一后一致）；`index-CyHAbkO5.js` 仅少旧调试导出 `__noriRD__`；`NormalApp-Cn6agT0F.js` 19 处差异全为连接/重连逻辑（重连稳定 30s 重置、部署窗口退避、`session_invalid`、transport epoch）——旧本地加速数值新包已含。协议与 `ArcadeProtocol` 一致，后端无需改。
@@ -915,7 +915,7 @@ node tools/cdp-net-fail.js 4183 15
   - 新增 `tts/TtsRouter.java`（`@Component` + `@Primary implements TtsClient`；注入 `List<TtsProvider>` 按 `tts.provider` 路由，`catalog()` 供管理页；未知 provider 抛 `TtsException`）。不加 `@Primary` 会 `NoUniqueBeanDefinitionException`（`TtsProvider extends TtsClient`，三个 bean 都匹配）。
   - `InworldTtsClient`、`BailianTtsClient` 各自为 `@Component implements TtsProvider`；`config/TtsConfig.java` 与 `TtsConfigTest` 删除（归档 `backups/removed-tts-providers-20261226/`）。
   - `NoriTtsProxyController` 改依赖 `TtsRouter`；`AdminConfigController.probeTts` 走 `TtsRouter`（label 「TTS API（displayName）」）；`AdminAiConfigController` 调 `router.applyConfig`。
-- 配置（`NoriConfig.Tts` 重构）：`tts{parallel, gapMs, prefetch, provider, timeoutMs, inworld{baseUrl, model, voice, language, deliveryMode, speakingRate, temperature, keyEnv}, bailian{baseUrl, workspace, model, voice, language, rate, pitch, volume, instruction, enableSsml, markdownFilter, keyEnv}}`。`secrets.inworldKeyEnv` 移入 `tts.inworld.keyEnv`，新增 `tts.bailian.keyEnv=DASHSCOPE_API_KEY`。`ConfigLoader` env 绑定同步（`NORI_TTS_VOICE` 改名 `tts.inworld.voice`，新增 `NORI_INWORLD_KEY_ENV` 与 `NORI_BAILIAN_{BASE_URL,WORKSPACE,MODEL,VOICE,KEY_ENV}`）。本机 `config/nori-backend.json` 现为 `provider=bailian`、`workspace=ws-lwhrrvkk6pmqtbws`、`voice=qwen-audio-3.1-tts-plus-norinew1-…`。
+- 配置（`NoriConfig.Tts` 重构）：`tts{parallel, gapMs, prefetch, provider, timeoutMs, inworld{baseUrl, model, voice, language, deliveryMode, speakingRate, temperature, keyEnv}, bailian{baseUrl, workspace, model, voice, language, rate, pitch, volume, instruction, enableSsml, markdownFilter, keyEnv}}`。`secrets.inworldKeyEnv` 移入 `tts.inworld.keyEnv`，新增 `tts.bailian.keyEnv=DASHSCOPE_API_KEY`。`ConfigLoader` env 绑定同步（`NORI_TTS_VOICE` 改名 `tts.inworld.voice`，新增 `NORI_INWORLD_KEY_ENV` 与 `NORI_BAILIAN_{BASE_URL,WORKSPACE,MODEL,VOICE,KEY_ENV}`）。本机 `config/nori-backend.json` 现为 `provider=bailian`、`workspace=<workspace-id>`、`voice=qwen-audio-3.1-tts-plus-<voice-id>`。
 - 百炼客户端 `tts/BailianTtsClient.java`：
   - 非流式：`POST {base}/api/v1/services/audio/tts/SpeechSynthesizer`（Bearer key）→ 取 `output.audio.url` 预签名 URL 二次下载（`.uri(URI.create(audioUrl))`，见下）→ `PcmNormalizer` 归一化 → 32k PCM；`wav48kBytes` 走 48k wav。
   - 流式：`X-DashScope-SSE: enable`，自写字节级 SSE 行切分（Spring SSE 解码器会把多个事件 data 粘一起）；`sentence-synthesis` 的 `output.audio.data` 为 base64 PCM 分片；未收到 `finish_reason=stop` 抛 `TtsException`。
@@ -924,10 +924,10 @@ node tools/cdp-net-fail.js 4183 15
 - 快速克隆：新增 `admin/BailianVoiceCloneService.java` + `admin/AdminBailianVoiceController.java`：`POST /api/admin/ai/bailian/voices` body `{audioFile, prefix, targetModel?, languageHint?, maxPromptAudioLength?, enablePreprocess?, useAsVoice?}` → 本地文件经 SDK `OssUploader`/`OssMediaUpload` 上传 oss:// 后 `create_voice` → `{ok:true, voiceId, requestId, saved?}`；`useAsVoice=true` 复用 `AdminAiConfigController.saveAndApply` 写回 `tts.bailian.voice` 并热生效。
 - 管理页 `src/main/resources/static/admin.html`：`#/ai` 的 TTS 卡改为 provider 下拉 + 两分区（`#ai-tts-sec-inworld` / `#ai-tts-sec-bailian`，当前 provider 高亮，另一个标「未启用」）+ 新「快速克隆」卡（样本路径 / prefix / 目标模型 / 语言 / 最大长度 / 预处理 / 一键设为当前音色 / 结果 voiceId 复制）。
 - 真机验证（4183，IDEA run config「app 启动 (gradle :app:run)」，2026-12-26 01:39–01:49）：
-  - 启动日志：`tts: provider=bailian（可选：bailian, inworld）`、`tts: 百炼直连 … voice=…norinew1… key=已配置（DASHSCOPE_API_KEY）并发=2`。
+  - 启动日志：`tts: provider=bailian（可选：bailian, inworld）`、`tts: 百炼直连 … voice=…<voice-id>… key=已配置（DASHSCOPE_API_KEY）并发=2`。
   - `POST /api/admin/ai/test-tts` 200 ok=true（WAV 48k/16bit/mono 522284 B）；`POST /nori-tts` 200 audio/wav 437804 B；`POST /nori-tts?stream=1` 200 audio/l16 357148 B（试听文件 `output/voice-clone/bailian-live-*.wav`，未入库）。
   - `POST /api/admin/ai` 改 `tts.bailian.volume` 45→50：`liveApplied=["tts.bailian.volume"]`、无 restartRequired、备份 `config/nori-backend.json.before-admin-ai-20261226_014004`。
-  - 快速克隆：prefix `noriqa1` 5.2s 返回 voiceId，`test-tts` 用新 voice 覆盖合成 ok；`useAsVoice=true`（prefix `noriqa2`）→ `saved.ok=true`、`saved=["tts.bailian.voice"]`、视图已切到新 voiceId。测试后已改回 norinew1 并用 `delete_voice` 删除两个测试音色。
+  - 快速克隆：prefix `noriqa1` 5.2s 返回 voiceId，`test-tts` 用新 voice 覆盖合成 ok；`useAsVoice=true`（prefix `noriqa2`）→ `saved.ok=true`、`saved=["tts.bailian.voice"]`、视图已切到新 voiceId。测试后已改回原音色并用 `delete_voice` 删除两个测试音色。
   - 测试：`BailianTtsClientTest` 21 用例全过；全量 841 tests / 0 failures / 0 errors / 44 skipped（build/test-results/test，12-26 01:42）。
 - 未验证/未做：浏览器 `#/ai` 页面人工点击（本轮只做 curl + 静态/VM 语法检查）；Inworld 真实合成未复测（key 未配置）；OpenAI 兼容 / GPT-SoVITS 未实现（C2 留扩展位：加实现类 + 配置段）。
 - 备份：`backups/<相对路径>.before-tts-providers-20261226`、`backups/<相对路径>.before-presigned-url-20261226`、`backups/docs/{HANDOFF,OPEN_QUESTIONS}.md.before-tts-providers-20261226`；删除文件在 `backups/removed-tts-providers-20261226/`。
@@ -951,7 +951,7 @@ node tools/cdp-net-fail.js 4183 15
   - **snap**：`snap-view`/`archive-bar`（已归档 URL、✓ 原样保存 / ⛓️ 已上链 / 🤖 Vibe Coded、📅 全部 N 张快照、◀ ▶ 步进、`第 i / total 张`）+ `capture` 内嵌 pulse 主页（sidenav + 原样 profile 块 + ptabs + `#tab-posts` 帖子 + feed-end 没有更多内容了）。
   - **数据语义不变**（照 Node `nori_proxy.js` 的 buildMemoryChain）：按 pulse 页「X 月 Y 日」解析帖子、cap frank 10 / mags 9、MC_FIX 8 对还原（如「鸤醯」）、快照取该日期及之前 tail(5) 帖子；id/url 命名、`read_fact=timecapsule.archive.seen`、favicon、fonts 不变。缺官方模板 → 返回空（不回落到手写页面）。
 - **测试** `src/test/java/net/siniplise/noriosbackend/content/MemoryChainPagesTest.java` 重写（备份 `.before-g21-official-template-20261226`）：合成包断言官方样式与日历（10 个 has-snap、cal-month 1）、快照归档条/「第 10 / 10 张」/profile 块/点赞清空/MC_FIX、缺模板返回空；真实包断言页面数 ≥ 359+21、frank 10 张跨 6/7 月、mags 9 张、从 mags site 取快照链接可 fetch 到 snap。
-- **验证**：IDEA `build_project` problems=0；`set -lx NORI_TEST_WORLD_PACK /home/siniplise/WorkBuddy/NoriOSNew/Cleaned_Space_Current/01_runtime/proxy/backend/data/live_world_pack.json; ./tools/gtest.sh --offline test --tests 'net.siniplise.noriosbackend.content.MemoryChainPagesTest'` → BUILD SUCCESSFUL，3 tests / 0 skipped / 0 failures；全量 `./tools/gtest.sh --offline test` → BUILD SUCCESSFUL in 53s，849 tests / 0 failures / 0 errors / 0 skipped（build/tmp/full-test-20261226.log；无 env 复跑 build/tmp/full-test-noenv-20261226.log 同结果）。
+- **验证**：IDEA `build_project` problems=0；`set -lx NORI_TEST_WORLD_PACK ~/WorkBuddy/NoriOSNew/Cleaned_Space_Current/01_runtime/proxy/backend/data/live_world_pack.json; ./tools/gtest.sh --offline test --tests 'net.siniplise.noriosbackend.content.MemoryChainPagesTest'` → BUILD SUCCESSFUL，3 tests / 0 skipped / 0 failures；全量 `./tools/gtest.sh --offline test` → BUILD SUCCESSFUL in 53s，849 tests / 0 failures / 0 errors / 0 skipped（build/tmp/full-test-20261226.log；无 env 复跑 build/tmp/full-test-noenv-20261226.log 同结果）。
 - **待用户**：重启 4183 后真机复测 G17–G21（G17 静态刷新即可；G18/G19/G20/G21 需 Java 重启）。
 - 备份：源码/测试 `.before-g21-official-template-20261226`、docs `.before-g21-docs-20261226`。
 

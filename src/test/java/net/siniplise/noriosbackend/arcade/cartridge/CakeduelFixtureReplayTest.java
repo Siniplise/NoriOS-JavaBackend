@@ -34,7 +34,8 @@ class CakeduelFixtureReplayTest {
     private static final JsonMapper MAPPER = JsonMapper.builder().build();
 
     private static final Path FIXTURE = Path.of(
-            "/home/siniplise/WorkBuddy/NoriLocalMaster/rust/crates/nori-core/"
+            System.getProperty("user.home"),
+            "WorkBuddy/NoriLocalMaster/rust/crates/nori-core/"
                     + "tests/fixtures/reducer_transcripts/cakeduel.json");
 
     private static final long FIXED_CLOCK_MS = 1_700_000_000_000L;

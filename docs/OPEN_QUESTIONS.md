@@ -543,7 +543,7 @@
    所有账号共享同一份世界、同一份 fact 与台词状态。
 
 数据现状（2026-12-05）：`data/accounts` 10 个账号，5 个有档；其中 4 个是
-`idle / facts=0` 的空档，只有 `siniplise_tst@163.com` 是 `idle.sync / cakeduel`。
+`idle / facts=0` 的空档，只有 `user@example.com` 是 `idle.sync / cakeduel`。
 `data/_bak/accounts/deleted/` 里有一份 `nori-fan-example-com-20261101_041317`。
 
 admin 页附带坑：
@@ -780,7 +780,7 @@ admin 页附带坑：
   - `BailianTtsClient`：非流式 + 流式（自写 SSE 行切分）；`BailianVoiceCloneService` + `POST /api/admin/ai/bailian/voices` 快速克隆（本地文件经 SDK 上传 oss:// → create_voice；`useAsVoice=true` 写回 `tts.bailian.voice` 并热生效）。
   - `admin.html` `#/ai`：provider 下拉 + 两分区 + 快速克隆卡片。
 - 关键坑（已修）：预签名音频 URL 含 `%XX`，Spring WebClient `.uri(String)` 二次编码成 `%25` → OSS 403 `SignatureDoesNotMatch`；改 `.uri(URI.create(audioUrl))`（`BailianTtsClient.java:298` 附近），回归用例 `presignedAudioUrlEncodedQueryIsNotDoubleEncoded`。
-- 真机实测（4183，01:39–01:49）：test-tts ok（WAV 522284 B）；`/nori-tts` wav 200 437804 B；`/nori-tts?stream=1` 200 PCM 357148 B；`POST /api/admin/ai` 改 volume 热生效；克隆 `noriqa1` 5.2s 返回 voiceId 并试听通过；`useAsVoice=true` 写回热生效通过（测试后已还原 norinew1 并 delete_voice）。全量测试 841/0/0（44 skipped），`BailianTtsClientTest` 21 用例全过。
+- 真机实测（4183，01:39–01:49）：test-tts ok（WAV 522284 B）；`/nori-tts` wav 200 437804 B；`/nori-tts?stream=1` 200 PCM 357148 B；`POST /api/admin/ai` 改 volume 热生效；克隆 `noriqa1` 5.2s 返回 voiceId 并试听通过；`useAsVoice=true` 写回热生效通过（测试后已还原原音色并 delete_voice）。全量测试 841/0/0（44 skipped），`BailianTtsClientTest` 21 用例全过。
 - 待验证（用户真机）：浏览器 `#/ai` 页面实际点击（provider 切换、保存、试听、克隆表单）；Inworld 真实合成（当前 INWORLD_API_KEY 未配置，仅路径/装配保留）；百炼 `delete_voice` 只在本轮用 REST 验证过。
 - 未实现（C2 留位）：OpenAI 兼容 TTS、GPT-SoVITS —— 新增 provider 只需加一个 `TtsProvider` 实现类 + `NoriConfig.Tts` 一个配置段 + `snapshot/validate` 白名单项，不改路由/控制器/代理端点公共代码。
 - 备份：见 HANDOFF 2026-12-26 条目。
@@ -812,7 +812,7 @@ admin 页附带坑：
 - 权威参照：
   - 新前端 TS：`frontend-src/services/manifold.ts:77 submitBounty` 走 event 通道 `manifold.bounty.submit` → `manifold.bounty.submit.result`；`browser-extension-install.ts:15` 安装扩展时直接 emitFact("bounty.ext_installed")；`browser-page-runtime.ts:452` IntersectionObserver 找 `[data-arcade-submit]`；`browser-bounty-extension.tsx` 目标 5 页 + `BOUNTY_PROGRESS_FACTS` / `arg.honeypot_access` 完成判定。
   - Rust：`rust/crates/nori-core/src/events.rs:408 bounty_submit`（fileId→file_artifacts 的 id/path 末段匹配，FILE_GATE 门控；否则 url 匹配 browser_pages 的 data.url，按 /user/<handle> 或 /snap/<handle>/ 归 fact；门控 bounty.ext_installed）；`story_commands.rs:237 bounty.installExtension`。
-  - 旧 Node：`/home/siniplise/WorkBuddy/NoriOSNew/_backup/20260926_205025_gamechat/nori_proxy.js:1089-1129` BOUNTY_MATERIAL 关键字表、:1236-1260 MARK_DIV / isBountyPage / markBody、:1388-1394 BOUNTY 注入点；旧剧情文档 `/home/siniplise/WorkBuddy/NoriOSNew/_arch/105_honeypot_jack_backend_retrovisits.md`（Frank 最近十几条全「已编辑」、网友 nullroute 指路忆链；麦吉 7/22、7/21 已编辑内容、7/12「你们是真的看不见还是装的」、6/16「胡椒」猫被否认 等条目）。
+  - 旧 Node：`~/WorkBuddy/NoriOSNew/_backup/20260926_205025_gamechat/nori_proxy.js:1089-1129` BOUNTY_MATERIAL 关键字表、:1236-1260 MARK_DIV / isBountyPage / markBody、:1388-1394 BOUNTY 注入点；旧剧情文档 `~/WorkBuddy/NoriOSNew/_arch/105_honeypot_jack_backend_retrovisits.md`（Frank 最近十几条全「已编辑」、网友 nullroute 指路忆链；麦吉 7/22、7/21 已编辑内容、7/12「你们是真的看不见还是装的」、6/16「胡椒」猫被否认 等条目）。
 - Java 实现（见 HANDOFF 同日段）：`MemoryChainPages` 加 mags 07-21 起异常快照（花斑 data-URI SVG 头像 + 乱码/瞎话正文，确定性生成）；`LocalArcadeWebSocket` 加 `manifold.bounty.submit` 事件、bountySubmit（含 bounty.ext_installed 门控、BOUNTY_FILE_FACTS/BOUNTY_URL_FACTS）、withBountyMark 注入 MARK_DIV（artifactsResponse + fetchResponse）。
 - 测试：LocalArcadeWebSocketBountyTest 2 例 + MemoryChainPagesTest 增 2 例；带真实包 6/6 过；全量 852 / 0 failures / 0 errors / 46 skipped。
 - 待验证：
@@ -1295,7 +1295,7 @@ admin 页附带坑：
 
 ### 老 Node 实现（代码位置）
 
-**Pharos 钩子**：`/home/siniplise/WorkBuddy/NoriOSNew/Cleaned_Space_Current/01_runtime/proxy/backend/nori_proxy.js:2226-2245` `maybePharos(text)` + `:3462-3467`（chat 卡带 `playerMessage` 到达时取 `cmd.text` 调用）：
+**Pharos 钩子**：`~/WorkBuddy/NoriOSNew/Cleaned_Space_Current/01_runtime/proxy/backend/nori_proxy.js:2226-2245` `maybePharos(text)` + `:3462-3467`（chat 卡带 `playerMessage` 到达时取 `cmd.text` 调用）：
 
 - 文本含 `pharos` 或 `法罗斯`（小写比较）、且 `arg.seal_released` 尚未出现 ⇒ 1200ms 后 `addFact('arg.seal_released', 'chat.passphrase')` + `injectFact(...)` + `pushArtifactSignal(['file','app'], 'arg.seal_released')`；`PHAROS_DONE` 只触发一次。
 - 与归档区封印卷 `vault.unlock` 口令是两条路：`LocalArcadeWebSocket.java:1430` 的 `seal: [pharos, 法罗斯]` → `:1434` 只有在 `vault.unlock` 命令进来时才解锁封印卷。
@@ -1603,7 +1603,7 @@ ssh 主机
 
 ## Q82 · 第一封邮件《【安全通告】弗图姆服务端口检测到未授权 AI 实例》缺一次通知（已修 2027-01-01）
 
-**诉求**：用户 m09186「第一封邮件添加延迟,让boot进入游戏后,能触发一次通知,通知音频是/home/siniplise/WorkBuddy/NoriOS-JavaBackend/frontend/audio/sfx/notification_06-8b37cf.m4a」；m09202「现在缺这第一个通知」；用户确认第一封 = 弗图姆安全的那一封（\`mail.advisory\`）。
+**诉求**：用户 m09186「第一封邮件添加延迟,让boot进入游戏后,能触发一次通知,通知音频是 ~/WorkBuddy/NoriOS-JavaBackend/frontend/audio/sfx/notification_06-8b37cf.m4a」；m09202「现在缺这第一个通知」；用户确认第一封 = 弗图姆安全的那一封（\`mail.advisory\`）。
 
 **根因（机制）**：
 - \`mail.advisory\` 原在 \`LocalArcadeWebSocket.STATIC_MAIL\` 里开局即静默可见（四封之一）。前端邮件通知组件（\`frontend/assets/NormalApp-Cn6agT0F.js\` @2465425 \`Jje()\`）里的 \`Nx\` 观察器（@1255491）在初始 artifacts 加载完成时把当前 mail id 集合记为基线、新 id 才触发通知 ⇒ 这第一封永远不弹通知。
@@ -1821,7 +1821,7 @@ ssh 主机
 
 **现象**：国际象棋（chess）在 llm 模式下，若大脑给出格式正确、但按当前盘面走不了的走法（例如她执黑却给白兵的 e2e4、被挡住的兵、升变少写字母），ChessEngine 抛 CommandRejected；runAgentTurns 里 llm 模式不做 rules 兜底，直接 throw ArcadeAgentException → 上层 broadcast agentErrorFrame：前端弹出错误，且这一盘停在她的回合（玩家不动作就无法继续）。
 
-**对照旧 Node**（/home/siniplise/WorkBuddy/NoriOSNew/Cleaned_Space_Current/90_scratch/js/nori_game.js:917-960 kickChess）：大脑失败/非法时用 pickFallback + pickChessFallback 在「合法集」里挑一个兜底走法，注释写明「否则这盘棋就永远停在她的回合」。
+**对照旧 Node**（~/WorkBuddy/NoriOSNew/Cleaned_Space_Current/90_scratch/js/nori_game.js:917-960 kickChess）：大脑失败/非法时用 pickFallback + pickChessFallback 在「合法集」里挑一个兜底走法，注释写明「否则这盘棋就永远停在她的回合」。
 
 **根因**：ChessTurnPlanner.toCommand 只拿到 reply、没有局面（原注释也承认不校验盘上合法性），只做形状校验（moveCommand 接受 length 4/5、升变字母 q/r/b/n、from != to）。合法集其实在 ChessPosition（game/chess/ChessPosition.java:137-149 parseId）里，planner 的 plan() 早已解析出它。
 
@@ -1888,7 +1888,7 @@ ssh 主机
 **机制**（含代码位置）：
 - 世界包 browser_page `browser.concord.login.login` 的 body_html 里 `form.onsubmit` 调 `window.arcade.invoke('concord.login.submit', {password})`，期望 `{ok:true, redirect}` 后 `window.arcade.navigate(r.redirect || '/admin')`。
 - Java `LocalArcadeWebSocket.commandResponse`（`src/main/java/net/siniplise/noriosbackend/arcade/LocalArcadeWebSocket.java:1129`）没有 `concord.login.submit` 分支 → 落到末尾「未实现的本地命令」`{ok:false,error:"local backend does not implement command: concord.login.submit"}` → 前端 `showError('<b>错误</b>：密码不正确。')`，永远失败。
-- 官方正确密码 `xiaoyu1123`（来源：`/home/siniplise/WorkBuddy/NoriOSNew/_arch/106_concord_admin_jack_diary.md`，Day 77 日记，bilibili BV1F68V6EErG 0:52:50 抽帧考古）；成功时应写 fact `jack.backend_access`，login 页脚本订阅了该 fact 并 `navigate('/admin')`。
+- 官方正确密码 `xiaoyu1123`（来源：`~/WorkBuddy/NoriOSNew/_arch/106_concord_admin_jack_diary.md`，Day 77 日记，bilibili BV1F68V6EErG 0:52:50 抽帧考古）；成功时应写 fact `jack.backend_access`，login 页脚本订阅了该 fact 并 `navigate('/admin')`。
 - 世界包**没有** concord 的 `/admin` 页面：只有 `browser.concord.root.index` 与 `browser.concord.login.login`，`concord-clinic.med/admin` 在 live_world_pack.json 出现 0 次。旧 Node `nori_proxy.js` 与 Java src 都没有任何 concord 处理（106 文档 7.2 的 cs_admin.js 改动清单是当时计划，未落地）。Java 里 `jack.backend_access` 无任何引用。
 - 密码 `xiaoyu1123` 不在世界包中，`小宇` 在世界包只出现 1 次 → 本地版连密码线索也没有。
 

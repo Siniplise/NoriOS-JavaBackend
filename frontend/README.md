@@ -88,7 +88,7 @@ static: 自己托管静态资源 /home/.../NoriOS-JavaBackend/frontend
 
 ```json
 {
-  "paths": { "staticRoot": "/home/siniplise/WorkBuddy/NoriOS-JavaBackend/frontend" }
+  "paths": { "staticRoot": "/path/to/NoriOS-JavaBackend/frontend" }
 }
 ```
 

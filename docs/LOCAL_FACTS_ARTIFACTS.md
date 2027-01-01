@@ -61,7 +61,7 @@ facts 刷新的触发点：`open_my_web_world`、`mount_cartridge`、`ping`、`d
 
 ```bash
 ./tools/gtest.sh --offline test --tests "*Artifacts*" --tests "*ArtifactStore*" \
-  -Dnori.test.worldPack=/home/siniplise/WorkBuddy/NoriOSNew/Cleaned_Space_Current/01_runtime/proxy/backend/data/live_world_pack.json
+  -Dnori.test.worldPack=~/WorkBuddy/NoriOSNew/Cleaned_Space_Current/01_runtime/proxy/backend/data/live_world_pack.json
 ```
 
 - `LocalArcadeWebSocketArtifactsTest`（7 例）：邮件正文/浏览器页正文可取、`_lookup` 不外泄、

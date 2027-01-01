@@ -31,8 +31,8 @@ import sys
 import time
 from collections import defaultdict
 
-DEFAULT_STATE = (
-    "/home/siniplise/WorkBuddy/NoriOSNew/Cleaned_Space_Current/"
+DEFAULT_STATE = os.path.expanduser(
+    "~/WorkBuddy/NoriOSNew/Cleaned_Space_Current/"
     "01_runtime/persona/nori_llm_state.json"
 )
 WINDOW_SEC_DEFAULT = 10

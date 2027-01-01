@@ -2641,7 +2641,7 @@ async function toyCommand(e, cmd, args) {
       return true;
     }
     case "fastfetch": {
-      // logo 由 /home/siniplise/文档/SystemSource/icon.png 转成的字符画
+      // logo 由 icon.png 转成的字符画
       const logo = [
         "         :+**+-          -*##+:",
         "        *@@@@@@%:      :%@@@@@@*",

@@ -408,7 +408,7 @@ function save() {
 
 ```sh
 SRC=Cleaned_Space_Current/01_runtime/persona
-BAK=/home/siniplise/WorkBuddy/NoriOSNew/_arch/_tmp_verify/_v44cleanup_probe
+BAK=~/WorkBuddy/NoriOSNew/_arch/_tmp_verify/_v44cleanup_probe
 
 # ① 备份原文件（保留，别删）
 cp -a $SRC/n_llm.js  $SRC/_bak/pre-v44merge-<ts>/
