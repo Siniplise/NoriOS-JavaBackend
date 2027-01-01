@@ -1,5 +1,7 @@
 package net.siniplise.noriosbackend.arcade.turn;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import net.siniplise.noriosbackend.game.GameTurnRequest;
@@ -53,6 +55,8 @@ public class CodenamesTurnPlanner implements TurnPlanner {
 
     static final String PHASE_GAME_OVER = "GAME_OVER";
 
+    static final String PHASE_SUDDEN_DEATH = "SUDDEN_DEATH";
+
     private static final JsonMapper MAPPER = JsonMapper.builder().build();
 
     @Override
@@ -87,6 +91,13 @@ public class CodenamesTurnPlanner implements TurnPlanner {
         if (her.equals(player)) {
             // 两侧同号只有一种可能：帧是脏的。不动比乱动安全。
             return Optional.empty();
+        }
+
+        // ── 突然死亡：引擎不再接受给词/收手，只接受猜格子 ────────────────────
+        // 这条分支必须在 NORMAL 的「给词 / 猜牌」之前：SD 时上一轮早已收尾（turnOpen=false），
+        // 落到下面只会永远 empty，她一张都不翻、SD 卡死等玩家（Q86）。
+        if (phase != null && PHASE_SUDDEN_DEATH.equalsIgnoreCase(phase)) {
+            return planSuddenDeath(gameState, her, ctx);
         }
 
         JsonNode lastTurn = lastTurn(gameState);
@@ -172,6 +183,126 @@ public class CodenamesTurnPlanner implements TurnPlanner {
         }
 
         return Optional.empty();
+    }
+
+    // ── C. 突然死亡：她自主猜牌 ─────────────────────────────────────────
+
+    /**
+     * 突然死亡（SUDDEN_DEATH）阶段她该翻哪张。
+     *
+     * <p>旧 Node 由 {@code sdTick}（nori_game.js:660-758）在 SD 阶段自主出手；Java 侧 rules 模式走
+     * {@code CodenamesEngine.agentCommand}（:1231），llm 模式走本规划器。修复前 plan() 只认
+     * NORMAL 的「给词 / 猜牌」两条路，SD 时上一轮早已收尾（turnOpen=false）⇒ 永远
+     * {@code Optional.empty()}，她一张都不翻，SD 卡死等玩家（Q86）。
+     *
+     * <p>能不能翻与引擎 {@code canGuessInSuddenDeath} 同一判据：key 取<b>对方</b>侧，
+     * {@code key[other(her)]} 里还有未解的 AGENT 目标 ⇒ 她还能翻；一个都没有 ⇒ 不出手
+     * （旧 Node 的 {@code codexRemaining().myLeft == 0} 即此意，nori_game.js:810-820）。
+     */
+    private Optional<GameTurnRequest> planSuddenDeath(JsonNode gameState, String her, TurnContext ctx) {
+        int myLeft = suddenDeathTargets(gameState, other(her));
+        if (myLeft <= 0) {
+            return Optional.empty();
+        }
+        CodenamesPosition position = CodenamesPosition.from(gameState);
+        if (!position.hasOpenCells()) {
+            return Optional.empty();
+        }
+        String directive = ctx.directive() == null ? "" : ctx.directive();
+        return Optional.of(new GameTurnRequest(
+                CARTRIDGE_ID,
+                suddenDeathObservation(gameState, position, her, myLeft),
+                directive,
+                position.suddenDeathLegalOptions(),
+                1,
+                false,
+                null));
+    }
+
+    /** 某侧 key 行里还没解开的 AGENT 数（对齐 {@code CodenamesEngine.remainingAgents}）。 */
+    static int suddenDeathTargets(JsonNode gameState, String side) {
+        if (gameState == null || !gameState.isObject() || side == null) {
+            return 0;
+        }
+        JsonNode key = gameState.get("key");
+        JsonNode cells = gameState.get("cells");
+        if (key == null || !key.isObject() || cells == null || !cells.isArray()) {
+            return 0;
+        }
+        JsonNode row = key.get(side);
+        if (row == null || !row.isArray()) {
+            return 0;
+        }
+        int count = 0;
+        int limit = Math.min(row.size(), cells.size());
+        for (int i = 0; i < limit; i++) {
+            JsonNode mine = row.get(i);
+            if (mine == null || !mine.isString() || !"AGENT".equalsIgnoreCase(mine.asString())) {
+                continue;
+            }
+            JsonNode cell = cells.get(i);
+            JsonNode solvedBy = cell != null && cell.isObject() ? cell.get("solvedBy") : null;
+            if (isNull(solvedBy)) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private static String other(String side) {
+        return "A".equalsIgnoreCase(side) ? "B" : "A";
+    }
+
+    /** 突然死亡阶段给大脑读的局面（仿旧 Node {@code buildCodenamesSdSpec} 的口径）。 */
+    private static String suddenDeathObservation(JsonNode gameState, CodenamesPosition position, String her, int myLeft) {
+        int hisLeft = suddenDeathTargets(gameState, her);
+        List<CodenamesPosition.Cell> open = position.openCells();
+        StringBuilder sb = new StringBuilder();
+        sb.append("森林寻宝进入【突然死亡】：双方都**不能再给提示词**，改成各自直接去猜（照之前给过的提示词推测）。\n");
+        sb.append("规则：猜中一张宝箱 → **你们团队**得分；**踩到浆果或怪兽 → 你们整局直接输**。每一步都是在赌。\n");
+        sb.append("★ 谁还能猜：**你这边还剩宝箱才轮到你翻**；你的份额找齐后就只能说话引导他去找他剩下的。\n");
+        sb.append("★ 现在：**你（Nori）这侧还剩 ").append(myLeft).append(" 个**宝箱；他那边还剩 ").append(hisLeft).append(" 个。\n");
+        sb.append("还没翻开的词（").append(open.size()).append(" 个）：");
+        List<String> words = new ArrayList<>();
+        for (CodenamesPosition.Cell c : open) {
+            words.add(c.text());
+        }
+        sb.append(String.join("、", words)).append("。\n");
+        String clues = recentClues(gameState, her);
+        if (!clues.isEmpty()) {
+            sb.append("之前给过的提示词：").append(clues).append("。\n");
+        }
+        sb.append("**你并不知道哪张能猜中** —— 只能凭提示词和直觉去赌，不许装作知道答案。\n");
+        sb.append("从下面的合法动作里挑一个格子（动作 id 形如 cell:N）。");
+        return sb.toString();
+    }
+
+    /** 最近 8 条给过的提示词（谁给的 + 词 + 个数）。 */
+    private static String recentClues(JsonNode gameState, String her) {
+        JsonNode history = gameState.get("history");
+        if (history == null || !history.isArray() || history.size() == 0) {
+            return "";
+        }
+        List<String> out = new ArrayList<>();
+        int from = Math.max(0, history.size() - 8);
+        for (int i = from; i < history.size(); i++) {
+            JsonNode turn = history.get(i);
+            if (turn == null || !turn.isObject()) {
+                continue;
+            }
+            JsonNode clue = turn.get("clue");
+            if (clue == null || !clue.isObject()) {
+                continue;
+            }
+            String word = text(clue, "word");
+            if (word == null || word.isBlank()) {
+                continue;
+            }
+            String giver = text(turn, "clueGiver");
+            String who = giver != null && her != null && her.equalsIgnoreCase(giver.strip()) ? "你" : "他";
+            out.add(who + "给过「" + word.strip() + "（" + clueCount(clue.get("count")) + " 个）」");
+        }
+        return String.join("；", out);
     }
 
     // ── state 解析 ────────────────────────────────────────────────────

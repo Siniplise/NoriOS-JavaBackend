@@ -1698,3 +1698,23 @@ ssh 主机
 **待真机验证**：真机玩你画我猜，Nori 的猜词是否来自画（而非乱猜）。另：deepseek-chat 看图能力有限，识别不准属模型能力，不属链路。
 
 **备份**：backups/src/main/java/net/siniplise/noriosbackend/persona/game/PersonaGameTurn.java.before-q85-clue-prompt-20270101、backups/src/main/java/net/siniplise/noriosbackend/arcade/turn/LocalGameBrain.java.before-q85-retry-hint-20270101、backups/docs/OPEN_QUESTIONS.md.before-q85-20270101、backups/docs/HANDOFF.md.before-q85-20270101。
+
+
+## Q86 · 森林寻宝突然死亡阶段 Nori 在 llm 模式下永不出手（m09895 审计，已修 2027-01-01）
+
+**现象**：森林寻宝（codenames）双方提示词用完进入 SUDDEN_DEATH（突然死亡）后，轮到 Nori 该猜格子时她不动，只能等玩家一直猜/结束。
+
+**根因**（src/main/java/net/siniplise/noriosbackend/arcade/turn/CodenamesTurnPlanner.java:63-129 原 plan）：llm 模式（默认 nori.arcade.agent=llm）走 planner。原 plan 的 A 段（给提示词）要求 canGiveClue（phase==null 或 NORMAL），B 段（猜牌）要求 turnOpen（history 最后一条 endedBy 为 null）。SUDDEN_DEATH 阶段的常见状态是上轮已收尾（turnOpen=false）且 canGiveClue=false ⇒ 直接落到 "if (!turnOpen) return Optional.empty();" ⇒ planner 永不产命令，runAgentTurns 无动作可发。rules 模式下 CodenamesEngine.agentCommand(:1231-1236) 有 SD 分支所以 rules 不受影响；旧 Node nori_game.js sdTick(:660-758) 由定时器驱动 SD 猜牌（codexRemaining myLeft=key[foe] 未解 AGENT>0 才猜），Java 没有对应实现。
+
+**修复**：
+- src/main/java/net/siniplise/noriosbackend/game/codenames/CodenamesPosition.java：新增 public List<Map<String,Object>> suddenDeathLegalOptions()（只列未解格子 cell:N，不含 end/clue——引擎 SD 阶段拒绝 endTurn/submitClue）。
+- src/main/java/net/siniplise/noriosbackend/arcade/turn/CodenamesTurnPlanner.java：加 PHASE_SUDDEN_DEATH 常量；plan() 在侧别校验后先判 phase，SD 走 planSuddenDeath；新增 planSuddenDeath（suddenDeathTargets(gameState, other(her))<=0 或 !hasOpenCells() → empty，否则 GameTurnRequest(maxActions=1, clueMode=false, legal=suddenDeathLegalOptions())）；新增 suddenDeathTargets（key[side] 行 AGENT 且 cells[i].solvedBy 为 null 计数，对齐 CodenamesEngine.remainingAgents 与旧 Node codexRemaining）、other()、suddenDeathObservation（含「突然死亡/不能再给提示词/你（Nori）这侧还剩 N 个/未翻开词/之前给过的提示词/你并不知道哪张能猜中」，仿旧 Node buildCodenamesSdSpec）、recentClues（history 末 8 条 clue）。
+- toCommand 未改：cell:N 已映射 submitGuess{cell:N}。
+
+**测试**：新建 src/test/java/net/siniplise/noriosbackend/arcade/turn/CodenamesTurnPlannerSuddenDeathTest.java（4 用例：SD 剩余目标时出猜牌请求且 legal 无 end/clue、目标全解时 empty、只剩 1 个目标时 legal 相应收敛、cell:N → submitGuess）。
+
+**验证**：聚焦 ./tools/gtest.sh --offline test --tests ...CodenamesTurnPlannerSuddenDeathTest --tests ...CodenamesTurnPlannerTest → 19 tests BUILD SUCCESSFUL；全量 ./tools/gtest.sh --offline test → tests 939 / failures 0 / errors 0 / skipped 48，BUILD SUCCESSFUL（build/tmp/full-test-q86.log，EXIT=0）；4183 重启 bootRun pid 312856，/ 200。
+
+**待真机验证**：森林寻宝打到突然死亡，Nori 会自己猜格子（她侧还剩目标时），不再卡住。
+
+**备份**：backups/src/main/java/net/siniplise/noriosbackend/arcade/turn/CodenamesTurnPlanner.java.before-q86-sd-20270101、backups/src/main/java/net/siniplise/noriosbackend/game/codenames/CodenamesPosition.java.before-q86-sd-20270101、backups/docs/OPEN_QUESTIONS.md.before-q86-20270101、backups/docs/HANDOFF.md.before-q86-20270101。

@@ -1376,3 +1376,10 @@ node tools/cdp-net-fail.js 4183 15
 - 修复：PersonaGameTurn GAME_TURN_PROMPT 规则 9 补 pictionary clue 例外、规则 10 改「图片形式附图」；LocalGameBrain.RETRY_HINT 追加 clue 提醒。
 - 验证：全量 935/0/0/48 skipped（build/tmp/full-test-q85.log）；4183 重启 pid 204050；pictionary_probe 她能真实 submitGuess（重问后带 clue）。
 - 备份：backups/.../PersonaGameTurn.java.before-q85-clue-prompt-20270101、LocalGameBrain.java.before-q85-retry-hint-20270101、backups/docs/*.before-q85-20270101。
+
+## 2027-01-01 · Q86 森林寻宝突然死亡 Nori 在 llm 模式下永不出手
+
+- 根因：CodenamesTurnPlanner.plan 的猜牌段要求 turnOpen，SD 阶段上轮已收尾且 canGiveClue=false ⇒ 永远 empty；旧 Node 由 sdTick 定时驱动。
+- 修复：CodenamesPosition.suddenDeathLegalOptions() + CodenamesTurnPlanner PHASE_SUDDEN_DEATH 分支 / planSuddenDeath / suddenDeathTargets / suddenDeathObservation；新测试 CodenamesTurnPlannerSuddenDeathTest（4 用例）。
+- 验证：聚焦 19 tests BUILD SUCCESSFUL；全量 939/0/0/48 skipped（build/tmp/full-test-q86.log）；4183 重启 pid 312856，/ 200；待真机验证。
+- 备份：backups/.../CodenamesTurnPlanner.java.before-q86-sd-20270101、CodenamesPosition.java.before-q86-sd-20270101、backups/docs/*.before-q86-20270101。

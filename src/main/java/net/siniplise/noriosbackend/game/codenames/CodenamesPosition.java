@@ -173,6 +173,24 @@ public final class CodenamesPosition {
     }
 
     /**
+     * 突然死亡阶段的合法动作：**只有未翻开的格子**。
+     *
+     * <p>SD 阶段引擎的 {@code endTurn} 与给词都会被直接拒（{@code CodenamesEngine#endTurn}
+     * 抛 "Cannot end turn in sudden death"、给词只认 NORMAL），所以这里不能沿用
+     * {@link #legalOptions()} 把 end/clue 也列进去 —— 她一旦选中，整步就会被当成非法命令抛回来。
+     */
+    public List<Map<String, Object>> suddenDeathLegalOptions() {
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (Cell c : openCells()) {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("id", "cell:" + c.index());
+            item.put("desc", c.text());
+            out.add(item);
+        }
+        return out;
+    }
+
+    /**
      * 拼给大脑的局面描述。
      *
      * <p><b>为什么把「宁可少猜」讲这么长</b>：翻到怪兽是**整局输**，而模型的默认倾向是
