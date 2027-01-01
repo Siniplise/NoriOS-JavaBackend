@@ -1427,3 +1427,12 @@ node tools/cdp-net-fail.js 4183 15
 - 验证：聚焦 18 过；全量 954 tests / 0 failures / 0 errors / 48 skipped（build/tmp/full-test-q92.log）；4183 重启 HTTP 200；待真机验证象棋非法走法不再报错。
 - 备份：backups/.../ChessTurnPlanner.java.before-q92-legal-move-20270101、ChessTurnPlannerTest.java 同、backups/docs/*.before-q92-20270101。
 
+## 2027-01-01 · Q93 蛋糕对决质疑后无翻牌动画（fence 提前广播抢在 pre-present 登记前）
+
+- 现象：质疑横幅看得到，但牌直接收回、结果直接显示，界面锁住要 F5 才恢复；双方质疑都不翻牌。
+- 根因：后端 dispatch 后立刻广播 visibility_fence_advanced，前端 view 过渡在 CakeDuelController 的 prePresentedByVersion 登记（offHeadTransition 播完前奏后）之前就触发，取不到等待项直接 syncState，翻牌前奏无牌可翻；随后 head 队列的 1s/3s/10s 节奏让界面像锁住。
+- 修复：LocalArcadeWebSocket 玩家提交分支与她的自动回合分支，对 hasEvent(transition,"challenge_made") 的提交不提前广播 fence，由客户端播完前奏后自己 advance_visibility_fence；质疑揭示后设 revealHoldUntil = now + AFTER_REVEAL_MS。普通提交（开局等）仍立即广播。
+- 测试：新 LocalArcadeWebSocketChallengeFenceTest 3 用例（质疑不提前广播+随后 handleFence 才广播、开局仍广播、hasEvent 两种形状）。
+- 验证：聚焦 3/0（build/tmp/q93-focused-test.log）；全量 957 tests / 0 failures / 0 errors / 48 skipped，BUILD SUCCESSFUL in 54s（build/tmp/full-test-q93.log）；4183 重启 HTTP 200；待真机验证质疑翻牌。
+- 备份：backups/.../LocalArcadeWebSocket.java.before-q93-challenge-fence-20270101、backups/docs/*.before-q93-20270101。
+

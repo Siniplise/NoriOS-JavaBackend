@@ -2307,10 +2307,16 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
             // 这一轮（他这一步 + 她随后的几步）的事件按顺序收进 collected，最后合成一份战报。
             if (commit.committed()) {
                 broadcast(transitionMessage(cartridgeId, commit));
-                broadcast(fenceMessage(cartridgeId, runtime));
+                // 质疑揭示（Q93）：fence 交给前端的 head 过渡来推 —— CakeDuelController 要等
+                // 横幅/暂停/翻牌前奏播完才发 advance_visibility_fence；这里提前广播 fence 会让
+                // 视图过渡在 prePresentedByVersion 登记前直接同步到新 state，牌被收回、翻牌无牌可翻。
+                boolean challengeReveal = hasEvent(commit.transition(), "challenge_made");
+                if (!challengeReveal) {
+                    broadcast(fenceMessage(cartridgeId, runtime));
+                }
                 copyEvents(commit.transition(), collected);
                 // 质疑揭示：玩家自己发起的质疑也要让前端把翻牌动画播完（Q74）
-                if (hasEvent(commit.transition(), "challenge_made")) {
+                if (challengeReveal) {
                     revealHoldUntil = System.currentTimeMillis() + ArcadePacer.AFTER_REVEAL_MS;
                 }
             }
@@ -3162,7 +3168,11 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
                     }
                 }
                 broadcast(transitionMessage(cartridgeId, commit));
-                broadcast(fenceMessage(cartridgeId, runtime));
+                // 质疑揭示（Q93）：同玩家里，fence 由前端 head 过渡播完后自己推。
+                boolean challenged = hasEvent(commit.transition(), "challenge_made");
+                if (!challenged) {
+                    broadcast(fenceMessage(cartridgeId, runtime));
+                }
                 copyEvents(commit.transition(), collected);
 
                 // 节奏闸门（Q74）：质疑揭示后静默等前端动画播完；其余步间一条一条发
@@ -3170,7 +3180,6 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
                     // 新一轮开始了：思考时间从这一刻重新算（否则 thinkMs 早已被上一轮耗完）
                     turnStart = System.currentTimeMillis();
                 }
-                boolean challenged = hasEvent(commit.transition(), "challenge_made");
                 if (challenged) {
                     revealHoldUntil = System.currentTimeMillis() + ArcadePacer.AFTER_REVEAL_MS;
                 }

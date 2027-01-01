@@ -1840,3 +1840,22 @@ ssh 主机
 
 **备份**：backups/src/main/java/net/siniplise/noriosbackend/arcade/turn/ChessTurnPlanner.java.before-q92-legal-move-20270101、backups/src/test/java/net/siniplise/noriosbackend/arcade/turn/ChessTurnPlannerTest.java.before-q92-legal-move-20270101、backups/docs/OPEN_QUESTIONS.md.before-q92-20270101、backups/docs/HANDOFF.md.before-q92-20270101。
 
+## Q93 · 蛋糕对决质疑后没有翻牌动画，牌被直接收回、界面锁住要 F5（用户 m11187 / m11442，已修 2027-01-01）
+
+**现象**（用户现场卡片 question-24 答复）：质疑发生时「质疑」横幅看得到；被质疑的牌「直接收回，直接显示质疑结果，然后会触发锁，前端状态不及时更新，需要 F5 后正常下一轮」；我质疑她、她质疑我两种都不翻牌。
+
+**根因**：前端蛋糕对决的 head 过渡与 view 过渡之间有竞态。CakeDuelController（frontend/assets/NormalApp-Cn6agT0F.js）的 offHeadTransition 要播完 pre-present（质疑横幅、1s 暂停、翻牌前奏）才把等待项登记进 prePresentedByVersion 并自己发 advance_visibility_fence；而 offViewTransition 是 `await (this.prePresentedByVersion.get(i) ?? Promise.resolve(YNe))` —— 取不到等待项就立即 syncState 到新 state。后端 LocalArcadeWebSocket 在 dispatch 后（玩家提交 2308-2316、她的自动回合 3164-3176）紧跟着就广播 visibility_fence_advanced，把前端 visibleVersion 直接推到新版本，于是 view 过渡在等待项登记之前就触发：牌被收回、结果直接显示、翻牌那一帧无牌可翻，之后 head 队列继续播 1s / 3s / 10s watchdog，界面像被锁住，必须 F5 才恢复。
+
+**修复**（src/main/java/net/siniplise/noriosbackend/arcade/LocalArcadeWebSocket.java）：对「含 challenge_made 事件的提交」不提前广播 fence，让客户端按原设计在 head 前奏播完后自己发 advance_visibility_fence（handleFence 收到后再广播 fence，此时 prePresentedByVersion 已有等待项）。判据用已有的 package 可见 `hasEvent(commit.transition(), "challenge_made")`（兼容 {type:...} 与 {type:"engine", event:{...}} 两种事件形状）。两处改动：
+- 玩家提交分支：`boolean challengeReveal = hasEvent(commit.transition(), "challenge_made"); if (!challengeReveal) broadcast(fenceMessage(cartridgeId, runtime));`，并在质疑揭示后设 `revealHoldUntil = now + ArcadePacer.AFTER_REVEAL_MS`。
+- 她的自动回合分支：同样在 copyEvents 前算 challenged，非质疑才广播 fence（删掉原来重复的声明）。
+普通提交（含开局 startGame、其它动作）仍立即广播 fence，行为不变。中途刷新页面时 snapshot 的 visibleVersion 已是新版本，直接显示新状态（可接受）。
+
+**测试**（新测试 src/test/java/net/siniplise/noriosbackend/arcade/LocalArcadeWebSocketChallengeFenceTest.java，3 用例）：challengeRevealDoesNotAdvanceFenceEarly（摆出「她宣称 wizard 实际三张 soldier」→ 玩家质疑 → ack committed headVersion 2、transition 有 challenge_made、广播列表 0 条 visibility_fence_advanced、runtime.visibleVersion()==2；再 handleFence(version 2) → ack + 广播出 fence）、ordinaryCommitStillBroadcastsFenceImmediately（startGame 后 fence 广播 1 条）、hasEventRecognizesBothShapes。
+
+**验证**：聚焦 3 tests / 0 failures（build/tmp/q93-focused-test.log）；全量 ./tools/gtest.sh --offline test → 957 tests / 0 failures / 0 errors / 48 skipped，BUILD SUCCESSFUL in 54s（build/tmp/full-test-q93.log）；4183 重启后 GET / HTTP 200。
+
+**待真机验证**：蛋糕对决里玩家质疑她 / 她质疑玩家，都应先播横幅、翻牌动画，再出结果，可正常进入下一轮，无需 F5。
+
+**备份**：backups/src/main/java/net/siniplise/noriosbackend/arcade/LocalArcadeWebSocket.java.before-q93-challenge-fence-20270101、backups/docs/OPEN_QUESTIONS.md.before-q93-20270101、backups/docs/HANDOFF.md.before-q93-20270101。
+
