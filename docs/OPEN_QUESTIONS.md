@@ -1597,3 +1597,30 @@ ssh 主机
 **待真机验证**：游戏内浏览器打开领奖表单提交 → /verify 核验页约 0.9s 后跳到 B 站视频新标签、视频开始播放、标题「你 被 骗 了」。
 
 **备份**：backups/src/main/java/net/siniplise/noriosbackend/content/ArtifactStore.java.before-egg-20270101、backups/src/main/java/net/siniplise/noriosbackend/gateway/LocalStaticHandler.java.before-egg-20270101、backups/src/test/java/net/siniplise/noriosbackend/content/ArtifactStoreTest.java.before-egg-20270101、backups/src/test/java/net/siniplise/noriosbackend/arcade/LocalArcadeWebSocketArtifactsTest.java.before-egg-20270101、backups/docs/OPEN_QUESTIONS.md.before-egg-20270101、backups/docs/HANDOFF.md.before-egg-20270101。
+
+
+---
+
+## Q82 · 第一封邮件《【安全通告】弗图姆服务端口检测到未授权 AI 实例》缺一次通知（已修 2027-01-01）
+
+**诉求**：用户 m09186「第一封邮件添加延迟,让boot进入游戏后,能触发一次通知,通知音频是/home/siniplise/WorkBuddy/NoriOS-JavaBackend/frontend/audio/sfx/notification_06-8b37cf.m4a」；m09202「现在缺这第一个通知」；用户确认第一封 = 弗图姆安全的那一封（\`mail.advisory\`）。
+
+**根因（机制）**：
+- \`mail.advisory\` 原在 \`LocalArcadeWebSocket.STATIC_MAIL\` 里开局即静默可见（四封之一）。前端邮件通知组件（\`frontend/assets/NormalApp-Cn6agT0F.js\` @2465425 \`Jje()\`）里的 \`Nx\` 观察器（@1255491）在初始 artifacts 加载完成时把当前 mail id 集合记为基线、新 id 才触发通知 ⇒ 这第一封永远不弹通知。
+- 通知音：\`comms-notify-toast-in\` / \`comms-notify-deferred-flush\` → \`/audio/sfx/notification_06-8b37cf.m4a\`（gain 0.9/1）；\`comms-mail-arrival\` → \`notification_14-8b3a0e.m4a\`。
+- 演出期间（ColdOpen，\`At.active=true\`）通知进 deferred 不播音；演出结束 release（true→false）时 \`flushDeferred\` → \`tje()\` → \`notification_06\`。
+
+**修复**：
+- \`src/main/java/net/siniplise/noriosbackend/arcade/LocalArcadeWebSocket.java\`：\`STATIC_MAIL\` 只留三封（\`mail.acq_strategic\`、\`mail.researcher_decline\`、\`mail.journalist_apology\`）；\`mail.advisory\` 改走原有 \`<id>.unlocked\` 判定。
+- \`src/main/java/net/siniplise/noriosbackend/story/StoryBeats.java\`：TABLE 第一条新增
+  \`Beat.of("mail.advisory.unlocked", "session.ready", 5000, "冷开场后 5s ⇒ 第一封邮件《【安全通告】弗图姆服务端口检测到未授权 AI 实例》（通知在演出期间压住，进入游戏后以 notification_06 放出）", f -> f.has("session.ready"))\`
+  —— 冷开场（\`session.ready\`，LocalArcadeWebSocket.java:456 每次进入世界都会发）后 5s 到达，演出期间通知 defer，\`boot.completed\` 进入游戏后 flush 播 \`notification_06\`。
+- 老存档：\`session.ready\` 已有旧时间戳（或 \`factAt\` 无记录按“刚到”处理）⇒ 进入世界时规则立即满足，仍能收到这封信（音为 \`comms-mail-arrival\` / notification_14）。
+
+**测试**：\`StoryBeatsTest.tableIsSane\` 22→23 条 / 21→22 个 fact；新增 \`firstAdvisoryMailWaitsAfterSessionReady\`（3s 不发、6s 发 \`mail.advisory.unlocked\`）；\`LocalArcadeWebSocketCommandTest.mailOnlyStaticVisibleByDefault\` 初始断言改三封 + \`mail.advisory.unlocked\` 后出现 \`mail.advisory\`；\`LocalArcadeWebSocketArtifactsTest.wsWithPack\` 的 resetFacts 补 \`mail.advisory.unlocked\`。
+
+**验证**：全量 \`./tools/gtest.sh --offline test\` → build/tmp/full-test-q82.log BUILD SUCCESSFUL EXIT=0，tests 935 / failures 0 / errors 0 / skipped 48（count_tests.py）。4183 已重启。
+
+**待真机验证**：新号/新世界：冷开场演出结束后收到弗图姆安全通告通知（音 notification_06）；收件箱里这封信从“开局就在”变为进入游戏后到达；老存档仍能读到该信。
+
+**备份**：backups/src/main/java/net/siniplise/noriosbackend/story/StoryBeats.java.before-q82-20270101、backups/src/main/java/net/siniplise/noriosbackend/arcade/LocalArcadeWebSocket.java.before-q82-20270101、backups/src/test/java/net/siniplise/noriosbackend/arcade/LocalArcadeWebSocketCommandTest.java.before-q82-20270101、backups/src/test/java/net/siniplise/noriosbackend/story/StoryBeatsTest.java.before-q82-20270101、backups/src/test/java/net/siniplise/noriosbackend/arcade/LocalArcadeWebSocketArtifactsTest.java.before-q82-20270101、backups/docs/OPEN_QUESTIONS.md.before-q82-20270101、backups/docs/HANDOFF.md.before-q82-20270101。

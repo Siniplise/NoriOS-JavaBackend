@@ -88,6 +88,13 @@ public final class StoryBeats {
      * 不是"随便等一会儿"——等短了会抢在客户端动画之前，等长了玩家会以为卡住。
      */
     public static final List<Beat> TABLE = List.of(
+            // 第一封邮件《【安全通告】弗图姆服务端口检测到未授权 AI 实例》：冷开场（session.ready）
+            // 后 5 秒到达。此时演出（ColdOpen）还压着通知（At.active=true），通知进 deferred；
+            // 演出结束（boot.completed）进入游戏那一刻才 flush，播放 notification_06（用户 m09186/m09202）。
+            Beat.of("mail.advisory.unlocked", "session.ready", 5000,
+                    "冷开场后 5s ⇒ 第一封邮件《【安全通告】弗图姆服务端口检测到未授权 AI 实例》（通知在演出期间压住，进入游戏后以 notification_06 放出）",
+                    f -> f.has("session.ready")),
+
             // 算力开启（compute.initialized，或 idle.maxCompute ≥ 1）⇒ 第一封求助邮件。
             // 这封是**动作触发**不是定时：没开算力就解锁，邮箱里会躺着不该出现的信（用户 2026-09-27 报过）。
             Beat.when("mail.help.unlocked", "算力已开启 ⇒ 第一封求助邮件《请帮帮我》",

@@ -52,10 +52,22 @@ class StoryBeatsTest {
             }
             distinct.add(b.fact());
         }
-        // corrupt.armed 有两条（主路 + 兜底），所以 22 条规则覆盖 21 个 fact
-        // （2026-12-31 Q67 新增 mail.cap_hint.unlocked 规则）
-        assertThat(StoryBeats.TABLE).hasSize(22);
-        assertThat(distinct).hasSize(21);
+        // corrupt.armed 有两条（主路 + 兜底），所以 23 条规则覆盖 22 个 fact
+        // （2026-12-31 Q67 新增 mail.cap_hint.unlocked 规则；2027-01-01 Q82 新增 mail.advisory.unlocked 规则）
+        assertThat(StoryBeats.TABLE).hasSize(23);
+        assertThat(distinct).hasSize(22);
+    }
+
+    @Test
+    @DisplayName("Q82：第一封《【安全通告】…》在冷开场（session.ready）后 5s 才放")
+    void firstAdvisoryMailWaitsAfterSessionReady() {
+        facts.facts.add("session.ready");
+        // srcAt = 1000，now = 3000 ⇒ 才过 2s，不够 5s
+        assertThat(beats.tick(facts, this::srcAt, 3_000L)).isEmpty();
+        // now = 6000 ⇒ 过 5s，放行
+        assertThat(beats.tick(facts, this::srcAt, 6_000L))
+                .extracting(StoryBeats.Fired::fact)
+                .containsExactly("mail.advisory.unlocked");
     }
 
     @Test

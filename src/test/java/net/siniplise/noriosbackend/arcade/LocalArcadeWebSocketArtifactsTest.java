@@ -72,9 +72,9 @@ class LocalArcadeWebSocketArtifactsTest {
     private static LocalArcadeWebSocket wsWithPack(Path pack) {
         LocalArcadeWebSocket ws = new LocalArcadeWebSocket();
         ws.attachArtifacts(new net.siniplise.noriosbackend.content.WorldPack(pack));
-        // 这个包的 mail.quiet 不是开局静态四封、signal 线程也要登录才给：
-        // 测试关心的是「正文不被丢」，所以显式把两条事实置上。
-        ws.resetFacts(java.util.Set.of("mail.quiet.unlocked", "signal_daniel.unlocked"));
+        // 这个包的邮件都不在开局静态三封里（Q82 起 mail.advisory 也要 mail.advisory.unlocked）、
+        // signal 线程也要登录才给：测试关心的是「正文不被丢」，所以显式把这些事实置上。
+        ws.resetFacts(java.util.Set.of("mail.advisory.unlocked", "mail.quiet.unlocked", "signal_daniel.unlocked"));
         return ws;
     }
 

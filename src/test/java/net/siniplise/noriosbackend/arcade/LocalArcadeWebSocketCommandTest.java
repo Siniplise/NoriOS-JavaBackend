@@ -140,15 +140,16 @@ class LocalArcadeWebSocketCommandTest {
     }
 
     @Test
-    @DisplayName("邮件初始只给静态四封：其余等 <id>.unlocked")
+    @DisplayName("邮件初始只给静态三封；第一封安全通告等 mail.advisory.unlocked，其余等 <id>.unlocked")
     void mailOnlyStaticVisibleByDefault(@TempDir Path dir) throws Exception {
         LocalArcadeWebSocket ws = wsWithMailPack(dir);
 
         assertThat(artifactIds(ws, "mail"))
-                .containsExactlyInAnyOrder("mail.advisory", "mail.researcher_decline",
+                .containsExactlyInAnyOrder("mail.researcher_decline",
                         "mail.acq_strategic", "mail.journalist_apology");
 
-        ws.resetFacts(java.util.Set.of("mail.help.unlocked"));
+        // Q82：第一封《【安全通告】…》不再开局静默可见，要等 StoryBeats 发的 unlocked
+        ws.resetFacts(java.util.Set.of("mail.advisory.unlocked", "mail.help.unlocked"));
         assertThat(artifactIds(ws, "mail"))
                 .containsExactlyInAnyOrder("mail.advisory", "mail.researcher_decline",
                         "mail.acq_strategic", "mail.journalist_apology", "mail.help");

@@ -1343,3 +1343,13 @@ node tools/cdp-net-fail.js 4183 15
 - 限制：页面 sandbox 无 allowfullscreen，只能铺满内容区，非真全屏。
 - 验证：IDEA build isSuccess / problems []；全量 934/0/0（48 skipped，build/tmp/full-test-egg2.log）；4183 重启（pid 1426308），视频 HEAD 200 / Range 206 校验通过。
 - 备份：backups/*.before-egg-20270101（ArtifactStore、LocalStaticHandler、两个测试、docs 两份）。
+
+
+## 2027-01-01 · Q82 第一封邮件《【安全通告】…》延迟到冷开场后 5s，进游戏才播一次通知
+
+- 用户 m09186/m09202：第一封邮件加延迟，让 boot 进入游戏后触发一次通知（音 notification_06-8b37cf.m4a）；缺这第一个通知。
+- 根因：mail.advisory 原在 STATIC_MAIL 开局静默可见，前端 Nx 基线把它吞掉永不弹通知。
+- 修复：LocalArcadeWebSocket.STATIC_MAIL 只留三封；StoryBeats.TABLE 第一条加 Beat.of("mail.advisory.unlocked", "session.ready", 5000, …, f -> f.has("session.ready"))；冷开场期间通知 defer，boot.completed 进入游戏后 flush 播 notification_06。
+- 测试：StoryBeatsTest 23 条/22 fact + firstAdvisoryMailWaitsAfterSessionReady；CommandTest 断言改三封 + unlocked；ArtifactsTest wsWithPack resetFacts 补 mail.advisory.unlocked。
+- 验证：全量 ./tools/gtest.sh --offline test → tests 935 / failures 0 / errors 0 / skipped 48（build/tmp/full-test-q82.log EXIT=0）；4183 已重启。
+- 备份：backups/*.before-q82-20270101。

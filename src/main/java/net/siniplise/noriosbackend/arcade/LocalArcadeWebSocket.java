@@ -924,8 +924,9 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
      * 工件可见性（照 Node 版 `nori_proxy.js` 的 `visibleArtifact` 语义）。
      *
      * <ul>
-     *   <li><b>mail</b>：{@link #STATIC_MAIL} 四封直接可见；其余只认 `<id>.unlocked`，
-     *       不按时间轴 —— 否则开局就会看见通关邮件。</li>
+     *   <li><b>mail</b>：{@link #STATIC_MAIL} 其余三封直接可见；第一封安全通告
+     *       （`mail.advisory`）由 StoryBeats 在 `session.ready` 后 5s 发 `mail.advisory.unlocked`
+     *       （Q82），之后同样只认 `<id>.unlocked`，不按时间轴 —— 否则开局就会看见通关邮件。</li>
      *   <li><b>signal_thread / signal_message</b>：没登录（{@code signal_daniel.unlocked}）
      *       一件都不给（开局是红点不是数字）；登录批次内的立刻可见；丹尼尔死信
      *       认 {@code daniel.deadman.delivered}。</li>
@@ -1446,12 +1447,16 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
     private static final String SIGNAL_UNLOCKED_FACT = "signal_daniel.unlocked";
 
     /**
-     * 开局不收件闸门的邮件：这四封官方从第一天就躺在收件箱里（Node 版 `STATIC_MAIL`）。
+     * 开局不收件闸门的邮件：这三封官方从第一天就躺在收件箱里（Node 版 `STATIC_MAIL`）。
+     * 第一封《【安全通告】弗图姆服务端口检测到未授权 AI 实例》（`mail.advisory`）已移出：
+     * 它原来开局即静默可见，前端基线把它吞掉、永远不弹通知；现在改由 StoryBeats 在
+     * `session.ready` 后 5s 发 `mail.advisory.unlocked`，让冷开场演出期间到达、进入游戏后
+     * 以 notification_06 播一次（Q82，用户 m09186/m09202）。
      * 其余邮件一律只认 `<id>.unlocked` 事实 —— 按 `surfacedAt` 时间轴放行会让通关邮件
      * 在开局就漏进来（Node 版 2026-09-25/27 已经踩过两次）。
      */
     private static final java.util.Set<String> STATIC_MAIL = java.util.Set.of(
-            "mail.advisory", "mail.acq_strategic", "mail.researcher_decline", "mail.journalist_apology");
+            "mail.acq_strategic", "mail.researcher_decline", "mail.journalist_apology");
 
     /**
      * 被锁的文件 → 解锁它的事实（Node 版 `LOCKED_FILE`）。
