@@ -164,6 +164,8 @@ class ChessTurnPlannerTest {
     @Test
     @DisplayName("actions=[\"e2e4\"] ⇒ move 指令（from/to 是格名，不升变不带 promotion）")
     void toCommandMove() {
+        // Q92：先 plan 一份局面（玩家执黑 ⇒ 轮到白方＝她，e2e4 合法）
+        assertThat(planner.plan(TurnContext.of(state(START, "black")))).isPresent();
         var cmd = planner.toCommand(reply("[\"e2e4\"]"));
 
         assertThat(cmd).isPresent();
@@ -177,6 +179,9 @@ class ChessTurnPlannerTest {
     @Test
     @DisplayName("升变动作 e7e8q ⇒ 带上 promotion=q")
     void toCommandPromotion() {
+        // 白兵 e7、黑王 a8：e7e8q 是合法升变；少了最后一位字母（e7e8）不算合法 id
+        assertThat(planner.plan(TurnContext.of(state("k7/4P3/8/8/8/8/8/4K3 w - - 0 1", "black"))))
+                .isPresent();
         var cmd = planner.toCommand(reply("[\"e7e8q\"]"));
 
         assertThat(cmd).isPresent();
@@ -199,11 +204,51 @@ class ChessTurnPlannerTest {
     @Test
     @DisplayName("多个动作取第一个合法形状（象棋一次只走一步）")
     void toCommandTakesFirstUsable() {
+        assertThat(planner.plan(TurnContext.of(state(START, "black")))).isPresent();
         var cmd = planner.toCommand(reply("[\"nonsense\",\"g1f3\",\"e7e5\"]"));
 
         assertThat(cmd).isPresent();
         assertThat(cmd.get().get("from").asString()).isEqualTo("g1");
         assertThat(cmd.get().get("to").asString()).isEqualTo("f3");
+    }
+
+    // ── Q92：盘上合法性 ───────────────────────────────────────────────
+
+    @Test
+    @DisplayName("Q92：形状合法但盘上走不了（她执黑却给白兵的 e2e4）⇒ 跳过，取下一个合法走法")
+    void illegalMoveIsSkipped() {
+        // AFTER_E4 轮到黑方，玩家执白 ⇒ 轮到她
+        assertThat(planner.plan(TurnContext.of(state(AFTER_E4, "white")))).isPresent();
+
+        assertThat(planner.toCommand(reply("[\"e2e4\"]")))
+                .as("e2e4 形状合法，但黑方走不了").isEmpty();
+
+        var cmd = planner.toCommand(reply("[\"e2e4\",\"e7e5\"]"));
+        assertThat(cmd).isPresent();
+        assertThat(cmd.get().get("from").asString()).isEqualTo("e7");
+        assertThat(cmd.get().get("to").asString()).isEqualTo("e5");
+    }
+
+    @Test
+    @DisplayName("Q92：升变少了字母（e7e8）不算合法 id，只有 e7e8q 放行")
+    void promotionNeedsLetter() {
+        assertThat(planner.plan(TurnContext.of(state("k7/4P3/8/8/8/8/8/4K3 w - - 0 1", "black"))))
+                .isPresent();
+        assertThat(planner.toCommand(reply("[\"e7e8\"]"))).isEmpty();
+        assertThat(planner.toCommand(reply("[\"e7e8q\"]"))).isPresent();
+    }
+
+    @Test
+    @DisplayName("Q92：没 plan 过不放行；plan 判「轮不到她」会清掉旧快照")
+    void withoutPlanOrAfterStalePlan() {
+        assertThat(planner.toCommand(reply("[\"e2e4\"]")))
+                .as("没 plan 过 ⇒ 没局面可校验 ⇒ 不发").isEmpty();
+
+        // plan 拿到黑方回合（她）的快照，再 plan 一次玩家回合（轮不到她 ⇒ 清空）
+        assertThat(planner.plan(TurnContext.of(state(AFTER_E4, "white")))).isPresent();
+        assertThat(planner.plan(TurnContext.of(state(START, "white")))).isEmpty();
+        assertThat(planner.toCommand(reply("[\"e7e5\"]")))
+                .as("旧快照已清 ⇒ 不放行").isEmpty();
     }
 
     // ── 注册 ──────────────────────────────────────────────────────────

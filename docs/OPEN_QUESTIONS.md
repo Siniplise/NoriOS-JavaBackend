@@ -1816,3 +1816,27 @@ ssh 主机
 **待真机验证**：国际象棋她吃子时出现超限手势提示（以及森林寻宝踩浆果、蛋糕对决 wolfy 台词/game_ended）；四枚集齐后 gestures_complete 生效；换局时存档与台词重置正常、无重复注入/重复存档（观察日志与事实列表）。
 
 **备份**：backups/src/main/java/net/siniplise/noriosbackend/arcade/LocalArcadeWebSocket.java.before-q91-downstream-observe-20270101、backups/docs/OPEN_QUESTIONS.md.before-q91-20270101、backups/docs/HANDOFF.md.before-q91-20270101。
+
+## Q92 · 象棋 llm 模式下她给出「形状合法但盘上非法」的走法 → 引擎拒 → 前端报错卡局（m09895 审计，已修 2027-01-01）
+
+**现象**：国际象棋（chess）在 llm 模式下，若大脑给出格式正确、但按当前盘面走不了的走法（例如她执黑却给白兵的 e2e4、被挡住的兵、升变少写字母），ChessEngine 抛 CommandRejected；runAgentTurns 里 llm 模式不做 rules 兜底，直接 throw ArcadeAgentException → 上层 broadcast agentErrorFrame：前端弹出错误，且这一盘停在她的回合（玩家不动作就无法继续）。
+
+**对照旧 Node**（/home/siniplise/WorkBuddy/NoriOSNew/Cleaned_Space_Current/90_scratch/js/nori_game.js:917-960 kickChess）：大脑失败/非法时用 pickFallback + pickChessFallback 在「合法集」里挑一个兜底走法，注释写明「否则这盘棋就永远停在她的回合」。
+
+**根因**：ChessTurnPlanner.toCommand 只拿到 reply、没有局面（原注释也承认不校验盘上合法性），只做形状校验（moveCommand 接受 length 4/5、升变字母 q/r/b/n、from != to）。合法集其实在 ChessPosition（game/chess/ChessPosition.java:137-149 parseId）里，planner 的 plan() 早已解析出它。
+
+**修复**（src/main/java/net/siniplise/noriosbackend/arcade/turn/ChessTurnPlanner.java）：
+- 新增 `private volatile ChessPosition lastPosition;`；plan() 开头清空，确认轮到她后用 `lastPosition = pos` 记住当前局面快照（与 CakeduelTurnPlanner 的 lastPosition 做法一致）。
+- toCommand() 先取快照，无快照直接 Optional.empty()；对每个形状合法的 uci 再用 `pos.parseId(uci)` 对照合法集（parseId 返回空即盘上非法，LOG.debug 跳过），取第一个两边都合法的。
+- 结果：大脑给了非法走法时 toCommand 返回空，LocalGameBrain 原有的「带 RETRY_HINT 重问一次」生效（它本来就有），仍拿不到合法动作才抛错；不再让非法走法打到引擎上。
+
+**测试**（src/test/java/net/siniplise/noriosbackend/arcade/turn/ChessTurnPlannerTest.java）：
+- 原 toCommandMove / toCommandPromotion / toCommandTakesFirstUsable 补上先 plan（现在 toCommand 依赖局面快照）。
+- 新用例 illegalMoveIsSkipped（AFTER_E4 下 e2e4 空、e2e4+e7e5 取 e7e5）、promotionNeedsLetter（e7e8 空、e7e8q 有）、withoutPlanOrAfterStalePlan（没 plan 空；plan 过她的回合再 plan 玩家回合后快照被清、不放行）。
+
+**验证**：聚焦 ChessTurnPlannerTest 18 tests / 0 failures（build/tmp/q92-focus.log）；全量 ./tools/gtest.sh --offline test → 954 tests / 0 failures / 0 errors / 48 skipped，BUILD SUCCESSFUL in 51s（build/tmp/full-test-q92.log）；4183 重启后 GET / → HTTP 200。
+
+**待真机验证**：开局与中盘让大脑走合法/非法走法（可让 LLM 故意给错），确认她不再触发前端错误、能重问后落到合法走法；棋局正常推进。
+
+**备份**：backups/src/main/java/net/siniplise/noriosbackend/arcade/turn/ChessTurnPlanner.java.before-q92-legal-move-20270101、backups/src/test/java/net/siniplise/noriosbackend/arcade/turn/ChessTurnPlannerTest.java.before-q92-legal-move-20270101、backups/docs/OPEN_QUESTIONS.md.before-q92-20270101、backups/docs/HANDOFF.md.before-q92-20270101。
+

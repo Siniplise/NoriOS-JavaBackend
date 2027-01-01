@@ -49,6 +49,19 @@ public class ChessTurnPlanner implements TurnPlanner {
      */
     private static final JsonMapper MAPPER = JsonMapper.builder().build();
 
+    /**
+     * 上一次 {@link #plan} 用的局面（Q92）。
+     *
+     * <p>为什么需要：{@link #toCommand} 只拿得到 reply，没有局面；而大脑给的
+     * {@code e2e5} 这类 id 形状合法、盘上却走不了。不按真实局面校验就一路送到
+     * dispatch，引擎抛 {@code Illegal move}，llm 模式下变成前端报错、这盘棋停在她的回合。
+     *
+     * <p>同一回合里 {@code plan → 问大脑 → toCommand} 共用这一份快照；
+     * {@code volatile} 因为 {@code toCommand} 跑在 reactor 的回调线程上。
+     * 与 {@link CakeduelTurnPlanner#lastPosition} 同一个做法。
+     */
+    private volatile ChessPosition lastPosition;
+
     @Override
     public String cartridgeId() {
         return CARTRIDGE_ID;
@@ -56,6 +69,8 @@ public class ChessTurnPlanner implements TurnPlanner {
 
     @Override
     public Optional<GameTurnRequest> plan(TurnContext ctx) {
+        // Q92：轮不到她就把快照清掉，免得下一个回合的 toCommand 拿旧局面去校验。
+        lastPosition = null;
         if (ctx == null || ctx.state() == null || !ctx.state().isObject()) {
             return Optional.empty();
         }
@@ -84,6 +99,7 @@ public class ChessTurnPlanner implements TurnPlanner {
             return Optional.empty();
         }
         ChessPosition pos = maybe.get();
+        lastPosition = pos;
 
         // 她执玩家颜色的反面。方向搞反是这类代码最难查的 bug，所以直接写成一个不等式。
         boolean playerIsWhite = isPlayerWhite(TurnContext.text(state.get("settings"), "playerSide"));
@@ -157,17 +173,34 @@ public class ChessTurnPlanner implements TurnPlanner {
             return Optional.empty();
         }
 
-        // 象棋一次只走一步：取第一个形状合法的 id。
-        // 这里**不校验盘上是否合法**——toCommand 只拿到 reply，没有局面；
-        // 合法性由 dispatch 时的局面判定（ChessDriver 那份带 position 的实现）。
+        // 象棋一次只走一步：取第一个形状合法**且盘上合法**的 id（Q92）。
+        //
+        // 合法性按上一次 plan 的局面判定：形状校验（moveCommand）只挡掉脏串，
+        // 挡不住「形状对、盘上走不了」的走法。那种走法以前会一路送到 dispatch，
+        // 引擎抛 Illegal move → llm 模式下抛 ArcadeAgentException → 前端报错、
+        // 这盘棋停在她的回合。现在返回 empty，LocalGameBrain 会带着提醒重问一次，
+        // 仍不行才报错（与蛋糕对决、森林寻宝的非法动作同一口径）。
+        //
+        // 没 plan 过（快照为空）时一律不放行：宁可不发，也不送一条没校验过的棋。
+        ChessPosition pos = lastPosition;
+        if (pos == null) {
+            return Optional.empty();
+        }
         for (JsonNode item : actions) {
             if (item == null || !item.isString()) {
                 continue;
             }
             Optional<ObjectNode> cmd = moveCommand(item.asString());
-            if (cmd.isPresent()) {
-                return cmd;
+            if (cmd.isEmpty()) {
+                continue;
             }
+            String uci = item.asString().strip().toLowerCase(Locale.ROOT);
+            if (pos.parseId(uci).isEmpty()) {
+                LOG.debug("arcade: chess 她给的走法 {} 不在合法走法里（{} 条合法），跳过",
+                        uci, pos.legalOptions().size());
+                continue;
+            }
+            return cmd;
         }
         return Optional.empty();
     }

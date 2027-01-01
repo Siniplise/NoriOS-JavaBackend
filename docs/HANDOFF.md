@@ -1417,3 +1417,13 @@ node tools/cdp-net-fail.js 4183 15
 - 测试：新测试 LocalArcadeWebSocketDownstreamTest（2 用例：deliver 喂 observer 且仍写出、吃子 runtime_transition 注入 gesture.chess；无 observer 时仍写出）。
 - 验证：聚焦 2 tests 过（build/tmp/q91-focus.log）；全量 951 tests / 0 failures / 0 errors / 48 skipped（build/tmp/full-test-q91.log）；4183 重启后 GET / HTTP 200；待真机验证吃子手势与换局收尾。
 - 备份：backups/.../LocalArcadeWebSocket.java.before-q91-downstream-observe-20270101、backups/docs/*.before-q91-20270101。
+
+## 2027-01-01 · Q92 象棋 llm 非法走法被引擎拒 → 前端报错卡局
+
+- 现象：象棋 llm 模式下她给格式合法但盘上非法的走法（她执黑给 e2e4、兵被挡、升变少字母），ChessEngine 抛 CommandRejected → llm 模式没有 rules 兜底 → ArcadeAgentException → 前端报错，这盘停在她的回合。旧 Node kickChess（nori_game.js:917-960）用 pickChessFallback 在合法集里兜底。
+- 根因：ChessTurnPlanner.toCommand 只有 reply、没有局面，只做形状校验。
+- 修复：ChessTurnPlanner 加 volatile lastPosition（plan 成功后记，plan 开头清），toCommand 先查快照，再用 ChessPosition.parseId 对照全部合法走法，非法跳过；全非法则 toCommand 空 → LocalGameBrain 原有 RETRY_HINT 重问一次 → 仍无合法动作才抛错。
+- 测试：ChessTurnPlannerTest 原 3 个 toCommand 用例补 plan；新增 illegalMoveIsSkipped / promotionNeedsLetter / withoutPlanOrAfterStalePlan（18 tests）。
+- 验证：聚焦 18 过；全量 954 tests / 0 failures / 0 errors / 48 skipped（build/tmp/full-test-q92.log）；4183 重启 HTTP 200；待真机验证象棋非法走法不再报错。
+- 备份：backups/.../ChessTurnPlanner.java.before-q92-legal-move-20270101、ChessTurnPlannerTest.java 同、backups/docs/*.before-q92-20270101。
+
