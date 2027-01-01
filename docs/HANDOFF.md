@@ -1475,7 +1475,7 @@ node tools/cdp-net-fail.js 4183 15
 - 扫描结论：当前 tracked 378 文件无真实密钥（只有 ConfigLoaderTest / NoriTtsHealthTest 两处测试占位）；`.env` 与 `config/nori-backend.json` 从未入库；默认配置为空值。历史扫描 sk-/ghp_/AKIA 无命中。
 - 当前树脱敏（commit 51e5712，12 文件：8 份 docs + frontend/README.md + TerminalWindow.js + CakeduelFixtureReplayTest.java + tools/persona_memory_dedup.py）：本机绝对路径 → `~`（路径类代码改 `user.home` / `os.path.expanduser`）、真实邮箱与账号派生的本地路径 → example.com 占位、百炼 workspace id 与克隆音色 id → 占位串。备份：backups/<原路径>.before-desensitize-20270101。游戏内密码保留（剧情考古内容，测试依赖）。
 - 验证：`./tools/gtest.sh --offline test` → 971 tests / 0 failures / 0 errors / 49 skipped，BUILD SUCCESSFUL in 1m 1s（build/tmp/full-test-desens-20270102.log）；4183 重启 HTTP 200。
-- 推送：`git push origin main` 与 `git push gitee main`（fast-forward，非 force）。
+- 推送：`git push origin main` 与 `git push gitee main`（fast-forward，非 force）→ 均成功，`fcebd6c..310e55f main -> main`。GitHub SSH 链路丢包严重，前两次卡在 49MB 大对象传输，重试后完成；gitee 一次通过。
 - 遗留：历史旧提交（此前已推到 origin/gitee 的部分）仍含脱敏前的旧串；彻底清除需重写历史 + 强制推送（破坏性），未做，保留给用户确认。当前树（HEAD）已干净。
 - 未入库：docs/PENDING_TESTS.md（用户编辑中）、PROJECT-CARDS.md、docs/NoriOS视频抽帧(手动)/、docs/inworld/、output/、BailianVoiceClone.java、voicetmp.json。
 
