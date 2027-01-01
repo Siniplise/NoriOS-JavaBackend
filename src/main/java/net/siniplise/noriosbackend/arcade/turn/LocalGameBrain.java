@@ -198,8 +198,36 @@ public class LocalGameBrain implements ArcadeAgentBrain {
     static List<Map<String, Object>> messages(GameTurnRequest req) {
         List<Map<String, Object>> messages = new ArrayList<>(2);
         messages.add(Map.of("role", "system", "content", systemPrompt(req)));
-        messages.add(Map.of("role", "user", "content", userPrompt(req)));
+        messages.add(Map.of("role", "user", "content", userContent(req)));
         return messages;
+    }
+
+    /**
+     * user 消息的 content：带图时必须是**多模态数组**（text + image_url），不能塞进纯文本。
+     *
+     * <p>旧 Node {@code n_llm.js#gameTurn} 的「真·看图」（2026-09-27 实测 deepseek-flash
+     * 支持多模态）就是这么发的。Java 移植时把 {@link GameTurnRequest#image()} 塞进了请求，
+     * 却没人把它拼进 messages —— 图上那句「他的画作为图片附在本条消息里」是空头支票，
+     * 她其实一直在盲猜（Q94，用户 m11706「她看得模糊、猜不中」）。
+     *
+     * <p>只认 {@code data:image/png;base64,} 开头的 data URI（与旧 Node 的判断逐字一致）；
+     * 空串/坏值退回纯文本，不把非法 URL 发给上游。
+     */
+    static Object userContent(GameTurnRequest req) {
+        String text = userPrompt(req);
+        String image = req.image();
+        if (image == null || !image.startsWith("data:image/png;base64,")) {
+            return text;
+        }
+        Map<String, Object> textPart = new LinkedHashMap<>();
+        textPart.put("type", "text");
+        textPart.put("text", text);
+        Map<String, Object> imageUrl = new LinkedHashMap<>();
+        imageUrl.put("url", image);
+        Map<String, Object> imagePart = new LinkedHashMap<>();
+        imagePart.put("type", "image_url");
+        imagePart.put("image_url", imageUrl);
+        return List.of(textPart, imagePart);
     }
 
     static String systemPrompt(GameTurnRequest req) {

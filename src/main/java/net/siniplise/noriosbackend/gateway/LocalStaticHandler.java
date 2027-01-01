@@ -85,7 +85,10 @@ public class LocalStaticHandler {
             "/assets/TerminalWindow-Hb4yqnNK.js", "static/terminal/TerminalWindow.js",
             // 「核验」彩蛋视频（EasterEggPages.VIDEO_SRC）：B 站视频在沙盒页里播不了，
             // 直接从 classpath 托管本地 mp4（Range/ETag 由 serve 统一处理）。
-            "/egg/never-gonna-give-you-up.mp4", "static/egg/never-gonna-give-you-up.mp4");
+            "/egg/never-gonna-give-you-up.mp4", "static/egg/never-gonna-give-you-up.mp4",
+            // Q94：新版前端包漏带 pictionary/ 画稿目录（frontend/ 不手改，R2），
+            // NoriAutoDrawer 要按词取笔迹模板；缺它时画布空白 → 用维护版资源覆盖同 URL。
+            "/pictionary/drawings.json", "static/pictionary/drawings.json");
 
     /** 渲染对照脚本在 classpath 里的位置（入口页内联注入，不走 HTTP）。 */
     static final String RENDER_FIX_RESOURCE = "static/nori-render-fix.js";

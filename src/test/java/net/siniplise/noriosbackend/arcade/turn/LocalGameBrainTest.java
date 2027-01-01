@@ -259,6 +259,44 @@ class LocalGameBrainTest {
     }
 
     @Test
+    @DisplayName("带 PNG 时 user 消息是多模态数组（text + image_url），图真发给模型")
+    void imageIsSentAsMultimodalPart() {
+        String png = "data:image/png;base64,iVBORw0KGgo=";
+        var msgs = LocalGameBrain.messages(new GameTurnRequest(
+                "pictionary", "你画我猜：看着他的画猜", "",
+                List.of(Map.of("id", "guess", "desc", "你猜的词")), 1, true, png));
+        Object content = msgs.get(1).get("content");
+        assertThat(content).isInstanceOf(List.class);
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> parts = (List<Map<String, Object>>) content;
+        assertThat(parts).hasSize(2);
+        assertThat(parts.get(0)).containsEntry("type", "text");
+        assertThat(String.valueOf(parts.get(0).get("text"))).contains("你画我猜");
+        assertThat(parts.get(1)).containsEntry("type", "image_url");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> imageUrl = (Map<String, Object>) parts.get(1).get("image_url");
+        assertThat(imageUrl).containsEntry("url", png);
+    }
+
+    @Test
+    @DisplayName("没有图时 user content 保持纯文本（不改成数组）")
+    void noImageKeepsPlainText() {
+        var msgs = LocalGameBrain.messages(new GameTurnRequest(
+                "chess", "局面：轮到她了", "",
+                List.of(Map.of("id", "e2e4", "desc", "e4")), 1, false, null));
+        assertThat(msgs.get(1).get("content")).isInstanceOf(String.class);
+    }
+
+    @Test
+    @DisplayName("不是 PNG data URI 的坏值不发给上游，退回纯文本")
+    void malformedImageFallsBackToText() {
+        var msgs = LocalGameBrain.messages(new GameTurnRequest(
+                "pictionary", "看着画猜", "",
+                List.of(Map.of("id", "guess", "desc", "猜")), 1, true, "not-a-data-uri"));
+        assertThat(msgs.get(1).get("content")).isInstanceOf(String.class);
+    }
+
+    @Test
     @DisplayName("diagnostics 能看出谁在支持哪些卡带")
     void diagnostics() {
         LocalGameBrain brain = new LocalGameBrain(

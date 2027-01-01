@@ -1436,3 +1436,12 @@ node tools/cdp-net-fail.js 4183 15
 - 验证：聚焦 3/0（build/tmp/q93-focused-test.log）；全量 957 tests / 0 failures / 0 errors / 48 skipped，BUILD SUCCESSFUL in 54s（build/tmp/full-test-q93.log）；4183 重启 HTTP 200；待真机验证质疑翻牌。
 - 备份：backups/.../LocalArcadeWebSocket.java.before-q93-challenge-fence-20270101、backups/docs/*.before-q93-20270101。
 
+
+## 2027-01-01 · Q94 你画我猜「她没画」+「她看不见图盲猜」（前端漏画稿 + LLM 多模态漏拼）
+
+- 现象：用户 m11706「pictionary她没画,而且感觉她看的模糊,猜不中」。
+- 根因 1：Nori.Web v2.0.0 漏带 pictionary/ 目录 → /pictionary/drawings.json 404 → NoriAutoDrawer（GameScreen-CgEXO_XJ.js class mr :866）拿不到画稿，她当画者时画布空白。修复：旧包画稿（1.2MB / 345 词）放 classpath static/pictionary/，LocalStaticHandler.OVERRIDES 覆盖同 URL。
+- 根因 2：LocalGameBrain 只发纯文本，GameTurnRequest.image() 从未拼进 messages（旧 Node n_llm.js:1175-1196 发 {type:"image_url"} 多模态数组）。修复：新增 LocalGameBrain.userContent(req)，data:image/png;base64, 的图片发成 text + image_url 数组。
+- 测试：LocalGameBrainTest +3（14→17）、新 LocalStaticHandlerPictionaryAssetTest 2 用例；全量 962 tests / 0 failures / 0 errors / 48 skipped（build/tmp/full-test-q94.log）；4183 重启 HTTP 200、/pictionary/drawings.json 200（1174532B）。
+- 待真机验证：她当画者会自动画；玩家画时她看得见并猜得中。
+- 备份：backups/.../LocalGameBrain.java.before-q94-llm-image-20270101、LocalGameBrainTest.java 同、LocalStaticHandler.java.before-q94-pictionary-drawings-20270101、backups/docs/*.before-q94-20270101。

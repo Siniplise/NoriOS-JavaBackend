@@ -1859,3 +1859,23 @@ ssh 主机
 
 **备份**：backups/src/main/java/net/siniplise/noriosbackend/arcade/LocalArcadeWebSocket.java.before-q93-challenge-fence-20270101、backups/docs/OPEN_QUESTIONS.md.before-q93-20270101、backups/docs/HANDOFF.md.before-q93-20270101。
 
+
+## Q94 · 你画我猜「她没画」与「她看图模糊猜不中」（用户 m11706，已修 2027-01-01）
+
+**现象**（用户 m11706 原话）：「pictionary她没画,而且感觉她看的模糊,猜不中」。
+
+**根因 1（她没画）**：新版前端包 Nori.Web v2.0.0 没带 `pictionary/` 目录，`/pictionary/drawings.json` 404。`frontend/assets/GameScreen-CgEXO_XJ.js:757` 把画稿地址写死为 `nr = "/pictionary/drawings.json"`，:789 fetch 失败只 `console.warn("[Drawings] Failed to fetch drawings.json")` 后返回空词表；画布组件 `hr` 的 useEffect（:1457）在 `drawer==="agent"` 时用 `new mr(...)`（class mr :866 = NoriAutoDrawer）按画稿逐笔播放，词表为空 → 她当画者时画布空白。旧版备份 `backups/frontend.before-new-web-20261225/frontend.before-new-web-20261225/pictionary/drawings.json` 是完整的 1.2MB / 345 词画稿。
+
+**修复 1**：把旧包画稿复制到 `src/main/resources/static/pictionary/drawings.json`；`LocalStaticHandler.OVERRIDES` 加 `"/pictionary/drawings.json" → "static/pictionary/drawings.json"`（R2：frontend/ 不手改，走静态路由覆盖）。备份 `backups/src/main/java/net/siniplise/noriosbackend/gateway/LocalStaticHandler.java.before-q94-pictionary-drawings-20270101`。
+
+**根因 2（她看得模糊猜不中）**：多模态在 Java 移植时漏了。旧 Node `n_llm.js:1175-1196 gameTurn()` 把图拼成 `{role:'user', content:[{type:'text',text:userMsg},{type:'image_url',image_url:{url:image}}]}` 发给 deepseek-flash（注释「已实测 deepseek-flash 支持多模态（合成图准确答出房子）」）；Java 的 `LocalGameBrain.messages` 历来只发纯文本，`GameTurnRequest.image()` 从没被拼进 messages —— 而提示词里写着「他的画作为图片附在本条消息里，直接看那张图」，她其实看不到图，只能靠 `PictionaryAscii` 字符画盲猜。
+
+**修复 2**（src/main/java/net/siniplise/noriosbackend/arcade/turn/LocalGameBrain.java）：`messages()` 的 user 消息 content 改走新增的 `static Object userContent(GameTurnRequest req)`：`image` 以 `data:image/png;base64,` 开头（与旧 Node 判断逐字一致）时返回多模态数组 `List.of({type:"text",text:userPrompt(req)},{type:"image_url",image_url:{url:image}})`，否则仍返回纯文本 `userPrompt(req)`（无图/坏值不发给上游）。备份 `backups/src/main/java/net/siniplise/noriosbackend/arcade/turn/LocalGameBrain.java.before-q94-llm-image-20270101`。
+
+**测试**：`LocalGameBrainTest` 新增 3 用例 imageIsSentAsMultimodalPart / noImageKeepsPlainText / malformedImageFallsBackToText（14→17）；新测试 `src/test/java/net/siniplise/noriosbackend/gateway/LocalStaticHandlerPictionaryAssetTest.java` 2 用例（OVERRIDES 命中且 classpath JSON 可解析含 apple 数组、isStaticPath 为真）。
+
+**验证**：聚焦 LocalGameBrainTest + LocalStaticHandlerPictionaryAssetTest BUILD SUCCESSFUL in 17s；全量 `./tools/gtest.sh --offline test` → 962 tests / 0 failures / 0 errors / 48 skipped（build/tmp/full-test-q94.log，EXIT=0）；4183 重启（python3 build/tmp/start_play_4183.py，bootRun pid 677093），GET / = 200，GET /pictionary/drawings.json = 200 size=1174532 type=application/json。
+
+**待真机验证**：进你画我猜：她当画者时画布应自己把画稿画出来；玩家当画者时她应能看图猜中（不再盲猜）。
+
+**备份**：backups/.../LocalGameBrain.java.before-q94-llm-image-20270101、LocalGameBrainTest.java 同、LocalStaticHandler.java.before-q94-pictionary-drawings-20270101、backups/docs/*.before-q94-20270101。
