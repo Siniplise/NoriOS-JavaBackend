@@ -136,6 +136,29 @@ public final class ArtifactStore {
             byType.put("browser_page", List.copyOf(out));
             byKey.put("browser_page", Collections.unmodifiableMap(keys));
         }
+        // concord 后台 14 页（Q95，用户 m12564 卡片选 B 方案）：concord.login.submit 登录成功后
+        // 跳的 /admin 与它下面的文章列表、12 篇文章，世界包里一张都没有。这里按离线存档的
+        // 录像转录补上（详见 ConcordAdminPages）。
+        List<JsonNode> concord = ConcordAdminPages.build();
+        if (!concord.isEmpty()) {
+            List<JsonNode> out = new ArrayList<>(byType.getOrDefault("browser_page", List.of()));
+            Map<String, JsonNode> keys = new LinkedHashMap<>(byKey.getOrDefault("browser_page", Map.of()));
+            for (JsonNode raw : concord) {
+                if (maxPerType > 0 && out.size() >= maxPerType) {
+                    break;
+                }
+                if (keys.containsKey(text(raw, "id"))) {
+                    continue; // 世界包自己带了这条，不重复注入
+                }
+                JsonNode artifact = exposed(raw);
+                out.add(artifact);
+                for (String key : lookupKeys(raw)) {
+                    keys.putIfAbsent(key, artifact);
+                }
+            }
+            byType.put("browser_page", List.copyOf(out));
+            byKey.put("browser_page", Collections.unmodifiableMap(keys));
+        }
         // 下载目录的本地补文件（旧 Node injectVaultFiles）：世界包里没有「宇宙真相.txt」
         // 和弗图姆云共享的两份 PDF（G18：下载后文件列表看不到）。这里只补工件本体，
         // 可见性仍由 LocalArcadeWebSocket.visibleArtifact 的「下载」事实门控决定。

@@ -1902,3 +1902,14 @@ ssh 主机
 **已实现 A 方案（2027-01-01）**：`LocalArcadeWebSocket.commandResponse` 新增 `concord.login.submit` 分支（`concordLogin(JsonNode)`，常量 `CONCORD_ADMIN_PASSWORD = "xiaoyu1123"`）：密码对 → `observer.acceptServerFact("jack.backend_access")` + `result {ok:true, redirect:"/admin"}`；密码错/缺 password 字段 → `result.ok=false`（页面显示「密码不正确」）。新测试 `src/test/java/net/siniplise/noriosbackend/arcade/LocalArcadeWebSocketConcordTest.java` 3 用例。全量 965 tests / 0 failures / 0 errors / 48 skipped（build/tmp/full-test-q95.log），4183 重启 HTTP 200（bootRun pid 802576）。
 
 **仍缺**：`/admin` 页面（B 方案未做）——输对密码会跳到不存在的页面；是否按 `_arch/106` 文档补全待用户定。
+
+**已实现 B 方案（2027-01-01，用户 m12564 卡片选 build）**：按 106 文档的录像转录补全 concord 后台页面。
+
+- 资源：`src/main/resources/concord-admin/` 14 个 HTML（`dashboard.html`、`posts.html`、`post-{78,84,90,93,97,101,104,108,111,114,117,121}.html`）。5 页（dashboard、posts、post-84、post-111、post-121）取自 `_arch/_video/concord_admin/preview/` 的静态预览原样复制；其余 9 页按预览模板 + 106 文档 §二的日记正文生成（正文去掉 markdown 的 `**`，字数按纯文本长度算）。
+- 4 篇（Day 1 post 78、Day 27 post 90、Day 78 post 114、Day 79 post 117）离线存档缺正文，页面按旧实现 7.4 的诚实标注写占位段：「（该条目的正文在离线存档中已丢失。原站在此条目上仅保留了标题与元数据。）」，字数 36。
+- Java：新增 `src/main/java/net/siniplise/noriosbackend/content/ConcordAdminPages.java`（`BASE_URL = "https://concord-clinic.med"`、`POST_IDS`、`build()` 返回 14 张 raw browser_page，id 为 `browser.concord.admin.dashboard` / `.posts` / `.post.<id>`，title 取页面自己的 `<title>`，`allowed_commands` 空数组，不设 `read_fact`）。`ArtifactStore.from` 在 EasterEggPages 块之后注入。
+- 测试：新 `src/test/java/net/siniplise/noriosbackend/content/ConcordAdminPagesTest.java`（5 用例：schema 齐全、列表 12 条链接全命中、post 108 正文/字数 402/nav、4 篇占位、讣告末篇）；`ArtifactStoreTest.realPackConcordAdminPages`；`LocalArcadeWebSocketArtifactsTest` 的 browser_page 总数断言由 4 改为 18（2 包里 + 2 彩蛋 + 14 concord）并补按 id 断言。
+- 验证：全量 971 tests / 0 failures / 0 errors / 49 skipped（`build/tmp/full-test-q95-concord.log`，BUILD SUCCESSFUL in 54s）。
+- 备份：`backups/src/main/java/net/siniplise/noriosbackend/content/ArtifactStore.java.before-q95-concord-admin-20270101`、`backups/src/test/java/net/siniplise/noriosbackend/content/ArtifactStoreTest.java.before-q95-concord-admin-20270101`、`backups/src/test/java/net/siniplise/noriosbackend/arcade/LocalArcadeWebSocketArtifactsTest.java.before-q95-concord-admin-20270101`、`backups/docs/*.before-q95-admin-20270101`。
+- 待真机验证：登录页输 xiaoyu1123 → 跳 /admin 仪表盘 → 文章列表 12 行 → 点进 Day 73 等文章看正文与导航。
+

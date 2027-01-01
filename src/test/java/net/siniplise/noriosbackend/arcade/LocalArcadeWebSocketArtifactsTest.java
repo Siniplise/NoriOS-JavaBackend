@@ -127,7 +127,18 @@ class LocalArcadeWebSocketArtifactsTest {
 
         JsonNode artifacts = json(out.get(0)).path("payload").path("artifacts");
         // 包里 2 张 + ArtifactStore 注入的 2 张彩蛋页（EasterEggPages：/verify 与 B 站视频页，用户 m08870）
-        assertThat(artifacts).hasSize(4);
+        // + concord 后台 14 张（ConcordAdminPages，Q95 用户卡片选 B 方案）
+        assertThat(artifacts).hasSize(18);
+        java.util.Set<String> ids = new java.util.HashSet<>();
+        for (JsonNode a : artifacts) {
+            ids.add(a.path("id").asString());
+        }
+        assertThat(ids).contains(
+                "browser.verify_now.verify.egg",
+                "browser.bilibili.video.bv1gj411x7h7",
+                "browser.concord.admin.dashboard",
+                "browser.concord.admin.posts",
+                "browser.concord.admin.post.108");
         assertThat(artifacts.path(0).path("type").asString()).isEqualTo("browser_page");
         assertThat(artifacts.path(0).path("data").path("body_html").asString()).contains("海");
         // 内部查找键不进通道

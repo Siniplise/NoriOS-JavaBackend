@@ -73,6 +73,27 @@ class ArtifactStoreTest {
     }
 
     @Test
+    @DisplayName("真实包：concord 后台 /admin 14 页按 URL 查得到（Q95）")
+    void realPackConcordAdminPages() {
+        Assumptions.assumeTrue(REAL != null, net.siniplise.noriosbackend.TestFixtures.howToFix("live_world_pack.json"));
+        WorldPack pack = new WorldPack(REAL);
+        Assumptions.assumeTrue(pack.loaded(), "世界包没读到：" + REAL);
+        ArtifactStore store = ArtifactStore.from(pack, "w-1");
+
+        JsonNode dash = store.fetch("browser_page", "https://concord-clinic.med/admin");
+        assertThat(dash).isNotNull();
+        assertThat(dash.path("data").path("body_html").asString()).contains("仪表盘");
+        JsonNode posts = store.fetch("browser_page", "https://concord-clinic.med/admin/posts");
+        assertThat(posts).isNotNull();
+        JsonNode post = store.fetch("browser_page", "https://concord-clinic.med/admin/post/108");
+        assertThat(post).isNotNull();
+        assertThat(post.path("data").path("body_html").asString()).contains("八岁孩子的父亲");
+        // 世界包原有的 concord 首页与登录页不受影响
+        assertThat(store.fetch("browser_page", "https://concord-clinic.med/")).isNotNull();
+        assertThat(store.fetch("browser_page", "https://concord-clinic.med/login")).isNotNull();
+    }
+
+    @Test
     @DisplayName("where 过滤：按 data 字段等值/数组命中，多键取与")
     void whereFilter(@TempDir Path dir) throws Exception {
         ArtifactStore store = ArtifactStore.from(new WorldPack(write(dir, """

@@ -1460,3 +1460,12 @@ node tools/cdp-net-fail.js 4183 15
 - 验证：全量 965 tests / 0 failures / 0 errors / 48 skipped（build/tmp/full-test-q95.log，BUILD SUCCESSFUL）；4183 重启 bootRun pid 802576、HTTP 200。
 - `/admin` 页面仍缺（世界包无该 browser_page），是否按 106 文档补全待用户定。
 - 备份：backups/src/main/java/net/siniplise/noriosbackend/arcade/LocalArcadeWebSocket.java.before-q95-concord-login-20270101、backups/docs/*.before-q95-20270101、*.before-q95-fix-20270101。
+
+## 2027-01-01 · Q95 补全 concord 后台 /admin 页面（B 方案）
+
+- 按 `_arch/106_concord_admin_jack_diary.md` 的录像转录补全 14 页：`src/main/resources/concord-admin/` 14 个 HTML（dashboard、posts、12 篇文章），4 篇缺正文的写占位标注。
+- 新增 `content/ConcordAdminPages.java` + `ArtifactStore.from` 注入 14 张 browser_page；新测试 `ConcordAdminPagesTest`（5 用例）、`ArtifactStoreTest.realPackConcordAdminPages`；`LocalArcadeWebSocketArtifactsTest` 的 browser_page 总数断言 4 → 18。
+- 验证：全量 971 tests / 0 failures / 0 errors / 49 skipped（`build/tmp/full-test-q95-concord.log`，BUILD SUCCESSFUL in 54s）。
+- 备份：backups/src/main/java/net/siniplise/noriosbackend/content/ArtifactStore.java.before-q95-concord-admin-20270101、backups/src/test/java/net/siniplise/noriosbackend/content/ArtifactStoreTest.java.before-q95-concord-admin-20270101、backups/src/test/java/net/siniplise/noriosbackend/arcade/LocalArcadeWebSocketArtifactsTest.java.before-q95-concord-admin-20270101、backups/docs/*.before-q95-admin-20270101。
+- 待真机验证：登录 concord → xiaoyu1123 → /admin 仪表盘 → 文章列表 → 文章正文。
+
