@@ -1338,6 +1338,28 @@ function M(e, s) {
     vfsOverlay.dirs.delete(abs);
     return { ok: true };
   }
+  // 权限位（exec）落 overlay：Q80 后的 chmod 修复——之前 chmodCommand 是空壳，不改 exec，
+  // 所以 ls 看不到 x 位、执行时仍报「权限不够」。
+  async function chmod(r, executable) {
+    const abs = B("/", r);
+    const blocked = mountBlocked(abs);
+    if (blocked) return { ok: false, error: blocked };
+    const root = await tree();
+    const n = vfsLookup(root, abs);
+    if (!n) return { ok: false, error: "没有那个文件或目录" };
+    if (n.kind !== "file") return { ok: false, error: "不是普通文件" };
+    const perm = vfsWritePerm(s, abs, n);
+    if (perm) return { ok: false, error: perm };
+    vfsOverlay.files.set(abs, {
+      mtime: n.mtime || new Date().toISOString(),
+      virtual: typeof n.virtual === "string" ? n.virtual : null,
+      owner: n.owner || vfsWho(s),
+      exec: !!executable,
+      file: n.file || null,
+    });
+    vfsOverlay.removed.delete(abs);
+    return { ok: true };
+  }
   async function copy(srcR, dstR, recursive) {
     const src = B("/", srcR);
     const dst = B("/", dstR);
@@ -1371,7 +1393,7 @@ function M(e, s) {
     put(sn, dst);
     return { ok: true };
   }
-  return { archiveMount: ARCHIVE_MOUNT, list, stat, readText, writeText, mkdir, touch, remove, copy };
+  return { archiveMount: ARCHIVE_MOUNT, list, stat, readText, writeText, mkdir, touch, remove, copy, chmod };
 }
 
 async function ue(e, t, r) {
@@ -3050,19 +3072,70 @@ async function cpCommand(e, cmd, args) {
   }
   return true;
 }
+// chmod 模式解析：返回「最终是否可执行」；null = 模式无效。
+// VFS 只存一个 exec 位（ls 渲染固定 rwxr-xr-x / rw-r--r--），八进制值与符号模式都按真实语义折叠到这一位。
+function chmodParseExec(mode, curExec) {
+  if (/^[0-7]{3,4}$/.test(mode)) return (parseInt(mode.slice(-3), 8) & 0o111) !== 0;
+  let bits = curExec ? 0o755 : 0o644;
+  let any = false;
+  for (const clause of String(mode).split(",")) {
+    const m = /^([ugoa]*)([+\-=])([rwxXst]*)$/.exec(clause);
+    if (!m) return null;
+    any = true;
+    const who = m[1] || "a";
+    const op = m[2];
+    let perms = m[3];
+    if (perms.includes("X")) perms = perms.replace(/X/g, (bits & 0o111) ? "x" : "");
+    const targets = [];
+    if (who.includes("a")) targets.push(0, 1, 2);
+    if (who.includes("u")) targets.push(0);
+    if (who.includes("g")) targets.push(1);
+    if (who.includes("o")) targets.push(2);
+    for (const t of targets) {
+      const shift = (2 - t) * 3;
+      let mask = 0;
+      if (perms.includes("r")) mask |= 4;
+      if (perms.includes("w")) mask |= 2;
+      if (perms.includes("x")) mask |= 1;
+      if (op === "+") bits |= mask << shift;
+      else if (op === "-") bits &= ~(mask << shift);
+      else { bits &= ~(7 << shift); bits |= mask << shift; }
+    }
+  }
+  return any ? (bits & 0o111) !== 0 : null;
+}
 async function chmodCommand(e, cmd, args) {
   const { editor: r } = e;
-  const targets = args.filter((a) => !a.startsWith("-"));
-  if (targets.length < 2) { l(e, "usage: " + cmd + " owner file..."); return true; }
-  const files = cmd === "chmod" ? targets.slice(1) : targets.slice(1);
+  const OPTS = new Set(["-R", "-v", "-c", "-f", "-H", "-L", "-P", "--"]);
+  const rest = args.filter((a) => !OPTS.has(a));
   const b = needBinding(e, cmd); if (!b) return true;
   const ctx = $(e, b, cmd); if (!ctx) return true;
+  if (cmd === "chown") {
+    // chown 只校验目标可写（VFS 里所有者不在 chown 语义内统一改写）
+    if (rest.length < 2) { l(e, "usage: chown owner file..."); return true; }
+    for (const f of rest.slice(1)) {
+      const abs = B(ctx.cwd, f);
+      const st = await ctx.fs.stat(abs);
+      if (!st.ok) { l(e, "chown: " + abs + ": " + (st.error || "没有那个文件或目录")); continue; }
+      const perm = vfsWritePerm(e, abs, st.node);
+      if (perm) l(e, "chown: " + abs + ": " + perm);
+    }
+    return true;
+  }
+  const mode = rest[0];
+  const files = rest.slice(1);
+  if (!mode || files.length === 0) { l(e, "usage: chmod [-R] MODE file..."); return true; }
+  if (chmodParseExec(mode, false) === null) { l(e, "chmod: 无效模式: " + mode); return true; }
   for (const f of files) {
     const abs = B(ctx.cwd, f);
     const st = await ctx.fs.stat(abs);
-    if (!st.ok) { l(e, cmd + ": " + abs + ": " + (st.error || "没有那个文件或目录")); continue; }
+    if (!st.ok) { l(e, "chmod: " + abs + ": " + (st.error || "没有那个文件或目录")); continue; }
     const perm = vfsWritePerm(e, abs, st.node);
-    if (perm) l(e, cmd + ": " + abs + ": " + perm);
+    if (perm) { l(e, "chmod: " + abs + ": " + perm); continue; }
+    if (typeof ctx.fs.chmod !== "function") { l(e, "chmod: " + abs + ": 不支持的操作"); continue; }
+    const nextExec = chmodParseExec(mode, !!st.node.exec);
+    const res = await ctx.fs.chmod(abs, nextExec);
+    if (!res.ok) l(e, "chmod: " + abs + ": " + (res.error || "操作不允许"));
   }
   return true;
 }

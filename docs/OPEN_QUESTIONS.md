@@ -1624,3 +1624,30 @@ ssh 主机
 **待真机验证**：新号/新世界：冷开场演出结束后收到弗图姆安全通告通知（音 notification_06）；收件箱里这封信从“开局就在”变为进入游戏后到达；老存档仍能读到该信。
 
 **备份**：backups/src/main/java/net/siniplise/noriosbackend/story/StoryBeats.java.before-q82-20270101、backups/src/main/java/net/siniplise/noriosbackend/arcade/LocalArcadeWebSocket.java.before-q82-20270101、backups/src/test/java/net/siniplise/noriosbackend/arcade/LocalArcadeWebSocketCommandTest.java.before-q82-20270101、backups/src/test/java/net/siniplise/noriosbackend/story/StoryBeatsTest.java.before-q82-20270101、backups/src/test/java/net/siniplise/noriosbackend/arcade/LocalArcadeWebSocketArtifactsTest.java.before-q82-20270101、backups/docs/OPEN_QUESTIONS.md.before-q82-20270101、backups/docs/HANDOFF.md.before-q82-20270101。
+
+
+## Q83 · 终端 chmod 无效：chmod +x / chmod 777 后 QFR-9000.exe 仍无法执行、ls 也没有 x 位（用户 m09402，已修 2027-01-01）
+
+**现象**（用户 m09402 原话）：「chmod +x 后QFR9000仍然无法执行,ls也没有x权限,就算chmod 777也是」。
+
+**根因**
+- `src/main/resources/static/terminal/TerminalWindow.js` 原 `chmodCommand` 是空壳：解析 target、调 `vfsWritePerm` 校验写权限，但从不改 `node.exec`。所以 chmod 永远“成功”（不报错）却无任何效果。
+- 权限渲染与可执行判定都只看 `node.exec`：ls `vfsEntry`（`perms: node.exec ? "-rwxr-xr-x" : "-rw-r--r--"`）、`wineCommand`（`if (!node.exec) … 权限不够`）、`execPathCommand`（同）。
+- QFR-9000 = 世界包 `file.qfr_exe`，`display_path` 为 `下载/QFR-9000.exe` → VFS 路径 `/home/<user>/下载/QFR-9000.exe`，不在归档区，`buildUnixTree` 里 `exec: inArchive && /\.exe$/i.test(f.name)` 得 false，本来就没 x；需要 chmod 才能执行。
+
+**修复**
+- VFS 适配层 `M()` 新增 `chmod(r, executable)`：校验写权限后把该路径写入 `vfsOverlay.files`（沿用原 `mtime/virtual/owner/exec/file`），并清 `vfsOverlay.removed`；`buildUnixTree` 每次 `tree()` 重建，覆盖节点的 `exec` 立即生效。
+- 新增 `chmodParseExec(mode, curExec)`：八进制（755/777/644/000…）按 `(n & 0o111) !== 0` 折叠到 exec 位；符号模式（`+x` / `-x` / `u+x` / `a-x` / `u=r` / `ug=rw,o=x` / `X`）按 rwx 位真实语义运算后取 `& 0o111`；非法模式返回 null。
+- `chmodCommand` 重写：处理 `-R/-v/-c/-f/-H/-L/-P/--` 之外取 MODE + files；非法模式报 `chmod: 无效模式: <mode>`；逐文件 `stat → vfsWritePerm → ctx.fs.chmod(abs, nextExec)`；归档区仍只读（`WRITE_DENIED_MSG`）。`chown` 走原校验逻辑并单独修 usage 文案（原来错写 `usage: chmod owner file...`）。
+
+**验证**
+- `node --check` 通过；`chmodParseExec` 19 用例单测全过（`build/tmp/test_chmod_parse.cjs`）。
+- 全量 `./tools/gtest.sh --offline test` → tests 935 / failures 0 / errors 0 / skipped 48，BUILD SUCCESSFUL（`build/tmp/full-test-chmod.log`）。
+- 4183 重启（bootRun pid 108451，`/ 200`），覆盖脚本 `/assets/TerminalWindow-Hb4yqnNK.js` 含 `chmodParseExec` 与 `async function chmod(`。
+
+**待真机验证**
+- `chmod +x QFR-9000.exe` → `ls -l` 出现 x 位，`./QFR-9000.exe` 或 `wine QFR-9000.exe` 能启动；`chmod 777` 同样；`chmod -x` 后恢复「权限不够」。
+- 归档区 `/mnt/RSRCH-COLD-VOL` 仍只读（chmod 报 `文件系统拒绝写入请求：只读文件系统`）。
+- 注意：`vfsOverlay` 是内存态，刷新/重开终端后权限改动会丢。
+
+**备份**：backups/src/main/resources/static/terminal/TerminalWindow.js.before-chmod-exec-20270101、backups/docs/OPEN_QUESTIONS.md.before-q83-20270101、backups/docs/HANDOFF.md.before-q83-20270101。

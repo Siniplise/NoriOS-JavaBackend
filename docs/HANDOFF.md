@@ -1353,3 +1353,11 @@ node tools/cdp-net-fail.js 4183 15
 - 测试：StoryBeatsTest 23 条/22 fact + firstAdvisoryMailWaitsAfterSessionReady；CommandTest 断言改三封 + unlocked；ArtifactsTest wsWithPack resetFacts 补 mail.advisory.unlocked。
 - 验证：全量 ./tools/gtest.sh --offline test → tests 935 / failures 0 / errors 0 / skipped 48（build/tmp/full-test-q82.log EXIT=0）；4183 已重启。
 - 备份：backups/*.before-q82-20270101。
+
+
+## 2027-01-01 · Q83 终端 chmod 实效修复（exec 位落 overlay）
+
+- 根因：`chmodCommand` 是空壳（只校验写权限、不改 `node.exec`），ls 与 `wineCommand` / `execPathCommand` 都只看 `node.exec`，所以 chmod +x / 777 全无效果。
+- 修复（`src/main/resources/static/terminal/TerminalWindow.js`）：`M()` 新增 `chmod(abs, executable)` 写 `vfsOverlay.files`；新增 `chmodParseExec` 解析八进制与符号模式；重写 `chmodCommand`（`chmod: 无效模式: <mode>`、归档区只读、`chown` usage 修正）。
+- 验证：`node --check` 通过；`chmodParseExec` 19 用例单测通过；全量 `./tools/gtest.sh --offline test` → tests 935 / failures 0 / errors 0 / skipped 48；4183 重启（bootRun pid 108451，`/ 200`），覆盖脚本含新实现。
+- 备份：backups/src/main/resources/static/terminal/TerminalWindow.js.before-chmod-exec-20270101、backups/docs/*.before-q83-20270101。
