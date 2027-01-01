@@ -1676,3 +1676,25 @@ ssh 主机
 - 归档区 `/mnt/RSRCH-COLD-VOL` 安装前仍是未知文件系统、安装后 qsfs。
 
 **备份**：backups/src/main/resources/static/terminal/TerminalWindow.js.before-qfr-launch-20270101、backups/docs/OPEN_QUESTIONS.md.before-q84-20270101、backups/docs/HANDOFF.md.before-q84-20270101。
+
+## Q85 · 你画我猜（pictionary）Nori 看不到真实画布？——实为看图链路的 clue 契约矛盾（用户 m09606，已修 2027-01-01）
+
+**用户 m09606**：问「你画我猜能不能让 Nori 看到真实画布（而不是字符画）」。
+
+**结论：链路本来是通的**——前端 submitStrokeBatch → 后端 PaintingCache → PictionaryCanvas.renderPngDataUri（256×256，纸色 #EDE3CB）→ PictionaryTurnPlanner 带 image → PersonaGameTurn 拼 image_url → LLM 以图片形式收到。用 build/tmp/RenderHouse.java 渲染 9 笔画小房子 → build/tmp/house_rendered.png 核对：纸色、黑矩形+门、红屋顶均正确。
+官方 pictionary.snapshot 通道未接（旧 Node 也未接），不影响看画。
+
+**真问题（已修）**：提示词自相矛盾，猜答案回合她常不带 clue 字段 ⇒ 这一手被 planner 判非法、作废。
+- GAME_TURN_PROMPT 规则 9 末句原写「只有真的要出提示词（选了 clue 这个动作）时才写 clue，否则写成 null。」，而 pictionary 猜答案时合法动作清单里没有 clue 动作；
+- 规则 10 仍写「局面里会给你一张「他正在画的」字符画」，与实际（图片）不符。
+
+**修复**（2027-01-01）：
+- src/main/java/net/siniplise/noriosbackend/persona/game/PersonaGameTurn.java：规则 9 补例外（pictionary 轮到你猜答案时清单里没有 clue 这个动作，但也必须写 clue，缺了直接作废）；规则 10 改为「他的画会**以图片形式附在本条消息里**，直接看那张图」+ 答案写进 clue.word（优先于第 9 条「否则写成 null」）。
+- src/main/java/net/siniplise/noriosbackend/arcade/turn/LocalGameBrain.java：RETRY_HINT 追加 clue 提醒（「如果本回合要求 clue（出提示词 / 你画我猜猜答案），clue 字段不能缺：你画我猜时 clue.word 就是你猜的那个词。」）。
+- 注：clueConstraintFor(game) 对 pictionary 已有「硬性要求 · 猜答案回合必须带 clue {word,count}」，只在 clueMode=true 时拼入；PictionaryPosition.java:158 传 true。
+
+**验证**：全量 ./tools/gtest.sh --offline test → 935 tests / 0 failures / 0 errors / 48 skipped（build/tmp/full-test-q85.log）；4183 重启 bootRun pid 204050，/ 200；探针 build/tmp/pictionary_probe.py（日志 build/tmp/q85_probe.log）：round.word=电源插座，她连续 submitGuess（太阳雨、水晶球…），第一次缺 clue 被 WARN 后带 RETRY_HINT 重问成功；她每次描述不同画面（章鱼/小房子+树），说明确实在看图。日志尾部「她的回合连续走了 8 步仍未交回，停止（agent 模式=llm）」——猜错继续猜，属现有上限。
+
+**待真机验证**：真机玩你画我猜，Nori 的猜词是否来自画（而非乱猜）。另：deepseek-chat 看图能力有限，识别不准属模型能力，不属链路。
+
+**备份**：backups/src/main/java/net/siniplise/noriosbackend/persona/game/PersonaGameTurn.java.before-q85-clue-prompt-20270101、backups/src/main/java/net/siniplise/noriosbackend/arcade/turn/LocalGameBrain.java.before-q85-retry-hint-20270101、backups/docs/OPEN_QUESTIONS.md.before-q85-20270101、backups/docs/HANDOFF.md.before-q85-20270101。

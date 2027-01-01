@@ -1369,3 +1369,10 @@ node tools/cdp-net-fail.js 4183 15
 - 修复（TerminalWindow.js）：wineCommand 加 launch==="qfr" 分支（已装提示已安装，未装 emit qfr.installing）；wine 去掉 node.exec 要求；execPathCommand 的 .exe 分支提前到 x 位检查之前。
 - 验证：node --check；全量 ./tools/gtest.sh --offline test → 935/0/0/48 skipped（build/tmp/full-test-qfr.log）；4183 重启 bootRun pid 126596，覆盖脚本已含新分支。
 - 备份：backups/src/main/resources/static/terminal/TerminalWindow.js.before-qfr-launch-20270101、backups/docs/*.before-q84-20270101。
+
+## 2027-01-01 · Q85 你画我猜看图：修提示词 clue 契约矛盾
+
+- 链路确认已通（笔画→PaintingCache→PictionaryCanvas 256 PNG→image_url→LLM 实际看图），官方 snapshot 通道未接且旧 Node 也未接。
+- 修复：PersonaGameTurn GAME_TURN_PROMPT 规则 9 补 pictionary clue 例外、规则 10 改「图片形式附图」；LocalGameBrain.RETRY_HINT 追加 clue 提醒。
+- 验证：全量 935/0/0/48 skipped（build/tmp/full-test-q85.log）；4183 重启 pid 204050；pictionary_probe 她能真实 submitGuess（重问后带 clue）。
+- 备份：backups/.../PersonaGameTurn.java.before-q85-clue-prompt-20270101、LocalGameBrain.java.before-q85-retry-hint-20270101、backups/docs/*.before-q85-20270101。

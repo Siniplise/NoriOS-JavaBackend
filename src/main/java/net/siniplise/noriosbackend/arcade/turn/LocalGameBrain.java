@@ -42,7 +42,8 @@ public class LocalGameBrain implements ArcadeAgentBrain {
 
     /** 重问时追加的提醒：把"逐字复制 id"再说一遍，比换一套提示词更省。 */
     static final String RETRY_HINT =
-            "你上一次的 actions 不在「你的合法动作」里。请严格逐字复制列表中的 id，只输出 JSON。";
+            "你上一次的 actions 不在「你的合法动作」里。请严格逐字复制列表中的 id，只输出 JSON。"
+            + " 如果本回合要求 clue（出提示词 / 你画我猜猜答案），clue 字段不能缺：你画我猜时 clue.word 就是你猜的那个词。";
 
     /** 棋类/猜词只需要一两句，给太多 token 只会让她啰嗦。 */
     static final int MAX_TOKENS = 400;
