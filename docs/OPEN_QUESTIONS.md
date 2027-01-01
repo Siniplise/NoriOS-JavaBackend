@@ -1765,3 +1765,27 @@ ssh 主机
 **待真机验证**：森林寻宝 llm 模式下她偶尔给非法提示词时，不再弹错误卡死，而是换成通用兜底词继续；正常给出的合法提示词不受影响（日志有 warn「codenames 她的提示词不合法（原词）→ 换成兜底词重发」可作证据）。
 
 **备份**：backups/src/main/java/net/siniplise/noriosbackend/arcade/cartridge/CodenamesEngine.java.before-q89-clue-fallback-20270101、backups/src/main/java/net/siniplise/noriosbackend/arcade/LocalArcadeWebSocket.java.before-q89-clue-fallback-20270101、backups/src/test/java/net/siniplise/noriosbackend/arcade/cartridge/CodenamesEngineTest.java.before-q89-clue-fallback-20270101、backups/docs/OPEN_QUESTIONS.md.before-q89-20270101、backups/docs/HANDOFF.md.before-q89-20270101。
+
+## Q90 · 你画我猜：本轮已猜词不记录也不去重 → 观察里没有「已经猜错过」，她可能连猜同一个错词（m09895 审计，已修 2027-01-01）
+
+**现象**：你画我猜轮到她猜时，她若猜错一个词，下一步仍可能对着同一幅画再猜同一个错词（步间 STEP_MS 2200ms，新笔画触发 schedulePictionaryGuess 还会再起一轮）；她自己的提示里也看不到「已经猜错过哪些词」。
+
+**机制（含代码位置）**：
+- 旧 Node nori_game.js:2150-2227（picEnsure/picStop/picTick）：`p.guesses` 记录本轮已猜过的词，`if (!guess || (p.guesses || []).includes(guess)) return;` 重复猜不发送；buildPicGuess(:2164-2185) 的 observation 带「你已经猜错过（别再猜这些）：p.guesses.slice(-8)」。
+- Java 的 PictionaryEngine.submitGuess（src/main/java/net/siniplise/noriosbackend/arcade/cartridge/PictionaryEngine.java:926-982）原本只写 `round.lastGuess{by,text,atMs,correct}`，全仓 main 没有任何地方写 round.guesses；而 PictionaryPosition.from（src/main/java/net/siniplise/noriosbackend/game/pictionary/PictionaryPosition.java:78-88）一直按 `gameState.round.guesses`（只认字符串数组）读该列表，MAX_WRONG_IN_PROMPT=8 在 :29，提示文案在 :128-133 → 永远为空，提示永不出现。
+- LocalArcadeWebSocket 原本也不拦重复猜词。
+
+**修复**：
+- **PictionaryEngine.java**：state 形状注释补 `guesses`；newRound(:1201) `round.put("noriRedrawEpoch", 0)` 之后加 `round.set("guesses", MAPPER.createArrayNode())`；submitGuess 里 `boolean correct = matches(guess, entry, locale)` 之后加 `recordGuess(roundNode, guess)`；新增 `private static void recordGuess(ObjectNode round, String guess)`（去重追加）与 `public static boolean isDuplicateGuess(JsonNode state, String guess)`（读 gameState.round.guesses，trim 后整串比较）。
+- **LocalArcadeWebSocket.java**：runAgentTurns 里 `command = repairCodenamesClue(...)` 之后加 `command = dropDuplicatePictionaryGuess(cartridgeId, runtime, command);`；新增包可见方法 `JsonNode dropDuplicatePictionaryGuess(String cartridgeId, CartridgeRuntime runtime, JsonNode command)`（非 pictionary / 非 submitGuess / 空 text / 非重复 → 原样返回；重复 → debug 日志并返回 null，本回合到此为止，不提交不刷屏）。rules 模式返回 null 后走 PictionaryEngine.recoveryCommand（恒返 null）。
+- 说明：正确猜中的词也一并记入 guesses（轮后换轮清空）；重复判定只挡「猜词」这一类命令，不影响画图/换轮。
+
+**测试**：
+- PictionaryEngineTest 新增 `wrongGuessIsRecordedInRoundGuesses`（错猜「完全不沾边」→ guesses 含之，isDuplicateGuess 对原词/带空白原词为 true、别的词 false）、`guessesAreDedupedAndAppended`（同轮重复猜不重复记、不同词追加）、`guessResetOnNextRound`（startNextRound 后 guesses 清空、同一词可再猜）。
+- 新测试 LocalArcadeWebSocketPictionaryGuessTest（1 用例：`dropDuplicatePictionaryGuess` 对已猜词返回 null，对没猜过的词与非 pictionary 卡带原样返回）。
+
+**验证**：聚焦 PictionaryEngineTest 38 tests / LocalArcadeWebSocketPictionaryGuessTest 1 test，均 0 failures（build/tmp/q90-focus.log）；全量 ./tools/gtest.sh --offline test → 949 tests / 0 failures / 0 errors / 48 skipped，BUILD SUCCESSFUL in 52s（build/tmp/full-test-q90.log）；4183 重启 START_EXIT=0，GET / → HTTP 200。
+
+**待真机验证**：你画我猜 llm 模式下她猜错后，下一步不会原样重复同一个错词（会换别的词或等她/下一笔）；她的提示中若她多次猜错，应能看到「已经猜错过」列表。日志 debug「arcade: pictionary 她又要猜「X」（本轮已猜过）→ 跳过」可作证据。
+
+**备份**：backups/src/main/java/net/siniplise/noriosbackend/arcade/cartridge/PictionaryEngine.java.before-q90-guesses-20270101、backups/src/main/java/net/siniplise/noriosbackend/arcade/LocalArcadeWebSocket.java.before-q90-guesses-20270101、backups/src/test/java/net/siniplise/noriosbackend/arcade/cartridge/PictionaryEngineTest.java.before-q90-guesses-20270101、backups/docs/OPEN_QUESTIONS.md.before-q90-20270101、backups/docs/HANDOFF.md.before-q90-20270101。

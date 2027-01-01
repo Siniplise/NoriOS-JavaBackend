@@ -39,6 +39,7 @@ import tools.jackson.databind.node.ObjectNode;
  *       synonyms: [...],
  *       roles: { drawer, guesser }, status: "active"|"solved"|"skipped"|"unfinished",
  *       noriRedrawEpoch: 0,
+ *       guesses: ["…"]（Q90，服务端独有：本轮猜过的词，对齐旧 Node p.guesses）,
  *       lastGuess?: { by, text, atMs, correct }, solvedAtMs?
  *     },
  *     history: [ { word, drawingId, roles, elapsedMs, outcome } ]
@@ -943,6 +944,10 @@ public final class PictionaryEngine implements CartridgeEngine {
         Word entry = findWord(locale, text(round, "drawingId"), text(round, "word"));
         boolean correct = matches(guess, entry, locale);
 
+        // Q90：本轮猜过的词记进 round.guesses（对齐旧 Node 的 p.guesses）——
+        // 观察里会带「别再猜这些」，回合循环也会据此拦掉重复猜测。
+        recordGuess(roundNode, guess);
+
         ObjectNode lastGuess = roundNode.putObject("lastGuess");
         lastGuess.put("by", actor);
         lastGuess.put("text", guess);
@@ -979,6 +984,45 @@ public final class PictionaryEngine implements CartridgeEngine {
 
         maybeFinish(state, game, events);
         return result;
+    }
+
+    /**
+     * 把一次猜测记进 {@code round.guesses}（Q90，对齐旧 Node {@code p.guesses}）。
+     * 同一轮里同一个词只记一次；正确的那次也记（记录发生在判定之后、结算之前）。
+     */
+    private static void recordGuess(ObjectNode round, String guess) {
+        ArrayNode guesses = round.get("guesses") instanceof ArrayNode existing
+                ? existing
+                : round.putArray("guesses");
+        for (JsonNode g : guesses) {
+            if (g != null && g.isString() && guess.equals(g.asString().trim())) {
+                return;
+            }
+        }
+        guesses.add(guess);
+    }
+
+    /**
+     * 这个词本轮是不是已经猜过（Q90）。旧 Node 的 picTick 在发命令前会
+     * {@code if ((p.guesses || []).includes(guess)) return;}，避免同一幅画反复猜同一个错词。
+     */
+    public static boolean isDuplicateGuess(JsonNode state, String guess) {
+        ObjectNode game = gameOf(state);
+        String trimmed = guess == null ? "" : guess.trim();
+        if (game == null || trimmed.isEmpty()) {
+            return false;
+        }
+        JsonNode round = game.get("round");
+        JsonNode guesses = (round != null && round.isObject()) ? round.get("guesses") : null;
+        if (guesses == null || !guesses.isArray()) {
+            return false;
+        }
+        for (JsonNode g : guesses) {
+            if (g != null && g.isString() && trimmed.equals(g.asString().trim())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private ObjectNode skipRound(ObjectNode state, String actor, JsonNode cmd, ArrayNode events) {
@@ -1211,6 +1255,7 @@ public final class PictionaryEngine implements CartridgeEngine {
         round.set("roles", roleNode);
         round.put("status", ROUND_ACTIVE);
         round.put("noriRedrawEpoch", 0);
+        round.set("guesses", MAPPER.createArrayNode());
         return round;
     }
 

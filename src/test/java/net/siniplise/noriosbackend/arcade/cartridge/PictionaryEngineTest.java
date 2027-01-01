@@ -618,4 +618,47 @@ class PictionaryEngineTest {
         assertThat(events.get(0).path("index").asInt()).isZero();
         assertThat(events.get(1).path("index").asInt()).isEqualTo(1);
     }
+
+    // ── Q90：已猜词记录与重复判定 ─────────────────────────────
+
+    @Test
+    @DisplayName("Q90 错猜记入 round.guesses，isDuplicateGuess 按去空白整串比较")
+    void wrongGuessIsRecordedInRoundGuesses() {
+        ObjectNode state = start(T0, 120_000L, null).state();
+        CartridgeEngine.ApplyResult r = engine.reduce(state, "agent", guess(T0 + 500, "完全不沾边"));
+
+        ObjectNode round = roundOf(r.state());
+        assertThat(round.path("guesses")).hasSize(1);
+        assertThat(round.path("guesses").get(0).asString()).isEqualTo("完全不沾边");
+        assertThat(PictionaryEngine.isDuplicateGuess(r.state(), "完全不沾边")).isTrue();
+        assertThat(PictionaryEngine.isDuplicateGuess(r.state(), " 完全不沾边 ")).isTrue();
+        assertThat(PictionaryEngine.isDuplicateGuess(r.state(), "月亮")).isFalse();
+    }
+
+    @Test
+    @DisplayName("Q90 同一轮重复猜词不重复记录，不同词追加")
+    void guessesAreDedupedAndAppended() {
+        ObjectNode state = start(T0, 120_000L, null).state();
+        ObjectNode afterFirst = engine.reduce(state, "agent", guess(T0 + 500, "完全不沾边")).state();
+        ObjectNode afterRepeat = engine.reduce(afterFirst, "agent", guess(T0 + 600, "完全不沾边")).state();
+        ObjectNode afterSecond = engine.reduce(afterRepeat, "agent", guess(T0 + 700, "另一个词")).state();
+
+        assertThat(roundOf(afterRepeat).path("guesses")).hasSize(1);
+        assertThat(roundOf(afterSecond).path("guesses")).hasSize(2);
+        assertThat(PictionaryEngine.isDuplicateGuess(afterSecond, "另一个词")).isTrue();
+    }
+
+    @Test
+    @DisplayName("Q90 换轮后已猜列表清空（新轮同一词可再猜）")
+    void guessesResetOnNextRound() {
+        ObjectNode state = start(T0, 120_000L, null).state();
+        String word = wordOf(state);
+        ObjectNode wrong = engine.reduce(state, "agent", guess(T0 + 10, "完全不沾边")).state();
+        ObjectNode solved = engine.reduce(wrong, "agent", guess(T0 + 20, word)).state();
+
+        CartridgeEngine.ApplyResult r = engine.reduce(solved, "agent", cmd("startNextRound", T0 + 100));
+
+        assertThat(roundOf(r.state()).path("guesses")).isEmpty();
+        assertThat(PictionaryEngine.isDuplicateGuess(r.state(), "完全不沾边")).isFalse();
+    }
 }

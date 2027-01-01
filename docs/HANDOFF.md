@@ -1402,3 +1402,10 @@ node tools/cdp-net-fail.js 4183 15
 - 测试：CodenamesEngineTest 新增 repairClueCommand_replacesOnlyIllegalClues。
 - 验证：聚焦 16 tests / 0 failures（build/tmp/q89-focus.log）；全量 945 tests / 0 failures / 0 errors / 48 skipped（build/tmp/full-test-q89.log）；4183 重启 START_EXIT=0、GET / HTTP 200；待真机验证。
 - 备份：backups/.../CodenamesEngine.java.before-q89-clue-fallback-20270101、backups/.../LocalArcadeWebSocket.java.before-q89-clue-fallback-20270101、backups/.../CodenamesEngineTest.java.before-q89-clue-fallback-20270101、backups/docs/*.before-q89-20270101。
+
+## 2027-01-01 · Q90 你画我猜已猜词不记录也不去重（可能连猜同一个错词）
+- 根因：PictionaryEngine.submitGuess 只写 round.lastGuess，不写 round.guesses；而 PictionaryPosition.from 按 gameState.round.guesses 读「已经猜错过」提示 → 永远为空；WS 也不拦重复 submitGuess。旧 Node nori_game.js:2150-2227 的 picTick 用 p.guesses 记录并去重。
+- 修复：PictionaryEngine newRound 初始化 guesses 空数组、submitGuess 调 recordGuess 去重追加、新增 public static isDuplicateGuess；LocalArcadeWebSocket.runAgentTurns 在 repairCodenamesClue 之后调 dropDuplicatePictionaryGuess 拦掉本轮重复猜词（返回 null 结束本回合）。
+- 测试：PictionaryEngineTest 新增 3 用例（记录/去重追加/换轮清空）；新测试 LocalArcadeWebSocketPictionaryGuessTest（重复词拦截、新词与非 pictionary 放行）。
+- 验证：聚焦 38+1 全过（build/tmp/q90-focus.log）；全量 949 tests / 0 failures / 0 errors / 48 skipped（build/tmp/full-test-q90.log）；4183 重启 START_EXIT=0、GET / HTTP 200；待真机验证。
+- 备份：backups/.../PictionaryEngine.java.before-q90-guesses-20270101、backups/.../LocalArcadeWebSocket.java.before-q90-guesses-20270101、backups/.../PictionaryEngineTest.java.before-q90-guesses-20270101、backups/docs/*.before-q90-20270101。

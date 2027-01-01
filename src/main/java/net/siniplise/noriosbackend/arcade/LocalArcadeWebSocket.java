@@ -17,6 +17,7 @@ import java.util.function.Consumer;
 import net.siniplise.noriosbackend.arcade.cartridge.CartridgeEngine;
 import net.siniplise.noriosbackend.arcade.cartridge.ChatEngine;
 import net.siniplise.noriosbackend.arcade.cartridge.CodenamesEngine;
+import net.siniplise.noriosbackend.arcade.cartridge.PictionaryEngine;
 import net.siniplise.noriosbackend.arcade.cartridge.CartridgeEngine.CommandRejected;
 import net.siniplise.noriosbackend.arcade.cartridge.CartridgeRegistry;
 import net.siniplise.noriosbackend.arcade.turn.PaintingCache;
@@ -3042,6 +3043,29 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
     }
 
     /**
+     * Q90：你画我猜里她给出一个本轮已经猜过的词（通常是同一个错词）。
+     *
+     * <p>旧 Node 的 {@code picTick} 在发命令前 {@code if ((p.guesses || []).includes(guess)) return;}，
+     * 重复词不会发给引擎。Java 的同步回合循环在每次新笔画后都会再问她，没有这层过滤时
+     * 她会把同一个错词连发多次（最多 MAX_AGENT_STEPS 次）。返回 {@code null} 让回合自然停下，
+     * 等玩家画下一笔再问。
+     */
+    JsonNode dropDuplicatePictionaryGuess(String cartridgeId, CartridgeRuntime runtime, JsonNode command) {
+        if (command == null || !"pictionary".equals(cartridgeId)) {
+            return command;
+        }
+        if (!"submitGuess".equals(command.path("type").asString(""))) {
+            return command;
+        }
+        String guess = command.path("text").asString("").trim();
+        if (guess.isEmpty() || !PictionaryEngine.isDuplicateGuess(runtime.state(), guess)) {
+            return command;
+        }
+        log.debug("arcade: pictionary 她又要猜「{}」（本轮已猜过）→ 跳过", guess);
+        return null;
+    }
+
+    /**
      * 她的回合：由 {@code nori.arcade.agent} 决定谁来做决定。
      *
      * <p>{@code rules} = 确定性规则 AI（旧行为，显式对照用）；
@@ -3079,6 +3103,8 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
                     // Q89：codenames 的 llm 提示词可能违规（棋盘词 / 数字 / 字位提示 / 空格…），
                     // 引擎会抛 Clue rejected → 整局卡住。发之前先校验并换成兜底词。
                     command = repairCodenamesClue(cartridgeId, runtime, command);
+                    // Q90：你画我猜里她在同一轮重复猜同一个词 —— 旧 Node 直接不发，这里同样拦掉。
+                    command = dropDuplicatePictionaryGuess(cartridgeId, runtime, command);
                 }
                 if (autoNextRound && !pauseQuietly(
                         ArcadePacer.PIC_NEXT_ROUND_MS, cartridgeId, "下一轮")) {
