@@ -1746,3 +1746,22 @@ ssh 主机
 **待真机验证**：你画我猜里她猜出「水母」时注入 gesture.pictionary，集齐四枚后补发 gestures_complete（对应剧情文案/算力上限表现）。
 
 **备份**：backups/src/main/java/net/siniplise/noriosbackend/app/SessionRuntime.java.before-q88-gesture-20270101、backups/src/main/java/net/siniplise/noriosbackend/arcade/LocalArcadeWebSocket.java.before-q88-gesture-20270101、backups/docs/*.before-q88-20270101。
+
+## Q89 · 森林寻宝 llm 模式下她给出非法提示词 → 引擎拒（Clue rejected）→ 整局卡死（m09895 审计，已修 2027-01-01）
+
+**现象**：森林寻宝（codenames）llm 模式下，轮到她给提示词时，若 AI 给不出合法线索（把棋盘上的词当提示词、含数字/空格/字位提示、或与棋盘词互为子串），CodenamesEngine.submitClue 会抛 `Clue rejected: <reason>`；LocalArcadeWebSocket.runAgentTurns 的 catch 在 llm 模式且非教程态会抛 ArcadeAgentException → 前端弹 agent 错误，这一轮没有提示词、局面停住。
+
+**依据**：旧 Node 明确注释过实测故障（她把目标词当提示词 → 被拒 → 这一轮的提示词就没了），并在 dispatch_ack 失败时用 fallbackClueWord 兜底（nori_game.js:502-516）。Java 侧 rules 模式的 CodenamesEngine.agentCommand 本来就用 safeFallbackClue 构造兜底线索，但 llm 模式走 planner，没有这层。
+
+**修复**：
+- **src/main/java/net/siniplise/noriosbackend/arcade/cartridge/CodenamesEngine.java**：新增 `public JsonNode repairClueCommand(JsonNode state, JsonNode command)`，放在 safeFallbackClue 之后。逻辑：gameOf(state) 空 / command 空 → null；clueNode(command) 空 → null；word 为 null 或 validateClue(word, game) == null（合法）→ null；safeFallbackClue(game) 得兜底词（"词语/东西/事情/物品"中第一个合法的），否则 null；否则返回新的 `{"type":"submitClue","clue":{"word":<兜底词>,"count":1}}`。
+- **src/main/java/net/siniplise/noriosbackend/arcade/LocalArcadeWebSocket.java**：runAgentTurns 里 `JsonNode command = autoNextRound ? nextRound : decide(...)` 之后、节奏闸门前加 `if (!autoNextRound) command = repairCodenamesClue(cartridgeId, runtime, command);`；新增 private 方法：codenames + submitClue + runtime.engine() instanceof CodenamesEngine 时调 `engine.repairClueCommand(runtime.state(), command)`，非 null 就 warn 日志并替换。
+- 说明：只换「不合法提示词」这一种；猜牌、endTurn 等其他命令被拒不兜底（仍走 ArcadeAgentException，避免静默降级）。替换后 count 收成 1（与旧 Node 兜底一致）。
+
+**测试**：CodenamesEngineTest 新增 `repairClueCommand_replacesOnlyIllegalClues`（棋盘词「月亮」→ 换成 FALLBACK_CLUES 里的词、count=1、validateClue(null)；合法「颜色」→ null；endTurn → null）。
+
+**验证**：聚焦 CodenamesEngineTest 16 tests / 0 failures（build/tmp/q89-focus.log）；全量 ./tools/gtest.sh --offline test → 945 tests / 0 failures / 0 errors / 48 skipped（build/tmp/full-test-q89.log）；4183 重启 START_EXIT=0、GET / → HTTP 200。
+
+**待真机验证**：森林寻宝 llm 模式下她偶尔给非法提示词时，不再弹错误卡死，而是换成通用兜底词继续；正常给出的合法提示词不受影响（日志有 warn「codenames 她的提示词不合法（原词）→ 换成兜底词重发」可作证据）。
+
+**备份**：backups/src/main/java/net/siniplise/noriosbackend/arcade/cartridge/CodenamesEngine.java.before-q89-clue-fallback-20270101、backups/src/main/java/net/siniplise/noriosbackend/arcade/LocalArcadeWebSocket.java.before-q89-clue-fallback-20270101、backups/src/test/java/net/siniplise/noriosbackend/arcade/cartridge/CodenamesEngineTest.java.before-q89-clue-fallback-20270101、backups/docs/OPEN_QUESTIONS.md.before-q89-20270101、backups/docs/HANDOFF.md.before-q89-20270101。

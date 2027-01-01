@@ -16,6 +16,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import net.siniplise.noriosbackend.arcade.cartridge.CartridgeEngine;
 import net.siniplise.noriosbackend.arcade.cartridge.ChatEngine;
+import net.siniplise.noriosbackend.arcade.cartridge.CodenamesEngine;
 import net.siniplise.noriosbackend.arcade.cartridge.CartridgeEngine.CommandRejected;
 import net.siniplise.noriosbackend.arcade.cartridge.CartridgeRegistry;
 import net.siniplise.noriosbackend.arcade.turn.PaintingCache;
@@ -3017,6 +3018,30 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
     }
 
     /**
+     * Q89：codenames 在 llm 模式下她给的提示词若不合法，派发前换成兜底词（见
+     * {@link CodenamesEngine#repairClueCommand}）。不合法提示词原本会让 dispatch 抛
+     * {@code Clue rejected}，在 llm 模式下就是整局卡死。
+     */
+    private JsonNode repairCodenamesClue(String cartridgeId, CartridgeRuntime runtime, JsonNode command) {
+        if (!"codenames".equals(cartridgeId) || command == null) {
+            return command;
+        }
+        if (!"submitClue".equals(command.path("type").asString(""))) {
+            return command;
+        }
+        if (!(runtime.engine() instanceof CodenamesEngine engine)) {
+            return command;
+        }
+        JsonNode repaired = engine.repairClueCommand(runtime.state(), command);
+        if (repaired == null) {
+            return command;
+        }
+        log.warn("arcade: codenames 她的提示词不合法（{}）→ 换成兜底词重发",
+                command.path("clue").path("word").asString(command.path("word").asString("")));
+        return repaired;
+    }
+
+    /**
      * 她的回合：由 {@code nori.arcade.agent} 决定谁来做决定。
      *
      * <p>{@code rules} = 确定性规则 AI（旧行为，显式对照用）；
@@ -3050,6 +3075,11 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
                 JsonNode nextRound = pictionaryNextRoundCommand(cartridgeId, runtime.state());
                 boolean autoNextRound = nextRound != null;
                 JsonNode command = autoNextRound ? nextRound : decide(cartridgeId, step, runtime, engine);
+                if (!autoNextRound) {
+                    // Q89：codenames 的 llm 提示词可能违规（棋盘词 / 数字 / 字位提示 / 空格…），
+                    // 引擎会抛 Clue rejected → 整局卡住。发之前先校验并换成兜底词。
+                    command = repairCodenamesClue(cartridgeId, runtime, command);
+                }
                 if (autoNextRound && !pauseQuietly(
                         ArcadePacer.PIC_NEXT_ROUND_MS, cartridgeId, "下一轮")) {
                     return;

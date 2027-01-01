@@ -1337,6 +1337,39 @@ public class CodenamesEngine implements CartridgeEngine {
         return cmd;
     }
 
+    /**
+     * Q89：她（llm 模式）给的提示词被 {@link #validateClue} 判非法时的兜底替换。
+     *
+     * <p>旧 Node 实测踩过：她把棋盘上的词（甚至自己要猜的目标词）当提示词，
+     * 引擎拒绝后这一轮的提示词就没了（nori_game.js:502-516 会换 fallbackClueWord）。
+     * 这里返回一条合法的 submitClue；返回 null 表示无需替换
+     * （不是 submitClue / 提示词合法 / 没有可用兜底词）。
+     */
+    public JsonNode repairClueCommand(JsonNode state, JsonNode command) {
+        ObjectNode game = gameOf(state);
+        if (game == null || command == null) {
+            return null;
+        }
+        JsonNode clue = clueNode(command);
+        if (clue == null) {
+            return null;
+        }
+        String word = text(clue, "word");
+        if (word == null || validateClue(word, game) == null) {
+            return null;
+        }
+        String fallback = safeFallbackClue(game);
+        if (fallback == null) {
+            return null;
+        }
+        ObjectNode cmd = MAPPER.createObjectNode();
+        cmd.put("type", "submitClue");
+        ObjectNode node = cmd.putObject("clue");
+        node.put("word", fallback);
+        node.put("count", 1);
+        return cmd;
+    }
+
     /** 挑一个不在棋盘上、不冲突的兜底词；实在没有就返回 null（调用方跳过给词）。 */
     static String safeFallbackClue(JsonNode game) {
         for (String word : FALLBACK_CLUES) {

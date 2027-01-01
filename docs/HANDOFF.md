@@ -1395,3 +1395,10 @@ node tools/cdp-net-fail.js 4183 15
 - 修复：SessionRuntime.pictionaryGuessLanded(guess)（loop 上 firePictionaryGuess → onFactInLoop）；LocalArcadeWebSocket.runAgentTurns 在 dispatch 成功后 notePictionaryGuess(cartridgeId, command, commit)（仅 pictionary 的 submitGuess 且 committed 才转）；新测试 LocalArcadeWebSocketPictionaryGestureTest（2 用例）。
 - 验证：聚焦 2/0；全量 944 tests / 0 failures / 0 errors / 48 skipped（build/tmp/full-test-q88.log）；4183 重启 pid 358387；待真机验证。
 - 备份：backups/.../SessionRuntime.java.before-q88-gesture-20270101、LocalArcadeWebSocket.java.before-q88-gesture-20270101、backups/docs/*.before-q88-20270101。
+
+## 2027-01-01 · Q89 森林寻宝 llm 模式下她给出非法提示词 → 引擎拒 → 整局卡死
+- 根因：codenames 的 llm 模式走 planner，没有 rules 模式那层 safeFallbackClue 兜底；她给棋盘词/数字/字位提示等非法线索时 CodenamesEngine.submitClue 抛 `Clue rejected: <reason>` → runAgentTurns 在 llm 模式抛 ArcadeAgentException → 前端报错、回合停住。旧 Node 在 nori_game.js:502-516 有 fallbackClueWord 兜底（实测踩过同样问题）。
+- 修复：CodenamesEngine 新增 `public JsonNode repairClueCommand(JsonNode state, JsonNode command)`（非法 submitClue → 换成 safeFallbackClue 的通用词 + count 1；合法/非 submitClue/无兜底词 → null）；LocalArcadeWebSocket.runAgentTurns 派发前 `if (!autoNextRound) command = repairCodenamesClue(cartridgeId, runtime, command);`，warn 日志「codenames 她的提示词不合法（原词）→ 换成兜底词重发」。
+- 测试：CodenamesEngineTest 新增 repairClueCommand_replacesOnlyIllegalClues。
+- 验证：聚焦 16 tests / 0 failures（build/tmp/q89-focus.log）；全量 945 tests / 0 failures / 0 errors / 48 skipped（build/tmp/full-test-q89.log）；4183 重启 START_EXIT=0、GET / HTTP 200；待真机验证。
+- 备份：backups/.../CodenamesEngine.java.before-q89-clue-fallback-20270101、backups/.../LocalArcadeWebSocket.java.before-q89-clue-fallback-20270101、backups/.../CodenamesEngineTest.java.before-q89-clue-fallback-20270101、backups/docs/*.before-q89-20270101。

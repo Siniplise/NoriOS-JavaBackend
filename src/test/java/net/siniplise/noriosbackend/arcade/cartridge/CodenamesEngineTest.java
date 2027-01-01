@@ -389,6 +389,29 @@ class CodenamesEngineTest {
     }
 
     @Test
+    void repairClueCommand_replacesOnlyIllegalClues() {
+        CodenamesEngine engine = engine();
+        ObjectNode state = presetGame(engine, 9);
+        ObjectNode herTurn = state.deepCopy();
+        ObjectNode game = (ObjectNode) herTurn.get("gameState");
+        game.put("whoseTurnToGive", "B");
+
+        // 棋盘词（月亮在盘上）→ 换成合法的通用兜底词，count 收成 1
+        JsonNode fixed = engine.repairClueCommand(herTurn, clue("月亮", 3));
+        assertNotNull(fixed, "非法线索必须被替换");
+        assertEquals("submitClue", fixed.get("type").asString());
+        String word = fixed.get("clue").get("word").asString();
+        assertTrue(CodenamesEngine.FALLBACK_CLUES.contains(word), "替换后必须是通用兜底词");
+        assertEquals(1, fixed.get("clue").get("count").asInt());
+        assertNull(CodenamesEngine.validateClue(word, game), "兜底词本身必须合法");
+
+        // 合法线索原样放过
+        assertNull(engine.repairClueCommand(herTurn, clue("颜色", 2)));
+        // 不是 submitClue 的命令不碰
+        assertNull(engine.repairClueCommand(herTurn, cmd("endTurn", c -> {})));
+    }
+
+    @Test
     void agentCommand_guessesSolvedCellsOnly_once_neverReadsKey() {
         CodenamesEngine engine = engine();
         ObjectNode state = presetGame(engine, 9);
