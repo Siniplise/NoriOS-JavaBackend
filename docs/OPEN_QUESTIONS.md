@@ -1879,3 +1879,21 @@ ssh 主机
 **待真机验证**：进你画我猜：她当画者时画布应自己把画稿画出来；玩家当画者时她应能看图猜中（不再盲猜）。
 
 **备份**：backups/.../LocalGameBrain.java.before-q94-llm-image-20270101、LocalGameBrainTest.java 同、LocalStaticHandler.java.before-q94-pictionary-drawings-20270101、backups/docs/*.before-q94-20270101。
+
+
+## Q95 · concord 后台登录命令与 /admin 页面缺失：输对密码也永远报「密码不正确」（审计发现 2027-01-01，未修，待定夺）
+
+**现象**：浏览器打开 `https://concord-clinic.med/login` 输入密码登录，无论对错都提示「错误：密码不正确。」；后台 `/admin`（杰克的 11 篇私密日记）看不到。
+
+**机制**（含代码位置）：
+- 世界包 browser_page `browser.concord.login.login` 的 body_html 里 `form.onsubmit` 调 `window.arcade.invoke('concord.login.submit', {password})`，期望 `{ok:true, redirect}` 后 `window.arcade.navigate(r.redirect || '/admin')`。
+- Java `LocalArcadeWebSocket.commandResponse`（`src/main/java/net/siniplise/noriosbackend/arcade/LocalArcadeWebSocket.java:1129`）没有 `concord.login.submit` 分支 → 落到末尾「未实现的本地命令」`{ok:false,error:"local backend does not implement command: concord.login.submit"}` → 前端 `showError('<b>错误</b>：密码不正确。')`，永远失败。
+- 官方正确密码 `xiaoyu1123`（来源：`/home/siniplise/WorkBuddy/NoriOSNew/_arch/106_concord_admin_jack_diary.md`，Day 77 日记，bilibili BV1F68V6EErG 0:52:50 抽帧考古）；成功时应写 fact `jack.backend_access`，login 页脚本订阅了该 fact 并 `navigate('/admin')`。
+- 世界包**没有** concord 的 `/admin` 页面：只有 `browser.concord.root.index` 与 `browser.concord.login.login`，`concord-clinic.med/admin` 在 live_world_pack.json 出现 0 次。旧 Node `nori_proxy.js` 与 Java src 都没有任何 concord 处理（106 文档 7.2 的 cs_admin.js 改动清单是当时计划，未落地）。Java 里 `jack.backend_access` 无任何引用。
+- 密码 `xiaoyu1123` 不在世界包中，`小宇` 在世界包只出现 1 次 → 本地版连密码线索也没有。
+
+**影响**：concord 后台线（杰克 11 篇私密日记）在本地是死路；输对密码也报错，`jack.backend_access` 永不产生。
+
+**待验证**：官方 exe 对 `concord.login.submit` 的完整响应；`/admin` 12 篇文章内容（106 文档有转录）；`jack.backend_access` 在官方侧还解锁什么。
+
+**下一步候选**：A) 只补登录命令（校验 xiaoyu1123 → `observer.acceptServerFact("jack.backend_access")` → `{ok:true,redirect:"/admin"}`）；B) 按 106 文档补 `/admin` 页面（14 页 WordPress 风 + 12 篇文章，内容是录像转录）；C) 先放着。待用户定。

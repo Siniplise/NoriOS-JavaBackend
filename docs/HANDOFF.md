@@ -1445,3 +1445,10 @@ node tools/cdp-net-fail.js 4183 15
 - 测试：LocalGameBrainTest +3（14→17）、新 LocalStaticHandlerPictionaryAssetTest 2 用例；全量 962 tests / 0 failures / 0 errors / 48 skipped（build/tmp/full-test-q94.log）；4183 重启 HTTP 200、/pictionary/drawings.json 200（1174532B）。
 - 待真机验证：她当画者会自动画；玩家画时她看得见并猜得中。
 - 备份：backups/.../LocalGameBrain.java.before-q94-llm-image-20270101、LocalGameBrainTest.java 同、LocalStaticHandler.java.before-q94-pictionary-drawings-20270101、backups/docs/*.before-q94-20270101。
+
+
+## 2027-01-01（审计） · Q95 concord 后台登录命令与 /admin 页面缺失（未修，待定夺）
+
+- 审计世界包页面脚本的所有 `window.arcade.invoke(...)`：只有 `concord.login.submit` 无 Java 实现（`podcast.*` 前端本地、`client.emitFact`/`bounty.installExtension` 已有路径）。
+- 现象：concord 登录页永远「密码不正确」。机制：LocalArcadeWebSocket.commandResponse 无该分支 → ok:false；官方密码 xiaoyu1123（106 文档考古），成功应写 `jack.backend_access`；世界包也没有 `/admin` 页面，旧 Node/Java 都无 concord 实现。
+- 已登记 docs/OPEN_QUESTIONS.md Q95；备份 backups/docs/OPEN_QUESTIONS.md.before-q95-20270101、HANDOFF.md 同。待用户选择：只补登录 / 补全 /admin 页面（107 文档考古内容）/ 先放着。
