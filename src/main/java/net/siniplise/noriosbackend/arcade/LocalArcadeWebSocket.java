@@ -2833,6 +2833,28 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
     }
 
     /**
+     * 你画我猜：她猜出的词落地后判「水母」超限手势（对照旧 Node picTick 的 fireGesture('gesture.pictionary')，问题 Q88）。
+     *
+     * <p>事件的 guess 是我们自己发上去的回声，所以在**我们发出去**的那个词上判
+     * （{@link net.siniplise.noriosbackend.game.GestureJudge#pictionaryGuess} 判据：精确等于「水母」，猜错也算）。
+     * 手势是会话线程的资产，转发到 SessionRuntime 的 loop 上执行。
+     */
+    void notePictionaryGuess(String cartridgeId, JsonNode command, CartridgeRuntime.Commit commit) {
+        if (observer == null || commit == null || !commit.committed()
+                || !"pictionary".equals(cartridgeId)) {
+            return;
+        }
+        if (!"submitGuess".equals(command.path("type").asString(""))) {
+            return;
+        }
+        String text = command.path("text").asString("");
+        if (text.isEmpty()) {
+            return;
+        }
+        observer.pictionaryGuessLanded(text);
+    }
+
+    /**
      * 你画我猜：玩家停笔后叫她看图（Q74）。
      *
      * <p>对齐旧 Node nori_game.js 的 picKick/picTick：每来一批笔画重置定时器，停笔
@@ -3044,6 +3066,7 @@ public class LocalArcadeWebSocket implements WebSocketHandler {
                     try {
                         commit = runtime.dispatch("agent", command);
                         notePainting(cartridgeId, command);
+                        notePictionaryGuess(cartridgeId, command, commit);
                     } catch (CommandRejected rejected) {
                         log.warn("arcade: {} 她的动作被拒（{}）", cartridgeId, rejected.getMessage());
                         if (!"rules".equals(agentMode)

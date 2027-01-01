@@ -1590,6 +1590,25 @@ public final class SessionRuntime implements AutoCloseable {
     }
 
     /**
+     * 你画我猜：她猜出的词已经落地（{@code submitGuess} 由她提交成功）。
+     *
+     * <p>四枚超限手势里只有这一枚的触发点不在事件流里：事件的 {@code guess} 是我们自己发上去的
+     * 回声，要在「落地」处按我们发出的那个词判（判据：精确等于「水母」）。旧 Node 在 picTick
+     * 拿到词时直接 {@code fireGesture('gesture.pictionary')}；这里接上同一判据。排到 loop 上——
+     * 手势是会话线程的资产。
+     */
+    public CompletableFuture<Void> pictionaryGuessLanded(String guess) {
+        return onLoop(() -> {
+            GestureRuntime.Fired fired = gesture.firePictionaryGuess(guess);
+            if (fired != null) {
+                log.debug("game: 手势命中 {} — {}", fired.fact(), fired.why());
+                onFactInLoop(fired.fact());
+            }
+            return null;
+        });
+    }
+
+    /**
      * 当前会话事实的只读快照。
      *
      * <p>必须排到 loop 上取：{@link LifecycleMachine#snapshot()} 有属主线程断言，

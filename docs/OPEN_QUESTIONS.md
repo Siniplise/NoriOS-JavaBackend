@@ -1728,3 +1728,21 @@ ssh 主机
 - 验证：./tools/gtest.sh --offline test 全量 942 tests / 0 failures / 0 errors / 48 skipped（build/tmp/full-test-q87.log）；4183 重启 pid 330637，/ 200。
 - 待真机验证：认输 / 和棋 / 将死后不再弹 agent 错误；正常对局不受影响。
 - 备份：backups/src/main/java/net/siniplise/noriosbackend/arcade/turn/ChessTurnPlanner.java.before-q87-status-20270101、backups/src/test/java/net/siniplise/noriosbackend/arcade/turn/ChessTurnPlannerTest.java.before-q87-status-20270101、backups/docs/OPEN_QUESTIONS.md.before-q87-20270101、backups/docs/HANDOFF.md.before-q87-20270101。
+
+## Q88 · 四枚超限手势里的 gesture.pictionary 生产代码从未调用 → 四枚集不齐、gestures_complete 永不补发（m09895 审计，已修 2027-01-01）
+
+**现象**：游戏内「超限手势」集齐进度缺一枚——你画我猜里她猜出「水母」时不会触发 gesture.pictionary；GestureFacts.ALL 永远集不齐，于是 GestureRuntime.fire 里 `firedOrder.containsAll(GestureFacts.ALL)` 的 `gestures_complete` 永不注入（Q67 的算力上限 bumps 里 gestures_complete 这一档也跟着没机会生效）。
+
+**根因**：判据在 GestureJudge.pictionaryGuess（精确等于「水母」；「水母灯」不算），入口 GestureRuntime.firePictionaryGuess 也有（门控：需 qfr.installed；节流 RETRY_CAP/RETRY_COOLDOWN_MS），GestureRuntime.java:304-320 的注释写着「由上层（将来的 picTick）在拿到词后调这里」——但生产代码里除测试外没有任何调用者。旧 Node nori_game.js:2221-2222 的 picTick 在 guess === '水母' 时直接 this.fireGesture('gesture.pictionary', …)。
+
+**修复**：
+- src/main/java/net/siniplise/noriosbackend/app/SessionRuntime.java：新增 `public CompletableFuture<Void> pictionaryGuessLanded(String guess)`——排到 loop 上，调 `gesture.firePictionaryGuess(guess)`，有 Fired 就 `onFactInLoop(fired.fact())`，并打 debug 日志。
+- src/main/java/net/siniplise/noriosbackend/arcade/LocalArcadeWebSocket.java：runAgentTurns 里 `commit = runtime.dispatch("agent", command);` 后调 `notePictionaryGuess(cartridgeId, command, commit);`；新增（包可见，供测试直调）`void notePictionaryGuess(String cartridgeId, JsonNode command, CartridgeRuntime.Commit commit)`：observer 空 / commit 未提交 / cartridgeId 非 pictionary / command.type 非 submitGuess / text 空 → 直接返回，否则 `observer.pictionaryGuessLanded(text)`。
+- 说明：为什么在这判——事件的 guess 是我们自己发上去的回声，要在发出去的那个词上判（旧 Node 同一时刻 fire）；猜错也算（判据本来只看词）。
+- 测试：新建 src/test/java/net/siniplise/noriosbackend/arcade/LocalArcadeWebSocketPictionaryGestureTest.java（2 用例：会话层「水母」注入 / 「水母灯」不注入；WS 层 notePictionaryGuess 把她的 submitGuess 转到会话层）。
+
+**验证**：聚焦 2 tests / 0 failures；全量 ./tools/gtest.sh --offline test → 944 tests / 0 failures / 0 errors / 48 skipped（build/tmp/full-test-q88.log，BUILD SUCCESSFUL）；4183 重启 bootRun pid 358387。
+
+**待真机验证**：你画我猜里她猜出「水母」时注入 gesture.pictionary，集齐四枚后补发 gestures_complete（对应剧情文案/算力上限表现）。
+
+**备份**：backups/src/main/java/net/siniplise/noriosbackend/app/SessionRuntime.java.before-q88-gesture-20270101、backups/src/main/java/net/siniplise/noriosbackend/arcade/LocalArcadeWebSocket.java.before-q88-gesture-20270101、backups/docs/*.before-q88-20270101。

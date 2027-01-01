@@ -1389,3 +1389,9 @@ node tools/cdp-net-fail.js 4183 15
 - 修复：ChessTurnPlanner 加 `static boolean isGameOver(JsonNode game)`（status 非 playing；无 status 回退 phase），plan() 提前 empty；ChessTurnPlannerTest 加 emptyAfterResign / emptyWhenGameNotPlaying / legacyPhaseGameOver。
 - 验证：全量 942 tests / 0 failures / 48 skipped（build/tmp/full-test-q87.log）；4183 重启 pid 330637，/ 200；待真机验证。
 - 备份：backups/src/main/java/net/siniplise/noriosbackend/arcade/turn/ChessTurnPlanner.java.before-q87-status-20270101、backups/src/test/java/net/siniplise/noriosbackend/arcade/turn/ChessTurnPlannerTest.java.before-q87-status-20270101、backups/docs/*.before-q87-20270101。
+
+## 2027-01-01 · Q88 你画我猜「水母」超限手势从未接线（四枚集不齐）
+- 根因：GestureJudge.pictionaryGuess 的判据与 GestureRuntime.firePictionaryGuess 都在，但生产代码零调用者（只有测试调）→ gesture.pictionary 永不触发 → gestures_complete 永不补发（旧 Node picTick 在 guess === '水母' 时 fireGesture）。
+- 修复：SessionRuntime.pictionaryGuessLanded(guess)（loop 上 firePictionaryGuess → onFactInLoop）；LocalArcadeWebSocket.runAgentTurns 在 dispatch 成功后 notePictionaryGuess(cartridgeId, command, commit)（仅 pictionary 的 submitGuess 且 committed 才转）；新测试 LocalArcadeWebSocketPictionaryGestureTest（2 用例）。
+- 验证：聚焦 2/0；全量 944 tests / 0 failures / 0 errors / 48 skipped（build/tmp/full-test-q88.log）；4183 重启 pid 358387；待真机验证。
+- 备份：backups/.../SessionRuntime.java.before-q88-gesture-20270101、LocalArcadeWebSocket.java.before-q88-gesture-20270101、backups/docs/*.before-q88-20270101。
